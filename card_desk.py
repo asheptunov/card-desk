@@ -525,7 +525,8 @@ class Desk:
         self.clear_cache_button=ttk.Button(bar,text="Clear comparison cache",command=self.forget_checksums)
         self.clear_cache_button.pack(side="left",padx=6)
         ttk.Button(bar,text="Error reports…",command=self.open_reports).pack(side="left")
-        self.updates = Updates(root, bar) if getattr(sys, "frozen", False) else None
+        self.restart_requested = False
+        self.updates = Updates(root, bar, self.restart_to_update, lambda: self.busy) if getattr(sys, "frozen", False) else None
         self.status=tk.StringVar(value="Choose the drive roots, then preview the card.")
         ttk.Label(frame,textvariable=self.status,wraplength=px(850)).pack(anchor="w",pady=6)
         meter_row=ttk.Frame(frame)
@@ -564,6 +565,12 @@ class Desk:
         root.report_callback_exception=self.callback_error
         if root.tk.call("tk","windowingsystem")=="aqua":
             root.createcommand("tk::mac::Quit",self.close)
+
+    def restart_to_update(self):
+        if self.busy or not self.updates.ready or self.stopping.is_set():
+            return
+        self.restart_requested = True
+        self.close()
 
     def close(self):
         if self.confirming_close or self.stopping.is_set():
@@ -873,6 +880,6 @@ if __name__=="__main__":
         root.mainloop()
         if desk.updates and not (desk.busy and desk.worker.is_alive()):
             try:
-                desk.updates.install_on_quit()
+                desk.updates.install_on_quit(restart=desk.restart_requested)
             except (OSError, ValueError) as error:
                 messagebox.showerror("Update could not start", str(error))

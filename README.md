@@ -22,7 +22,7 @@ Previews reuse completed SHA-256 checksums from a local cache on this computer, 
 
 ## Updates
 
-Installed copies check the latest stable release on startup if a day has passed since the last successful check, and periodically while open. **Updates → Check for Updates Now** checks immediately. A newer installer for your platform is downloaded in the background, checked against GitHub's published SHA-256 digest, and installed when you quit. Open Card Desk again to use the new version. Disable automatic updates in the same menu. The check sends GitHub an HTTPS request, with no card paths or photo contents.
+Installed copies check the latest stable release on startup if a day has passed since the last successful check, and periodically while open. **Updates → Check for Updates Now** checks immediately. A newer installer for your platform is downloaded in the background, checked against GitHub's published SHA-256 digest, and installed when you quit. Choose **Restart to update** to install immediately and reopen Card Desk automatically. The button becomes available once any active operation finishes. Disable automatic updates in the same menu. The check sends GitHub an HTTPS request, with no card paths or photo contents.
 
 ## Error reports
 

@@ -16,7 +16,7 @@ from pathlib import Path
 from tkinter import ttk
 from urllib.request import Request, urlopen
 
-VERSION = "1.0.4"
+VERSION = "1.0.5"
 REPO = "asheptunov/card-desk"
 DAY = 86400
 
@@ -97,10 +97,12 @@ def stage(folder):
 
 
 class Updates:
-    def __init__(self, root, bar):
+    def __init__(self, root, bar, restart, is_busy):
         self.root = root
         self.folder = state_dir()
         self.ready = None
+        self.is_busy = is_busy
+        self.restart_button = ttk.Button(bar, text="Restart to update", command=restart)
         self.running = False
         self.results = queue.SimpleQueue()
         self.off = self.folder / "automatic-updates-off"
@@ -126,6 +128,7 @@ class Updates:
         else:
             self.off.touch()
             self.ready = None
+            self.restart_button.pack_forget()
             self.label.set(f"v{VERSION} · automatic updates off")
 
     def periodic(self):
@@ -138,6 +141,8 @@ class Updates:
         if self.running:
             return
         self.running = True
+        self.ready = None
+        self.restart_button.pack_forget()
         self.label.set("Checking GitHub Releases…")
         def work():
             try:
@@ -158,12 +163,15 @@ class Updates:
                 self.label.set(f"Update check failed · {error}" if manual else "Update check unavailable")
             elif result and (manual or self.auto.get()):
                 self.ready = result
-                self.label.set(f"{result[0]} ready · installs when you quit")
+                self.label.set(f"{result[0]} ready")
+                self.restart_button.pack(side="right")
             else:
                 self.label.set(f"v{VERSION} · up to date" if not result else f"v{VERSION}")
+        if self.ready:
+            self.restart_button.state(["disabled" if self.is_busy() else "!disabled"])
         self.root.after(300, self.poll)
 
-    def install_on_quit(self):
+    def install_on_quit(self, restart=False):
         if not self.ready:
             return
         _, path, expected = self.ready
@@ -172,8 +180,13 @@ class Updates:
         if sys.platform == "win32":
             command = [str(path), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/SP-", "/NORESTART",
                        "/NOCLOSEAPPLICATIONS", f"/LOG={self.folder / 'installer.log'}"]
+            if restart:
+                command.append("/RELAUNCH=1")
         else:
             command = ["/usr/sbin/installer", "-pkg", str(path), "-target", "CurrentUserHomeDirectory"]
+            if restart:
+                command = ["/bin/sh", "-c", '"$@" && exec /usr/bin/open "$HOME/Applications/Card Desk.app"',
+                           "card-desk-update", *command]
         with (self.folder / "update.log").open("ab") as log:
             subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                             cwd=self.folder)
+                             cwd=self.folder, env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"})

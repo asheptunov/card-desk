@@ -29,6 +29,25 @@ class UpdateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             updates.select_release(self.release, self.name)
 
+    def test_installer_relaunch_is_opt_in(self):
+        with tempfile.TemporaryDirectory() as temp:
+            updater = updates.Updates.__new__(updates.Updates)
+            updater.folder = Path(temp)
+            path = updater.folder / "installer with spaces"
+            path.write_bytes(self.data)
+            updater.ready = ("v99.0.0", path, updates.checksum(path))
+            for platform, marker in (("win32", "/RELAUNCH=1"), ("darwin", "/bin/sh")):
+                with patch.object(updates.sys, "platform", platform), patch.object(updates.subprocess, "Popen") as launch:
+                    updater.install_on_quit()
+                    self.assertNotIn(marker, launch.call_args.args[0])
+                    updater.install_on_quit(restart=True)
+                    self.assertIn(marker, launch.call_args.args[0])
+                    self.assertIn(str(path), launch.call_args.args[0])
+            path.write_bytes(b"changed")
+            with patch.object(updates.subprocess, "Popen") as launch, self.assertRaises(ValueError):
+                updater.install_on_quit(restart=True)
+            launch.assert_not_called()
+
     def test_stage_and_corruption(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(updates, "asset_name", return_value=self.name):
             folder = Path(temp)

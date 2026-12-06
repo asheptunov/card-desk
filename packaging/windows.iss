@@ -20,3 +20,10 @@ UninstallDisplayIcon={app}\Card Desk.exe
 Source: "..\dist\Card Desk\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 [Icons]
 Name: "{group}\Card Desk"; Filename: "{app}\Card Desk.exe"
+[Run]
+Filename: "{app}\Card Desk.exe"; Flags: nowait; Check: RestartRequested
+[Code]
+function RestartRequested: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
