@@ -7,7 +7,7 @@ from pathlib import Path
 from tkinter import font, ttk
 
 try:
-    from PIL import Image, ImageDraw, ImageTk
+    from PIL import Image, ImageChops, ImageDraw, ImageTk
 except ImportError:
     Image = None
 
@@ -361,6 +361,9 @@ class FolderFlowView(ttk.Frame):
                         self.add_count(section, x, y, body_width, bottom-y, "#182d32")
                         y = bottom
                 self.node_bottom[node] = y
+                shadow = self.canvas.create_rectangle(
+                    x+2, top+3, x+body_width+2, y+3, fill="#c4cecf", outline="", tags="ink")
+                self.canvas.tag_lower(shadow)
                 self.borders[node] = self.canvas.create_rectangle(
                     x, top, x+body_width, y, outline="#73858a", tags="decoration")
                 self.hit_targets[window] = node
@@ -389,6 +392,14 @@ class FolderFlowView(ttk.Frame):
                 self.add_count(edge, right, b, body_width, h2)]
             offsets["source", s] = c
             offsets["destination", d] = e
+        # Set stacking after assigning the endpoint slots so depth never changes
+        # either folder's band order. Stable ties retain their layout order.
+        def thickness(route):
+            a, b, c, e = self.curves[route]
+            return max(c-a, e-b)
+
+        for route in sorted(self.edges, key=thickness, reverse=True):
+            self.canvas.tag_raise(self.edges[route])
         self.highlight()
 
     def add_count(self, item, x, y, width, height, color="#ffffff"):
@@ -441,9 +452,6 @@ class FolderFlowView(ttk.Frame):
         # Decoration strokes and animation layers never own the pointer.
         for radius in (0, 1.25):
             hits = self.canvas.find_overlapping(event.x-radius, y-radius, event.x+radius, y+radius)
-            tracked = self.edges.get(self.hover)
-            if tracked in hits:
-                return tracked
             for item in reversed(hits):
                 if item in self.hit_targets:
                     return item
@@ -496,10 +504,6 @@ class FolderFlowView(ttk.Frame):
             for label in self.band_labels[src, dest, kind]:
                 if label is not None:
                     self.canvas.itemconfigure(label, fill="#ffffff" if active and kind == "copy" else "#182d32")
-            if selected:
-                self.canvas.tag_raise(edge)
-        if self.hover in self.edges:
-            self.canvas.tag_raise(self.edges[self.hover])
         for node, (button, _) in self.nodes.items():
             picked = node in selected_nodes
             hot = self.hover == node
@@ -580,8 +584,15 @@ class FolderFlowView(ttk.Frame):
         height = self.canvas.winfo_height()
         factor = 4
         bitmap = Image.new("RGB", (width*factor, height*factor), "#f6f8f8")
-        draw = ImageDraw.Draw(bitmap)
-        mask = Image.new("L", bitmap.size) if self.pulse_start is not None else None
+        draw = ImageDraw.Draw(bitmap, "RGBA")
+        # Keep the nearest selected face at each pixel, independent of how
+        # many other ribbons pass in front of it.
+        if self.selected_routes:
+            selected_face = Image.new("RGB", bitmap.size)
+            selected_draw = ImageDraw.Draw(selected_face)
+            selected_area = Image.new("L", bitmap.size)
+            area_draw = ImageDraw.Draw(selected_area)
+        mask = Image.new("L", bitmap.size) if self.selected_routes or self.pulse_start is not None else None
         mask_draw = ImageDraw.Draw(mask) if mask is not None else None
         steps = max(24, width//3)
         samples = []
@@ -589,7 +600,9 @@ class FolderFlowView(ttk.Frame):
             t = i/steps
             easing = t*t*(3-2*t)
             x = width*factor*(1.5*t - 1.5*t*t + t*t*t)
-            samples.append((x, easing))
+            # The ribbon lifts in the gutter and meets each folder flush.
+            lift = 4*t*(1-t)
+            samples.append((x, easing, lift))
         for item in self.canvas.find_all():
             route = self.hit_targets.get(item)
             if route not in self.curves:
@@ -597,15 +610,33 @@ class FolderFlowView(ttk.Frame):
             a, b, c, e = self.curves[route]
             if min(a,b) >= top+height or max(c,e) <= top:
                 continue
-            upper = [(x, (a+(b-a)*u-top)*factor) for x,u in samples]
-            lower = [(x, (c+(e-c)*u-top)*factor) for x,u in reversed(samples)]
-            draw.polygon(upper+lower, fill=self.canvas.itemcget(item, "fill"))
+            upper = [(x, (a+(b-a)*u-top)*factor) for x,u,_ in samples]
+            lower = [(x, (c+(e-c)*u-top)*factor) for x,u,_ in reversed(samples)]
+            # Cast the shadow just below the rim so it doesn't muddy the glass.
+            for depth, alpha in ((4, 14), (2.5, 22), (1.25, 30)):
+                shadow_edge = [(x, (c+(e-c)*u-top + depth*lift)*factor)
+                               for x,u,lift in reversed(samples)]
+                draw.polygon(list(reversed(lower))+shadow_edge, fill=(25, 44, 50, alpha))
+            face = upper + lower
+            color = self.canvas.itemcget(item, "fill")
+            draw.polygon(face, fill=color)
             if route in self.emphasized:
                 outline = self.canvas.itemcget(item, "outline")
                 draw.line(upper, fill=outline, width=factor)
                 draw.line(lower, fill=outline, width=factor)
             if mask_draw is not None:
-                mask_draw.polygon(upper+lower, fill=255 if route in self.pulse_routes else 0)
+                mask_draw.polygon(face, fill=255 if route in self.pulse_routes else 0)
+            if route in self.selected_routes:
+                selected_draw.polygon(face, fill=color)
+                selected_draw.line(upper, fill=outline, width=factor)
+                selected_draw.line(lower, fill=outline, width=factor)
+                area_draw.polygon(face, fill=255)
+        if self.selected_routes:
+            # During selection the pulse mask also identifies the exposed
+            # selected faces. Reveal only their hidden portions.
+            reveal = ImageChops.subtract(selected_area, mask).point(lambda p: p * 0.60)
+            bitmap.paste(selected_face, mask=reveal)
+            mask = ImageChops.lighter(mask, reveal)
         bitmap = bitmap.resize((width, height), Image.Resampling.LANCZOS)
         self.curve_image = ImageTk.PhotoImage(bitmap, master=self.canvas)
         layer = self.canvas.find_withtag("smooth")
@@ -616,7 +647,7 @@ class FolderFlowView(ttk.Frame):
             self.canvas.create_image(left, top, image=self.curve_image, anchor="nw", tags="smooth")
         self.canvas.tag_raise("smooth")
         self.canvas.tag_raise("decoration")
-        if mask is not None:
+        if self.pulse_start is not None:
             self.pulse_surface = bitmap, mask.resize(bitmap.size, Image.Resampling.LANCZOS), left, top
             if self.pulse_timer is None:
                 self.pulse_frame()
