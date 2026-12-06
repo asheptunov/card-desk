@@ -16,6 +16,12 @@ Card Desk keeps the originals on the card. Its SQLite history on the library dri
 
 In **Settings**, choose which source subfolders to scan (or enter `.` for the whole source), the staging and optional archive folders relative to the destination, recognized media and sidecar extensions, and the free-space reserve. The defaults use common camera folders, `Photos to cull` for staging, `Photos` for the archive, and a 1 GiB reserve. An empty destination works too. Enable partial import to take captures that fit and defer the rest. Recognized companion files are planned together. Filename collisions preserve different contents, and date grouping uses file modification time when capture metadata is unavailable.
 
+## Review shoots
+
+After a preview, the **Timeline** shows capture density and the proposed shoot windows. Pick a date, select a capture and zoom in to inspect a crowded stretch. Use the arrow keys on the chart to move one file at a time. The **Show** menu includes source folder and file type, plus camera, lens and approximate coordinates when available in the photo header. Locations are rounded to two decimal places and processed locally.
+
+In **Import plan**, select a shoot on the left and a destination on the right, then choose **Use selected folder**. Choosing another planned shoot’s folder combines the two groups. **View contents** opens existing files for an existing folder or the planned files for a new one. Browse photos while naming or splitting a shoot. Supported images and embedded camera previews open inside Card Desk. **Open file** uses the usual app for that file type. **Source folders** shows counts and file lists for new, previously found and unsupported files within the scanned folders.
+
 ## Comparison cache
 
 Previews reuse completed SHA-256 checksums from a local cache on this computer, including checksums from an interrupted preview. Each scan inventories both drives again. A cache hit requires matching file identity, size, timestamps, and short samples from the beginning, middle, and end. An edit that preserves all of these can evade cache invalidation. Choose **Clear cache**, then **Preview source**, to force fresh hashes. Clearing the cache preserves your photos and the destination’s confirmed import history. New copies still receive full read-back verification.

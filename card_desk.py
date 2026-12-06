@@ -22,6 +22,8 @@ from pathlib import Path
 from tkinter import filedialog, font, messagebox, simpledialog, ttk
 from updates import Updates
 from intake_settings import Layout, Preferences, device, inside
+from review import Timeline, SourceFolders, folder_list, merge_groups, exif_labels, outside_scan
+from file_browser import FileBrowser
 from dataclasses import replace
 from comparison_cache import ComparisonCache, clear_cache
 from diagnostics import open_local, record_error, report_folder
@@ -47,7 +49,7 @@ def sample(path):
         return hashlib.sha256(f.read(8192)).digest()
 
 
-def date_taken(path):
+def date_taken(path, labels=None):
     # Sony ARW and DNG are TIFF containers. JPEG stores TIFF in EXIF APP1.
     ext = path.suffix.lower()
     if ext in {".arw", ".dng", ".nef", ".tif", ".tiff", ".jpg", ".jpeg", ".cr2"}:
@@ -59,6 +61,8 @@ def date_taken(path):
             base = marker + 6 if marker >= 0 else len(data)
         order = {b"II": "<", b"MM": ">"}.get(data[base:base+2])
         if order:
+            if labels is not None:
+                labels.update(exif_labels(data, base, order))
             def num(fmt, offset):
                 return struct.unpack_from(order + fmt, data, base + offset)[0]
             def tags(offset):
@@ -149,6 +153,7 @@ class Item:
     clock: str
     sha: str = ""
     match: str = ""
+    labels: dict = None
 
 
 def scan(card, brick, progress, layout=DEFAULT_LAYOUT):
@@ -170,7 +175,9 @@ def scan_drives(card,brick,progress,submit,cache,layout):
         for i,p in enumerate(files,1):
             card_status=(f"Reading dates {(i-1)*100//len(files)}% ({i-1:,} of {len(files):,} files)",i-1,len(files))
             if p.suffix.lower()[1:] in layout.media:
-                media_times[(p.parent,p.stem.lower())]=date_taken(p)
+                labels={}
+                media_times[p]=(*date_taken(p,labels),labels)
+                media_times[(p.parent,p.stem.lower())]=media_times[p]
         card_status=("File dates read",len(files),len(files))
         return files,media_times
     metadata=submit(prepare_card)
@@ -225,12 +232,12 @@ def scan_drives(card,brick,progress,submit,cache,layout):
             ignored.append(str(p.relative_to(card)))
             continue
         key = p.stem.lower()
-        time = media_times.get((p.parent,key))
+        time = media_times.get(p) or media_times.get((p.parent,key))
         if time is None and ext in layout.sidecars:
             time = media_times.get((p.parent,re.sub(r"m\d\d$", "", key)))
-        when,clock = time or date_taken(p)
+        when,clock,labels = time or (*date_taken(p),{})
         stat = p.stat()
-        item = Item(p,stat.st_size,stat.st_mtime_ns,when,clock)
+        item = Item(p,stat.st_size,stat.st_mtime_ns,when,clock,labels=labels)
         candidates = sizes.get(item.size, [])
         # Size narrows candidates. Only a full content digest establishes a match.
         if candidates or item.size in history:
@@ -511,7 +518,7 @@ class Desk:
             ttk.Style(root).configure("Treeview",rowheight=rowheight)
         def px(value):
             return round(value*scale)
-        root.geometry(f"{min(px(920),root.winfo_screenwidth())}x{min(px(590),root.winfo_screenheight()-px(80))}")
+        root.geometry(f"{min(px(1100),root.winfo_screenwidth())}x{min(px(780),root.winfo_screenheight()-px(80))}")
         frame=ttk.Frame(root,padding=px(20))
         frame.pack(fill="both",expand=True)
         heading=ttk.Frame(frame)
@@ -538,13 +545,49 @@ class Desk:
         self.meter.pack(side="left",fill="x",expand=True)
         self.eta_text=tk.StringVar()
         ttk.Label(meter_row,textvariable=self.eta_text).pack(side="right",padx=(8,0))
-        self.table=ttk.Treeview(frame,columns=("folder","time","count","size"),show="headings",selectmode="browse")
-        for key,title,width in [("folder","Import folder",320),("time","Camera time",170),("count","Files",80),("size","GiB",80)]:
+        self.tabs=ttk.Notebook(frame)
+        self.tabs.pack(fill="both",expand=True)
+        self.timeline=Timeline(self.tabs,self.browse_item,self.split_at,self.show_shoot)
+        self.plan=ttk.Frame(self.tabs)
+        self.sources=SourceFolders(self.tabs,lambda rows,title:FileBrowser(self.root,title,rows))
+        self.tabs.add(self.timeline,text="Timeline")
+        self.tabs.add(self.plan,text="Import plan")
+        self.tabs.add(self.sources,text="Source folders")
+        self.destinations=[]
+        left=ttk.LabelFrame(self.plan,text="Shoots")
+        left.pack(side="left",fill="both",expand=True,padx=4)
+        right=self.folder_panel=ttk.LabelFrame(self.plan,text="Destination folders")
+        right.pack(side="left",fill="both",expand=True,padx=4)
+        actions=ttk.Frame(left)
+        actions.pack(side="bottom",fill="x")
+        for label,cmd in (("Browse files…",self.browse_group),("Name…",self.rename),("Split…",self.split)):
+            ttk.Button(actions,text=label,command=cmd).pack(side="left")
+        self.table=ttk.Treeview(left,columns=("folder","time","count","size"),show="headings",selectmode="browse")
+        for key,title,width in [("folder","Folder",150),("time","Capture window",190),("count","Files",52),("size","GiB",55)]:
             self.table.heading(key,text=title)
-            self.table.column(key,width=px(width))
+            self.table.column(key,width=px(width),minwidth=40)
+        scroll=ttk.Scrollbar(left,command=self.table.yview)
+        scroll.pack(side="right",fill="y")
+        self.table.configure(yscrollcommand=scroll.set)
         self.table.pack(fill="both",expand=True)
-        self.table.bind("<Double-1>",lambda _:self.rename())
-        self.table.bind("<Return>",lambda _:self.rename())
+        self.table.bind("<Double-1>",lambda _:self.browse_group())
+        self.table.bind("<Return>",lambda _:self.browse_group())
+        ttk.Label(right,text="Select a shoot and a folder to change where it goes.",wraplength=360).pack(anchor="w")
+        actions=ttk.Frame(right)
+        actions.pack(side="bottom",fill="x")
+        ttk.Button(actions,text="Use selected folder",command=self.assign_selected).pack(side="left")
+        ttk.Button(actions,text="View contents…",command=self.browse_destination).pack(side="left")
+        self.folders=ttk.Treeview(right,columns=("folder","status","count"),show="headings",selectmode="browse")
+        for key,title,width in (("folder","Folder",170),("status","Status",75),("count","To add",56)):
+            self.folders.heading(key,text=title)
+            self.folders.column(key,width=px(width),minwidth=40)
+        scroll=ttk.Scrollbar(right,command=self.folders.yview)
+        scroll.pack(side="right",fill="y")
+        self.folders.configure(yscrollcommand=scroll.set)
+        self.folders.pack(fill="both",expand=True)
+        self.folders.bind("<Return>",lambda _:self.browse_destination())
+        self.folders.bind("<Double-1>",lambda _:self.browse_destination())
+        self.table.bind("<<TreeviewSelect>>",self.show_assignment)
         self.space=tk.StringVar()
         ttk.Label(frame,textvariable=self.space).pack(anchor="w",pady=(8,0))
         self.partial=tk.BooleanVar(value=False)
@@ -553,8 +596,7 @@ class Desk:
         self.override.pack(anchor="w")
         bar=ttk.Frame(frame)
         bar.pack(fill="x",pady=12)
-        for label,cmd in [("Name shoot…",self.rename),("Split shoot…",self.split),("Scan details…",self.details)]:
-            ttk.Button(bar,text=label,command=cmd).pack(side="left",padx=2)
+        ttk.Button(bar,text="Scan details…",command=self.details).pack(side="left")
         self.importer=ttk.Button(bar,text="Import to destination",command=self.start_copy,state="disabled")
         self.importer.pack(side="right")
         self.ignored=[]
@@ -747,6 +789,8 @@ class Desk:
         self.groups=[]
         self.items=[]
         self.ignored=[]
+        self.destinations=[]
+        self.sources.load([],[],Path("."),())
         self.partial.set(False)
         self.space.set("")
         self.refresh()
@@ -829,19 +873,29 @@ class Desk:
             return
         self.clear()
         card,brick=Path(self.card.get()),Path(self.brick.get())
-        self.run(lambda update:scan(card,brick,update,self.prefs.layout),self.scanned)
+        layout=self.prefs.layout
+        def preview(update):
+            items,ignored=scan(card,brick,update,layout)
+            root=card.resolve()
+            excluded=outside_scan(root,roots(root,layout))
+            destinations=folder_list(inside(brick,layout.staging))
+            return items,ignored,excluded,destinations
+        self.run(preview,self.scanned)
 
     def scanned(self,result):
-        self.items,self.ignored=result
+        self.items,self.ignored,excluded,self.destinations=result
         days=defaultdict(list)
         for item in self.items:
             if item.match: continue
             days[item.when.date().isoformat()].append(item)
         stage=inside(Path(self.brick.get()),self.prefs.layout.staging)
+        self.folder_panel.configure(text=str(stage))
         for day,group in days.items():
-            existing=[p.name for p in stage.glob(day+"*") if p.is_dir() and (p.name==day or p.name.startswith(day+"-"))]
+            existing=[name for name in self.destinations if name==day or name.startswith(day+"-")]
             self.groups.append((existing[0] if len(existing)==1 else day,group))
         self.refresh()
+        self.sources.load(self.items,self.ignored,Path(self.card.get()).resolve(),self.prefs.layout.source_dirs,excluded)
+        self.tabs.select(self.timeline if self.items else self.sources)
         matched=sum(bool(i.match) for i in self.items)
         self.status.set(f"{len(self.items)-matched:,} new  ·  {matched:,} already imported or found  ·  {len(self.ignored)} unsupported. Name or split shoots before importing.")
         self.capacity()
@@ -865,9 +919,88 @@ class Desk:
         self.importer.config(state="normal" if not deficit or self.partial.get() else "disabled")
 
     def refresh(self):
+        root=Path(self.card.get()).resolve() if self.items or self.ignored else Path(".")
+        self.timeline.load(self.items,self.groups,root,reset=self.timeline.items is not self.items)
         self.table.delete(*self.table.get_children())
+        totals=defaultdict(int)
         for i,(name,g) in enumerate(self.groups):
-            self.table.insert("","end",iid=str(i),values=(name,f"{g[0].when:%H:%M} – {g[-1].when:%H:%M}",len(g),f"{sum(x.size for x in g)/2**30:.2f}"))
+            totals[name]+=len(g)
+            end=g[-1].when.strftime("%H:%M" if g[0].when.date()==g[-1].when.date() else "%Y-%m-%d %H:%M")
+            self.table.insert("","end",iid=str(i),values=(name,f"{g[0].when:%Y-%m-%d %H:%M} – {end}",len(g),f"{sum(x.size for x in g)/2**30:.2f}"))
+        self.folders.delete(*self.folders.get_children())
+        for name in sorted(set(self.destinations)|set(totals),key=lambda n:(n not in totals,n.casefold())):
+            self.folders.insert("","end",iid=name,values=(name,"Existing" if name in self.destinations else "New",totals.get(name,0)))
+        if self.groups: self.select_group(0)
+
+    def select_group(self,index):
+        self.table.selection_set(str(index))
+        self.table.focus(str(index))
+        self.table.see(str(index))
+        name=self.groups[index][0]
+        self.folders.selection_set(name)
+        self.folders.see(name)
+
+    def show_assignment(self,_):
+        i=self.selected()
+        if i is not None and i<len(self.groups):
+            name=self.groups[i][0]
+            if self.folders.exists(name):
+                self.folders.selection_set(name)
+                self.folders.see(name)
+
+    def browse_group(self):
+        i=self.selected()
+        if i is not None:
+            name,g=self.groups[i]
+            FileBrowser(self.root,name,[(x.path,str(x.when)) for x in g])
+
+    def browse_item(self,item):
+        if self.busy: return
+        name=self.timeline.groups.get(item.path)
+        group=next((g for n,g in self.groups if n==name),None)
+        rows=group if group is not None else [x for x in self.items if x.match and x.when.date()==item.when.date()]
+        FileBrowser(self.root,name or "Already found",[(x.path,str(x.when)) for x in rows],selected=item.path)
+
+    def split_at(self,item):
+        if self.busy: return
+        for i,(_,group) in enumerate(self.groups):
+            if item in group:
+                self.select_group(i)
+                self.split(group.index(item))
+                return
+        self.status.set("Select a file marked for import to split a shoot.")
+
+    def show_shoot(self,item):
+        if self.busy: return
+        for i,(name,_) in enumerate(self.groups):
+            if name==self.timeline.groups.get(item.path):
+                self.tabs.select(self.plan)
+                self.select_group(i)
+                self.table.focus_set()
+                return
+        self.status.set("This file was already found. See Source folders for its details.")
+
+    def browse_destination(self):
+        sel=self.folders.selection()
+        if self.busy or not sel: return
+        name=sel[0]
+        if name in self.destinations:
+            folder=inside(Path(self.brick.get()),self.prefs.layout.staging)
+            FileBrowser(self.root,name,folder=inside(folder,name))
+        else:
+            rows=[(x.path,"To import") for n,g in self.groups if n==name for x in g]
+            FileBrowser(self.root,name,rows)
+
+    def assign_selected(self):
+        i=self.selected()
+        selected=self.folders.selection()
+        if i is not None and selected:
+            self.assign(i,selected[0])
+
+    def assign(self,i,name):
+        merge_groups(self.groups,i,name)
+        self.refresh()
+        self.select_group(next(j for j,(n,_) in enumerate(self.groups) if n==name))
 
     def selected(self):
         ids=self.table.selection()
@@ -882,8 +1015,7 @@ class Desk:
         win.transient(self.root)
         win.grab_set()
         ttk.Label(win,text=f"Folder in {self.prefs.layout.staging} · type a name or reuse a staged shoot").pack(padx=18,pady=8)
-        stage=inside(Path(self.brick.get()),self.prefs.layout.staging)
-        choices=sorted(p.name for p in stage.glob(g[0].when.date().isoformat()+"*") if p.is_dir())
+        choices=list(self.folders.get_children())
         field=ttk.Combobox(win,values=choices,width=54)
         field.set(name)
         field.pack(padx=18,pady=6)
@@ -894,13 +1026,18 @@ class Desk:
             except ValueError as error:
                 messagebox.showerror("Folder name",str(error),parent=win)
                 return
-            self.groups[i]=(new,g)
-            self.refresh()
+            self.assign(i,new)
             win.destroy()
         field.bind("<Return>",save)
+        def browse():
+            viewer=FileBrowser(win,name,[(x.path,str(x.when)) for x in g])
+            viewer.win.grab_set()
+            win.wait_window(viewer.win)
+            win.grab_set()
+        ttk.Button(win,text="Browse shoot files…",command=browse).pack(pady=4)
         ttk.Button(win,text="Save folder name",command=save).pack(pady=10)
 
-    def split(self):
+    def split(self,at=None):
         i=self.selected()
         if i is None: return
         name,g=self.groups[i]
@@ -916,12 +1053,14 @@ class Desk:
         for x in g:
             box.insert("end",f"{x.when:%H:%M:%S}     {x.path.parent.name} / {x.path.name}     {x.clock}")
         if len(g)>1:
-            largest=max(range(1,len(g)),key=lambda j:g[j].when-g[j-1].when)
+            largest=at if at is not None else max(range(1,len(g)),key=lambda j:g[j].when-g[j-1].when)
             box.selection_set(largest)
             box.see(largest)
         def apply():
             s=box.curselection()
-            if not s or s[0]==0: return
+            if not s or s[0]==0:
+                messagebox.showinfo("Split shoot","Choose a file after the first file.",parent=win)
+                return
             k=s[0]
             new=simpledialog.askstring("Second shoot","Folder for the second shoot",initialvalue=g[k].when.date().isoformat()+"-",parent=win)
             if new is None: return
@@ -929,9 +1068,20 @@ class Desk:
             except ValueError as error:
                 messagebox.showerror("Folder name",str(error),parent=win)
                 return
+            if new==name:
+                messagebox.showinfo("Second shoot","Choose a different folder for the second shoot.",parent=win)
+                return
             self.groups[i:i+1]=[(name,g[:k]),(new,g[k:])]
-            self.refresh()
+            self.assign(i+1,new)
             win.destroy()
+        def preview():
+            selection=box.curselection()
+            selected=g[selection[0]].path if selection else g[0].path
+            viewer=FileBrowser(win,name,[(x.path,str(x.when)) for x in g],selected=selected)
+            viewer.win.grab_set()
+            win.wait_window(viewer.win)
+            win.grab_set()
+        ttk.Button(win,text="Preview selected file…",command=preview).pack()
         ttk.Button(win,text="Start second shoot at selected file…",command=apply).pack(pady=8)
 
     def details(self):
@@ -968,6 +1118,13 @@ if __name__=="__main__":
     if "--smoke-test" in sys.argv:
         root.withdraw()
         Desk(root)
+        if getattr(sys,"frozen",False):
+            from PIL import Image, ImageTk
+            from file_browser import thumbnail
+            with tempfile.TemporaryDirectory() as temp:
+                sample_photo=Path(temp)/"sample.jpg"
+                Image.new("RGB",(32,24)).save(sample_photo)
+                assert ImageTk.PhotoImage(thumbnail(sample_photo),master=root).width()==32
         root.update_idletasks()
         if sys.platform=="win32":
             user32=ctypes.windll.user32
