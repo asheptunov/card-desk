@@ -16,6 +16,10 @@ Card Desk keeps the originals on the card. Its SQLite history on the library dri
 
 Imports reserve 1 GiB of free space. Enable partial import to take captures that fit and defer the rest. Recognized companion files are planned together. Filename collisions preserve different contents, and date grouping uses file modification time when capture metadata is unavailable.
 
+## Comparison cache
+
+Previews reuse completed SHA-256 checksums from a local cache on this computer, including checksums from an interrupted preview. Each scan inventories both drives again. A cache hit requires matching file identity, size, timestamps, and short samples from the beginning, middle, and end. An edit that preserves all of these can evade cache invalidation. Choose **Clear comparison cache**, then **Preview card**, to force fresh hashes. Clearing the cache preserves your photos and Brick's confirmed import history. New copies still receive full read-back verification.
+
 ## Updates
 
 Installed copies check the latest stable release on startup if a day has passed since the last successful check, and periodically while open. **Updates → Check for Updates Now** checks immediately. A newer installer for your platform is downloaded in the background, checked against GitHub's published SHA-256 digest, and installed when you quit. Open Card Desk again to use the new version. Disable automatic updates in the same menu. The check sends GitHub an HTTPS request, with no card paths or photo contents.

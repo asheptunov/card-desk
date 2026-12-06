@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, font, messagebox, simpledialog, ttk
 from updates import Updates
+from comparison_cache import ComparisonCache, clear_cache
 
 
 MEDIA = set("arw sr2 srf nef nrw cr2 cr3 crw dng raf rw2 orf pef jpg jpeg hif heic tif tiff png mp4 mov mts m2ts mxf avi wav".split())
@@ -153,11 +154,11 @@ def scan(card, brick, progress):
         raise ValueError("Choose separate card and library drives.")
     if not brick.is_dir() or not any((brick/n).is_dir() for n in ("Photos", "Photos to cull")):
         raise ValueError("Choose the Brick folder containing Photos or Photos to cull.")
-    with background_reader() as submit:
-        return scan_drives(card,brick,progress,submit)
+    with ComparisonCache() as cache, background_reader() as submit:
+        return scan_drives(card,brick,progress,submit,cache)
 
 
-def scan_drives(card,brick,progress,submit):
+def scan_drives(card,brick,progress,submit,cache):
     card_status=("Listing card files",0,None)
     def prepare_card():
         nonlocal card_status
@@ -202,16 +203,16 @@ def scan_drives(card,brick,progress,submit):
             named[size, other.name.casefold()].append(other)
     def matches(item, other):
         if not item.sha and other not in hashes:
-            brick_hash=submit(digest,other)
-            item.sha=digest(item.path)
+            brick_hash=submit(cache.digest,other)
+            item.sha=cache.digest(item.path)
             hashes[other]=brick_hash.result()
         if other not in hashes:
-            hashes[other] = digest(other)
+            hashes[other] = cache.digest(other)
         if not item.sha:
-            item.sha = digest(item.path)
+            item.sha = cache.digest(item.path)
         return hashes[other] == item.sha
     for i,p in enumerate(files,1):
-        progress(f"Comparing {i:,}/{len(files):,} · {p.name}",i-1,len(files))
+        progress(f"Comparing {i:,}/{len(files):,} · {p.name} · {cache.hits:,} cached checksums reused",i-1,len(files))
         ext = p.suffix.lower()[1:]
         if ext not in MEDIA | SIDE:
             ignored.append(str(p.relative_to(card)))
@@ -227,7 +228,7 @@ def scan_drives(card,brick,progress,submit):
         # Size narrows candidates. Only a full content digest establishes a match.
         if candidates or item.size in history:
             if item.size in history:
-                item.sha = digest(p)
+                item.sha = cache.digest(p)
             if item.sha and item.sha in history.get(item.size, ()):
                 item.match = "import history"
             else:
@@ -520,6 +521,8 @@ class Desk:
         bar.pack(fill="x",pady=8)
         self.preview=ttk.Button(bar,text="Preview card",command=self.start_scan)
         self.preview.pack(side="left")
+        self.clear_cache_button=ttk.Button(bar,text="Clear comparison cache",command=self.forget_checksums)
+        self.clear_cache_button.pack(side="left",padx=6)
         self.updates = Updates(root, bar) if getattr(sys, "frozen", False) else None
         self.status=tk.StringVar(value="Choose the drive roots, then preview the card.")
         ttk.Label(frame,textvariable=self.status,wraplength=px(850)).pack(anchor="w",pady=6)
@@ -595,6 +598,16 @@ class Desk:
         ttk.Button(row,text="Choose…",command=choose).pack(side="left",padx=5)
         return value
 
+    def forget_checksums(self):
+        if self.busy: return
+        try:
+            clear_cache()
+        except (OSError, sqlite3.Error) as error:
+            messagebox.showerror("Could not clear comparison cache",str(error),parent=self.root)
+            return
+        self.clear()
+        self.status.set("Comparison cache cleared. Preview the card to recompute checksums.")
+
     def clear(self):
         self.groups=[]
         self.items=[]
@@ -609,6 +622,7 @@ class Desk:
         self.eta=PhaseETA()
         self.importing=importing
         self.preview.config(state="disabled")
+        self.clear_cache_button.config(state="disabled")
         self.importer.config(state="disabled")
         self.override.config(state="disabled")
         def worker():
@@ -657,6 +671,7 @@ class Desk:
                 self.meter.config(mode="determinate",value=0 if kind=="error" else 100)
                 self.override.config(state="normal")
                 self.preview.config(state="normal")
+                self.clear_cache_button.config(state="normal")
                 if kind=="error":
                     self.clear()
                     self.status.set("Stopped. Preview again to resume from verified files.")
