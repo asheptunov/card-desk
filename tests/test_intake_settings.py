@@ -38,7 +38,7 @@ class IntakeTests(unittest.TestCase):
             with patch("comparison_cache.cache_file", return_value=root / "cache.db"):
                 progress = lambda *args: None
                 items, _ = scan(card, library, progress, layout)
-                self.assertEqual([item.path for item in items], [photo])
+                self.assertEqual([item.path for item in items], [photo.resolve()])
                 ingest(library, items, [("Shoot", items)], progress, layout=layout)
                 copy = library / "Inbox/Pending/Shoot/sample.raw"
                 self.assertEqual(copy.read_bytes(), photo.read_bytes())
