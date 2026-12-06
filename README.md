@@ -8,17 +8,17 @@ Download the [latest release](https://github.com/asheptunov/card-desk/releases/l
 
 ## Import
 
-1. Select the card root and an external library containing `Photos` or `Photos to cull`.
-2. Choose **Preview card**. Name each date group, reuse a staged folder, or split a day into shoots.
-3. Choose **Import to Brick**. New files go under `Photos to cull`. Preview subsequent cards against the same library.
+1. Choose **Source** (the card or folder to read) and **Destination** (the library folder to import into). Card Desk remembers both on this computer. If a location is unavailable, reconnect it or choose a replacement.
+2. Choose **Preview source**. Name each date group, reuse a staged folder, or split a day into shoots.
+3. Choose **Import to destination**. New files go under `Photos to cull`. Preview subsequent cards against the same library.
 
 Card Desk keeps the originals on the card. Its SQLite history on the library drive remembers confirmed imports, including files later culled. A history match means a file was imported previously. It does not verify the current health or existence of a backup. An interrupted import can be resumed by previewing again. A sudden shutdown may leave a hidden partial file in the staging folder.
 
-Imports reserve 1 GiB of free space. Enable partial import to take captures that fit and defer the rest. Recognized companion files are planned together. Filename collisions preserve different contents, and date grouping uses file modification time when capture metadata is unavailable.
+In **Intake settings**, choose which source subfolders to scan (or enter `.` for the whole source), the staging and optional archive folders relative to the destination, recognized media and sidecar extensions, and the free-space reserve. The defaults use common camera folders, `Photos to cull` for staging, `Photos` for the archive, and a 1 GiB reserve. An empty destination works too. Enable partial import to take captures that fit and defer the rest. Recognized companion files are planned together. Filename collisions preserve different contents, and date grouping uses file modification time when capture metadata is unavailable.
 
 ## Comparison cache
 
-Previews reuse completed SHA-256 checksums from a local cache on this computer, including checksums from an interrupted preview. Each scan inventories both drives again. A cache hit requires matching file identity, size, timestamps, and short samples from the beginning, middle, and end. An edit that preserves all of these can evade cache invalidation. Choose **Clear comparison cache**, then **Preview card**, to force fresh hashes. Clearing the cache preserves your photos and Brick's confirmed import history. New copies still receive full read-back verification.
+Previews reuse completed SHA-256 checksums from a local cache on this computer, including checksums from an interrupted preview. Each scan inventories both drives again. A cache hit requires matching file identity, size, timestamps, and short samples from the beginning, middle, and end. An edit that preserves all of these can evade cache invalidation. Choose **Clear comparison cache**, then **Preview source**, to force fresh hashes. Clearing the cache preserves your photos and the destination’s confirmed import history. New copies still receive full read-back verification.
 
 ## Updates
 
