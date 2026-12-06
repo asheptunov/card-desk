@@ -4,11 +4,20 @@ on:
     tags: ['v*.*.*']
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to rebuild
+        required: true
+        type: string
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 permissions:
   contents: read
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -27,6 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -35,7 +45,7 @@ jobs:
       - name: Validate version and test update verification
         shell: bash
         run: |
-          python -c "import os, updates; assert os.environ['GITHUB_REF_NAME'] == 'v' + updates.VERSION"
+          python -c "import os, updates; assert os.environ['RELEASE_TAG'] == 'v' + updates.VERSION"
           python -m unittest discover -s tests
       - name: Bundle application and Tk runtime
         run: |
@@ -45,7 +55,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $version = $env:RELEASE_TAG.Substring(1)
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" packaging/windows.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $installed = Start-Process release/CardDesk-Windows-x64.exe -ArgumentList '/VERYSILENT','/NORESTART','/SP-' -PassThru -Wait
@@ -61,7 +71,18 @@ jobs:
           set -euo pipefail
           mkdir -p payload/Applications release
           ditto "dist/Card Desk.app" "payload/Applications/Card Desk.app"
-          pkgbuild --root payload --identifier org.carddesk.app --version "${GITHUB_REF_NAME#v}" --install-location / component.pkg
+          python - <<'PY'
+          import plistlib
+          with open("components.plist", "wb") as f:
+              plistlib.dump([{
+                  "RootRelativeBundlePath": "Applications/Card Desk.app",
+                  "BundleIsRelocatable": False,
+                  "BundleHasStrictIdentifier": True,
+                  "BundleIsVersionChecked": False,
+                  "BundleOverwriteAction": "upgrade",
+              }], f)
+          PY
+          pkgbuild --root payload --component-plist components.plist --identifier org.carddesk.app --version "${RELEASE_TAG#v}" --install-location / component.pkg
           pkg="release/CardDesk-macOS-$ARCH.pkg"
           productbuild --distribution packaging/macos.xml --package-path . "$pkg"
           /usr/sbin/installer -pkg "$pkg" -target CurrentUserHomeDirectory
@@ -87,13 +108,13 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             for file in installers/*; do
               name=$(basename "$file")
-              if ! gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' | grep -Fxq "$name"; then
-                gh release upload "$GITHUB_REF_NAME" "$file"
+              if ! gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | grep -Fxq "$name"; then
+                gh release upload "$RELEASE_TAG" "$file"
               fi
             done
           else
-            gh release create "$GITHUB_REF_NAME" --verify-tag --title "Card Desk $GITHUB_REF_NAME" --generate-notes installers/*
+            gh release create "$RELEASE_TAG" --verify-tag --title "Card Desk $RELEASE_TAG" --generate-notes installers/*
           fi
