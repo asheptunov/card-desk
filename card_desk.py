@@ -136,7 +136,7 @@ def roots(card, layout=DEFAULT_LAYOUT):
         if p is not None:
             result.append(p)
     if not result:
-        raise ValueError("No configured source folders found. Choose another source or edit Intake settings.")
+        raise ValueError("No configured source folders found. Choose another source or open Settings.")
     return [p for p in dict.fromkeys(result) if not any(q in p.parents for q in result)]
 
 
@@ -162,16 +162,16 @@ def scan(card, brick, progress, layout=DEFAULT_LAYOUT):
 
 
 def scan_drives(card,brick,progress,submit,cache,layout):
-    card_status=("Listing card files",0,None)
+    card_status=("Finding files",0,None)
     def prepare_card():
         nonlocal card_status
         files=sorted(Path(e.path) for r in roots(card,layout) for e in entries(r))
         media_times={}
         for i,p in enumerate(files,1):
-            card_status=(f"Reading capture times · {i:,}/{len(files):,}",i-1,len(files))
+            card_status=(f"Reading dates {(i-1)*100//len(files)}% ({i-1:,} of {len(files):,} files)",i-1,len(files))
             if p.suffix.lower()[1:] in layout.media:
                 media_times[(p.parent,p.stem.lower())]=date_taken(p)
-        card_status=("Card metadata ready",len(files),len(files))
+        card_status=("File dates read",len(files),len(files))
         return files,media_times
     metadata=submit(prepare_card)
     sizes = defaultdict(list)
@@ -182,11 +182,11 @@ def scan_drives(card,brick,progress,submit,cache,layout):
         if any(parent in root.parents for parent in index_roots):
             continue
         name = root.relative_to(brick)
-        progress(f"Indexing {name}",0,None)
+        progress(f"Searching {name}",0,None)
         if root.is_dir():
             for i,entry in enumerate(entries(root),1):
                 if i % 100 == 0:
-                    progress(f"Indexing {name} · {i:,} files visited · {card_status[0]}",i,None)
+                    progress(f"Searching {name} ({i:,} files found)",i,None)
                 p=Path(entry.path)
                 if p.suffix.lower()[1:] in (*layout.media, *layout.sidecars):
                     sizes[entry.stat(follow_symlinks=False).st_size].append(p)
@@ -218,7 +218,8 @@ def scan_drives(card,brick,progress,submit,cache,layout):
             item.sha = cache.digest(item.path)
         return hashes[other] == item.sha
     for i,p in enumerate(files,1):
-        progress(f"Comparing {i:,}/{len(files):,} · {p.name} · {cache.hits:,} cached checksums reused",i-1,len(files))
+        scan_status=f"Scanning {(i-1)*100//len(files)}% ({i-1:,} of {len(files):,} files)"
+        progress(scan_status,i-1,len(files))
         ext = p.suffix.lower()[1:]
         if ext not in (*layout.media, *layout.sidecars):
             ignored.append(str(p.relative_to(card)))
@@ -247,7 +248,7 @@ def scan_drives(card,brick,progress,submit,cache,layout):
                         by_prefix = defaultdict(list)
                         for j,other in enumerate(candidates,1):
                             if j % 100 == 0:
-                                progress(f"Comparing {i:,}/{len(files):,} · checking {j:,}/{len(candidates):,} same-size candidates",i-1,len(files))
+                                progress(scan_status,i-1,len(files))
                             by_prefix[sample(other)].append(other)
                         samples[item.size] = by_prefix
                     for other in samples[item.size].get(sample(p), ()):
@@ -255,6 +256,7 @@ def scan_drives(card,brick,progress,submit,cache,layout):
                             item.match = str(other.relative_to(brick))
                             break
         items.append(item)
+    progress(f"Scanning complete ({len(files):,} files)",len(files),len(files))
     for unit in families(items,layout):
         if any(not i.match and i.path.suffix.lower()[1:] in layout.media for i in unit):
             for i in unit:
@@ -397,7 +399,7 @@ def ingest(brick,items,groups,progress,partial=False,layout=DEFAULT_LAYOUT):
     plan = [(folder_name(name), group) for name,group in groups]
     needed = sum(item.size for _,group in plan for item in group)
     if needed and needed > available(brick,layout) and not partial:
-        raise IOError("The batch would use the destination’s free-space reserve. Cull first or enable partial import.")
+        raise IOError("There isn’t enough space for every file. Free up space or choose “Import what fits”.")
     with import_lock(brick):
         return import_plan(brick,stage,plan,items,needed,partial,progress,layout)
 
@@ -514,16 +516,16 @@ class Desk:
         frame.pack(fill="both",expand=True)
         heading=ttk.Frame(frame)
         heading.pack(fill="x",pady=(0,10))
-        ttk.Label(heading,text="Card intake",font=("TkDefaultFont",22,"bold")).pack(side="left")
-        ttk.Button(heading,text="Intake settings…",command=self.edit_settings).pack(side="right")
+        ttk.Label(heading,text="Import photos and videos",font=("TkDefaultFont",22,"bold")).pack(side="left")
+        ttk.Button(heading,text="Settings…",command=self.edit_settings).pack(side="right")
         self.prefs=Preferences.load()
-        self.card=self.location(frame,"source","Source","Choose the card or folder to read. Originals stay here. Intake settings control which subfolders and file types are scanned.")
-        self.brick=self.location(frame,"destination","Destination","Choose the library folder that holds your staging and archive folders. Card Desk copies new shoots into staging and checks both locations for duplicates.")
+        self.card=self.location(frame,"source","Source","Photos and videos are scanned from this card or folder.")
+        self.brick=self.location(frame,"destination","Destination","New shoots are copied here. The import and archive folders are checked for duplicates.")
         bar=ttk.Frame(frame)
         bar.pack(fill="x",pady=8)
         self.preview=ttk.Button(bar,text="Preview source",command=self.start_scan)
         self.preview.pack(side="left")
-        self.clear_cache_button=ttk.Button(bar,text="Clear comparison cache",command=self.forget_checksums)
+        self.clear_cache_button=ttk.Button(bar,text="Clear cache",command=self.forget_checksums)
         self.clear_cache_button.pack(side="left",padx=6)
         ttk.Button(bar,text="Error reports…",command=self.open_reports).pack(side="left")
         self.restart_requested = False
@@ -537,15 +539,16 @@ class Desk:
         self.eta_text=tk.StringVar()
         ttk.Label(meter_row,textvariable=self.eta_text).pack(side="right",padx=(8,0))
         self.table=ttk.Treeview(frame,columns=("folder","time","count","size"),show="headings",selectmode="browse")
-        for key,title,width in [("folder","Staging folder",320),("time","Camera time",170),("count","Files",80),("size","GiB",80)]:
+        for key,title,width in [("folder","Import folder",320),("time","Camera time",170),("count","Files",80),("size","GiB",80)]:
             self.table.heading(key,text=title)
             self.table.column(key,width=px(width))
         self.table.pack(fill="both",expand=True)
         self.table.bind("<Double-1>",lambda _:self.rename())
+        self.table.bind("<Return>",lambda _:self.rename())
         self.space=tk.StringVar()
         ttk.Label(frame,textvariable=self.space).pack(anchor="w",pady=(8,0))
         self.partial=tk.BooleanVar(value=False)
-        self.override=ttk.Checkbutton(frame,text="Allow partial import · copy what fits above the free-space reserve",
+        self.override=ttk.Checkbutton(frame,text="Import what fits when space is low",
                                       variable=self.partial,command=self.capacity)
         self.override.pack(anchor="w")
         bar=ttk.Frame(frame)
@@ -591,10 +594,32 @@ class Desk:
         row=ttk.Frame(frame)
         row.pack(fill="x",pady=3)
         value=tk.StringVar(value=self.prefs.available_path(key))
-        ttk.Button(row,text="ⓘ",width=3,command=lambda:messagebox.showinfo(label,description,parent=self.root)).pack(side="left",padx=(0,4))
         ttk.Label(row,text=label,width=12).pack(side="left")
         ttk.Entry(row,textvariable=value,state="readonly").pack(side="left",expand=True,fill="x")
         ttk.Button(row,text="Choose…",command=lambda:self.choose_location(key,value)).pack(side="left",padx=5)
+        help_button=ttk.Button(row,text=f"{label} help",width=16,
+                               command=lambda:messagebox.showinfo(label,description,parent=self.root))
+        help_button.pack(side="left")
+        tip=None
+        def hide(_):
+            nonlocal tip
+            if tip is not None:
+                tip.destroy()
+                tip=None
+        def show(_):
+            nonlocal tip
+            if tip is not None: return
+            tip=tk.Toplevel(row)
+            tip.overrideredirect(True)
+            ttk.Label(tip,text=description,wraplength=300,padding=6,relief="solid").pack()
+            tip.update_idletasks()
+            x=min(help_button.winfo_rootx(),row.winfo_screenwidth()-tip.winfo_width())
+            y=help_button.winfo_rooty()+help_button.winfo_height()
+            tip.geometry(f"+{max(0,x)}+{y}")
+        for event in ("<Enter>","<FocusIn>"):
+            help_button.bind(event,show)
+        for event in ("<Leave>","<FocusOut>","<Escape>","<ButtonPress>","<KeyPress-space>"):
+            help_button.bind(event,hide)
         return value
 
     def choose_location(self,key,value):
@@ -628,7 +653,8 @@ class Desk:
     def edit_settings(self):
         if self.busy: return
         win=tk.Toplevel(self.root)
-        win.title("Intake settings")
+        win.title("Settings")
+        win.bind("<Escape>",lambda _:win.destroy())
         win.transient(self.root)
         win.grab_set()
         form=ttk.Frame(win,padding=14)
@@ -636,10 +662,10 @@ class Desk:
         form.columnconfigure(1,weight=1)
         fields=[
             ("source_dirs","Source subfolders","One per line. Use . for the entire source."),
-            ("staging","Staging folder","Relative to destination. New shoot folders go here."),
-            ("archive","Archive folder","Relative to destination. Checked for duplicates. Optional."),
-            ("media","Media extensions","Space-separated photo, video and audio extensions."),
-            ("sidecars","Sidecar extensions","Companion files such as xmp or xml. Optional."),
+            ("staging","Import folder","New shoots are copied to this folder inside the destination."),
+            ("archive","Archive folder","Checked for duplicates inside the destination. Optional."),
+            ("media","Media file types","Separate file types with spaces, such as jpg mp4 wav."),
+            ("sidecars","Companion file types","Companion files such as xmp or xml. Optional."),
             ("reserve_gib","Keep free (GiB)","Space to leave available on the destination."),
         ]
         widgets={}
@@ -648,7 +674,9 @@ class Desk:
             ttk.Label(form,text=title).grid(row=row,column=0,sticky="nw",padx=(0,12))
             value=getattr(self.prefs.layout,key)
             if key=="source_dirs":
-                widget=tk.Text(form,width=48,height=5,wrap="none")
+                widget=tk.Text(form,width=48,height=5,wrap="none",tabstyle="wordprocessor")
+                widget.bind("<Tab>",lambda e:(e.widget.tk_focusNext().focus_set(),"break")[1])
+                widget.bind("<Shift-Tab>",lambda e:(e.widget.tk_focusPrev().focus_set(),"break")[1])
                 widget.insert("1.0","\n".join(value))
             else:
                 widget=ttk.Entry(form,width=48)
@@ -670,7 +698,7 @@ class Desk:
                 candidate=replace(self.prefs,layout=Layout(**values))
                 candidate.save()
             except (OSError,ValueError) as error:
-                messagebox.showerror("Intake settings",str(error),parent=win)
+                messagebox.showerror("Settings",str(error),parent=win)
                 return
             self.prefs=candidate
             self.clear()
@@ -710,10 +738,10 @@ class Desk:
         try:
             clear_cache()
         except (OSError, sqlite3.Error) as error:
-            messagebox.showerror("Could not clear comparison cache",str(error),parent=self.root)
+            messagebox.showerror("Could not clear cache",str(error),parent=self.root)
             return
         self.clear()
-        self.status.set("Comparison cache cleared. Preview the card to recompute checksums.")
+        self.status.set("Cache cleared. The next scan may take longer.")
 
     def clear(self):
         self.groups=[]
@@ -815,7 +843,7 @@ class Desk:
             self.groups.append((existing[0] if len(existing)==1 else day,group))
         self.refresh()
         matched=sum(bool(i.match) for i in self.items)
-        self.status.set(f"{len(self.items)-matched:,} new  ·  {matched:,} previously found  ·  {len(self.ignored)} unhandled. Name or split shoots before importing.")
+        self.status.set(f"{len(self.items)-matched:,} new  ·  {matched:,} already imported or found  ·  {len(self.ignored)} unsupported. Name or split shoots before importing.")
         self.capacity()
 
     def capacity(self):
@@ -909,7 +937,7 @@ class Desk:
     def details(self):
         if self.busy or not (self.items or self.ignored): return
         win=tk.Toplevel(self.root)
-        win.title("File decisions")
+        win.title("Scan details")
         view=tk.Text(win,width=110,height=32,wrap="none")
         view.pack(fill="both",expand=True)
         for x in self.items:
@@ -927,7 +955,7 @@ class Desk:
         count,skipped=result
         self.clear()
         if skipped:
-            self.status.set(f"{count:,} files verified · {skipped:,} deferred for space. Free space and preview this card again.")
+            self.status.set(f"{count:,} files checked · {skipped:,} skipped for lack of space. Free space and preview this card again.")
         else:
             self.status.set(f"{count:,} files verified. Insert the next card and choose Preview source.")
 

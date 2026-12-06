@@ -13,10 +13,10 @@ import threading
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import ttk
+from tkinter import messagebox, ttk
 from urllib.request import Request, urlopen
 
-VERSION = "1.0.6"
+VERSION = "1.0.7"
 REPO = "asheptunov/card-desk"
 DAY = 86400
 
@@ -102,7 +102,7 @@ class Updates:
         self.folder = state_dir()
         self.ready = None
         self.is_busy = is_busy
-        self.restart_button = ttk.Button(bar, text="Restart to update", command=restart)
+        self.restart_button = ttk.Button(bar, text="Restart to apply update", command=restart)
         self.running = False
         self.results = queue.SimpleQueue()
         self.off = self.folder / "automatic-updates-off"
@@ -112,8 +112,10 @@ class Updates:
         menu_button = ttk.Menubutton(bar, text="Updates")
         menu = tk.Menu(menu_button, tearoff=False)
         menu.add_command(label="Check for Updates Now", command=lambda: self.check(True))
-        menu.add_checkbutton(label="Automatically download and install updates on quit",
+        menu.add_checkbutton(label="Update automatically",
                              variable=self.auto, command=self.configure)
+        menu.add_command(label="Update privacy…", command=lambda: messagebox.showinfo("Update privacy",
+            "Update checks send your IP address and Card Desk version to GitHub. Downloads also identify the installer for your computer.", parent=root))
         menu_button.configure(menu=menu)
         menu_button.pack(side="right")
         ttk.Label(bar, textvariable=self.label).pack(side="right", padx=8)
@@ -143,7 +145,7 @@ class Updates:
         self.running = True
         self.ready = None
         self.restart_button.pack_forget()
-        self.label.set("Checking GitHub Releases…")
+        self.label.set("Checking for updates…")
         def work():
             try:
                 result = stage(self.folder)
@@ -166,7 +168,7 @@ class Updates:
                 self.label.set(f"{result[0]} ready")
                 self.restart_button.pack(side="right")
             else:
-                self.label.set(f"v{VERSION} · up to date" if not result else f"v{VERSION}")
+                self.label.set("Up to date" if not result else f"v{VERSION}")
         if self.ready:
             self.restart_button.state(["disabled" if self.is_busy() else "!disabled"])
         self.root.after(300, self.poll)
