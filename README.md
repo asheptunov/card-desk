@@ -24,6 +24,10 @@ Previews reuse completed SHA-256 checksums from a local cache on this computer, 
 
 Installed copies check the latest stable release on startup if a day has passed since the last successful check, and periodically while open. **Updates → Check for Updates Now** checks immediately. A newer installer for your platform is downloaded in the background, checked against GitHub's published SHA-256 digest, and installed when you quit. Open Card Desk again to use the new version. Disable automatic updates in the same menu. The check sends GitHub an HTTPS request, with no card paths or photo contents.
 
+## Error reports
+
+Failed previews, imports, and interface callbacks save a local report. Use **Error reports…** to find the ten most recent reports, or open the new report from the error dialog. Reports include the traceback, selected paths, and available file and progress context. They stay on your computer unless you choose to share one.
+
 ## Development and releases
 
 Run `python card_desk.py` with Python 3.12 and Tk. Source checkouts leave updates to the developer. Run `python -m unittest discover -s tests` for the offline tests.

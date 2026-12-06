@@ -22,6 +22,7 @@ from pathlib import Path
 from tkinter import filedialog, font, messagebox, simpledialog, ttk
 from updates import Updates
 from comparison_cache import ComparisonCache, clear_cache
+from diagnostics import open_local, record_error, report_folder
 
 
 MEDIA = set("arw sr2 srf nef nrw cr2 cr3 crw dng raf rw2 orf pef jpg jpeg hif heic tif tiff png mp4 mov mts m2ts mxf avi wav".split())
@@ -523,6 +524,7 @@ class Desk:
         self.preview.pack(side="left")
         self.clear_cache_button=ttk.Button(bar,text="Clear comparison cache",command=self.forget_checksums)
         self.clear_cache_button.pack(side="left",padx=6)
+        ttk.Button(bar,text="Error reports…",command=self.open_reports).pack(side="left")
         self.updates = Updates(root, bar) if getattr(sys, "frozen", False) else None
         self.status=tk.StringVar(value="Choose the drive roots, then preview the card.")
         ttk.Label(frame,textvariable=self.status,wraplength=px(850)).pack(anchor="w",pady=6)
@@ -559,6 +561,7 @@ class Desk:
                 pass
         root.after(100,self.poll)
         root.protocol("WM_DELETE_WINDOW",self.close)
+        root.report_callback_exception=self.callback_error
         if root.tk.call("tk","windowingsystem")=="aqua":
             root.createcommand("tk::mac::Quit",self.close)
 
@@ -598,6 +601,30 @@ class Desk:
         ttk.Button(row,text="Choose…",command=choose).pack(side="left",padx=5)
         return value
 
+    def open_reports(self):
+        try:
+            folder=report_folder()
+            folder.mkdir(parents=True,exist_ok=True)
+            open_local(folder)
+        except OSError as error:
+            messagebox.showerror("Could not open reports",str(error),parent=self.root)
+
+    def callback_error(self,kind,error,tb):
+        if not self.stopping.is_set():
+            self.show_report(record_error(error.with_traceback(tb),"Interface",
+                             card=self.card.get(),library=self.brick.get()))
+
+    def show_report(self,report):
+        summary,path=report
+        if path is None:
+            messagebox.showerror("Card Desk",summary,parent=self.root)
+        elif messagebox.askyesno("Card Desk error",f"{summary}\n\nSaved report: {path}\n\nOpen the report?",
+                                 icon="error",parent=self.root,default="no"):
+            try:
+                open_local(path)
+            except OSError as error:
+                messagebox.showerror("Could not open report",f"{path}\n{error}",parent=self.root)
+
     def forget_checksums(self):
         if self.busy: return
         try:
@@ -619,6 +646,7 @@ class Desk:
 
     def run(self,fn,done,importing=False):
         self.busy=True
+        card,library=self.card.get(),self.brick.get()
         self.eta=PhaseETA()
         self.importing=importing
         self.preview.config(state="disabled")
@@ -628,8 +656,10 @@ class Desk:
         def worker():
             last=0
             previous=None
+            latest=""
             def report(label,completed,total):
-                nonlocal last,previous
+                nonlocal last,previous,latest
+                latest=label
                 if self.stopping.is_set():
                     raise InterruptedError("Closing Card Desk")
                 now=time.monotonic()
@@ -641,7 +671,10 @@ class Desk:
                 result=fn(report)
                 self.events.put(("done",(done,result)))
             except Exception as error:
-                self.events.put(("error",str(error)))
+                if not self.stopping.is_set():
+                    details=record_error(error,"Import" if importing else "Preview",
+                                         card=card,library=library,progress=latest)
+                    self.events.put(("error",details))
         self.worker=threading.Thread(target=worker,daemon=True)
         self.worker.start()
 
@@ -675,7 +708,7 @@ class Desk:
                 if kind=="error":
                     self.clear()
                     self.status.set("Stopped. Preview again to resume from verified files.")
-                    messagebox.showerror("Card Desk",data)
+                    self.show_report(data)
                 else:
                     fn,result=data
                     fn(result)
