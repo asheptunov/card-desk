@@ -24,4 +24,4 @@ Installed copies check the latest stable release on startup if a day has passed 
 
 Run `python card_desk.py` with Python 3.12 and Tk. Source checkouts leave updates to the developer. Run `python -m unittest discover -s tests` for the offline tests.
 
-Set `VERSION` in `updates.py`, commit, tag the commit `vX.Y.Z`, and push the tag. The release workflow builds Windows x64, macOS arm64, and macOS x64, installs each package, smoke-tests the installed app, and publishes all three assets. Publishing a tagged release in GitHub's web interface can also start the build. Branch pushes and pull requests do not run release CI.
+Set `VERSION` in `updates.py`, commit, tag the commit `vX.Y.Z`, and push the tag. The release workflow builds Windows x64, macOS arm64, and macOS x64, installs each package, smoke-tests the installed app, and publishes all three assets. Creating a new tag from the release page also triggers the tag push. To rebuild a previously tagged version with a newer packaging recipe, use Run workflow and enter its existing version tag. Branch pushes and pull requests do not run release CI.
