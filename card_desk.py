@@ -23,7 +23,7 @@ from tkinter import filedialog, font, messagebox, simpledialog, ttk
 from updates import Updates
 from intake_settings import Layout, Preferences, device, inside
 from review import Timeline, folder_list, merge_groups, exif_labels, outside_scan
-from folder_map import Cards, FolderMap, FOUND, UNSUPPORTED
+from folder_map import FolderFlowView, FolderMap
 from file_browser import FileBrowser
 from dataclasses import replace
 from comparison_cache import ComparisonCache, clear_cache
@@ -184,6 +184,8 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None):
     metadata=submit(prepare_card)
     sizes = defaultdict(list)
     history = defaultdict(set)
+    remembered_paths = {}
+    staged_sizes = {}
     ignored = []
     index_roots = [inside(brick, n) for n in (layout.archive, layout.staging) if n]
     stage=index_roots[-1]
@@ -203,14 +205,21 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None):
                         shoot=relative.parts[0]
                         existing_counts[shoot]=existing_counts.get(shoot,0)+1
                 if p.suffix.lower()[1:] in (*layout.media, *layout.sidecars):
-                    sizes[entry.stat(follow_symlinks=False).st_size].append(p)
+                    size = entry.stat(follow_symlinks=False).st_size
+                    sizes[size].append(p)
+                    if p.is_relative_to(stage):
+                        staged_sizes[p] = size
     if (brick/DB).exists():
         # A hot journal may need SQLite's normal rollback recovery after a crash.
         mode = "rw" if (brick/(DB+"-journal")).exists() else "ro"
         with closing(sqlite3.connect((brick/DB).as_uri()+"?mode="+mode, uri=True)) as db:
             if db.execute("select 1 from sqlite_master where type='table' and name='seen'").fetchone():
-                for size, sha in db.execute("select size,sha from seen"):
+                columns = {row[1] for row in db.execute("pragma table_info(seen)")}
+                location = "path" if "path" in columns else "NULL"
+                for size, sha, path in db.execute(f"select size,sha,{location} from seen"):
                     history[size].add(sha)
+                    if path and staged_sizes.get(brick/path) == size:
+                        remembered_paths[sha] = brick/path
     while not metadata.done():
         progress(*card_status)
         wait([metadata],timeout=0.12)
@@ -252,6 +261,12 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None):
                 item.sha = cache.digest(p)
             if item.sha and item.sha in history.get(item.size, ()):
                 item.match = "import history"
+                known = remembered_paths.get(item.sha)
+                nearby = (p for p in named[item.size,item.path.name.casefold()] if p in staged_sizes)
+                for other in dict.fromkeys(([known] if known else []) + list(nearby)):
+                    if matches(item, other):
+                        item.match = str(other.relative_to(brick))
+                        break
             else:
                 for other in named[item.size,p.name.casefold()]:
                     if matches(item,other):
@@ -564,28 +579,26 @@ class Desk:
         tools.pack(fill="x")
         ttk.Label(tools,textvariable=self.scope).pack(side="left",expand=True,fill="x")
         ttk.Button(tools,text="Clear selection",command=self.reset_selection).pack(side="right")
-        panels=ttk.Panedwindow(plan,orient="horizontal")
-        panels.pack(fill="both",expand=True)
-        left=ttk.LabelFrame(panels,text="Source folders")
-        self.folder_panel=right=ttk.LabelFrame(panels,text="Destination folders")
-        panels.add(left,weight=1)
-        panels.add(right,weight=1)
-        actions=ttk.Frame(left)
-        actions.pack(side="bottom",fill="x")
+        headings=ttk.Frame(plan)
+        headings.pack(fill="x")
+        ttk.Label(headings,text="Source folders").pack(side="left")
+        self.folder_panel=ttk.Label(headings,text="Destination folders",anchor="e")
+        self.folder_panel.pack(side="right",expand=True,fill="x")
+        self.folder_flow=FolderFlowView(plan,self.choose_folder,self.choose_flow,self.reset_selection)
+        self.folder_flow.pack(fill="both",expand=True)
+        footer=ttk.Frame(plan)
+        footer.pack(fill="x")
+        actions=ttk.Frame(footer)
+        actions.pack(side="left")
         self.browse_source_btn=ttk.Button(actions,text="Browse files…",command=self.browse_source,state="disabled")
         self.browse_source_btn.pack(side="left")
-        actions=ttk.Frame(right)
-        actions.pack(side="bottom",fill="x")
+        actions=ttk.Frame(footer)
+        actions.pack(side="right")
         self.edit_buttons=[]
         for text,fn in (("Change folder…",self.rename),("Split shoot…",self.split),("View contents…",self.browse_destination)):
             btn=ttk.Button(actions,text=text,command=fn,state="disabled")
             btn.pack(side="left")
             self.edit_buttons.append(btn)
-        self.source_cards=Cards(left,lambda key:self.choose_folder("source",key),self.choose_flow)
-        self.source_cards.pack(fill="both",expand=True)
-        self.dest_cards=Cards(right,lambda key:self.choose_folder("destination",key),
-                              lambda key,_:self.choose_folder("destination",key))
-        self.dest_cards.pack(fill="both",expand=True)
         self.timeline=Timeline(workspace,self.browse_item,self.split_at,self.show_shoot)
         workspace.add(self.timeline,weight=2)
         self.space=tk.StringVar()
@@ -920,37 +933,16 @@ class Desk:
 
     def refresh(self):
         root=Path(self.card.get()).resolve() if self.items or self.ignored else Path(".")
-        self.map=FolderMap(root,self.items,self.groups,self.ignored,self.excluded,self.destinations)
+        self.map=FolderMap(root,self.items,self.groups,self.ignored,self.excluded,self.destinations,
+                           self.prefs.layout.staging)
         m=self.map
         self.timeline.load(self.items,self.groups,root,reset=self.timeline.items is not self.items)
-        src=[]
-        for folder in m.sources:
-            flows=m.flows.get(folder,{})
-            copied=sum(flows.values())
-            summary=(f"{copied:,} to copy · {m.found[folder]:,} already found · {m.unsupported[folder]:,} unsupported"
-                     if folder not in m.excluded else "Outside scan")
-            segments=[(name,count,m.colors[name]) for name,count in sorted(flows.items())]
-            segments.extend([(None,m.found[folder],FOUND),(None,m.unsupported[folder],UNSUPPORTED)])
-            ordered=sorted(flows.items(),key=lambda pair:-pair[1])
-            legend="   ".join(f"{count:,} → {name}" for name,count in ordered[:2])
-            if len(ordered)>2: legend+=f"   +{len(ordered)-2} more"
-            src.append((folder,str(folder) if folder.parts else str(root),summary,legend,segments))
-        self.source_cards.populate(src)
-        dest=[]
-        for name in m.destinations:
-            old=self.destinations.get(name,0)
-            incoming=m.incoming[name]
-            summary=f"{old:,} existing + {incoming:,} incoming" if name in self.destinations else f"New folder · {incoming:,} incoming"
-            group=next((g for n,g in self.groups if n==name),None)
-            legend=f"{group[0].when:%b %d %H:%M} – {group[-1].when:%b %d %H:%M}" if group else ""
-            dest.append((name,name,summary,legend,[(None,old,FOUND),(None,incoming,m.colors.get(name,FOUND))]))
-        self.dest_cards.populate(dest)
+        self.folder_flow.load(m)
         self.update_selection()
 
-    def choose_flow(self,folder,name):
+    def choose_flow(self,folder,name,kind):
         if self.busy: return
-        self.map.source,self.map.destination=folder,name
-        self.dest_cards.reveal(name)
+        self.map.source,self.map.destination,self.map.band=folder,name,kind
         self.update_selection()
 
     def choose_folder(self,side,key):
@@ -960,16 +952,13 @@ class Desk:
 
     def reset_selection(self):
         if self.map:
-            self.map.source=self.map.destination=None
+            self.map.source=self.map.destination=self.map.band=None
             self.update_selection()
 
     def update_selection(self):
         m=self.map
         s,d=m.source,m.destination
-        src={folder:f"{flows[d]:,} to {d}" for folder,flows in m.flows.items() if d in flows}
-        dst={name:f"{count:,} from {s.name or s}" for name,count in m.flows.get(s,{}).items()}
-        self.source_cards.highlight(s,src)
-        self.dest_cards.highlight(d,dst)
+        self.folder_flow.highlight()
         caption=m.caption()
         if d and s is None:
             group=next((g for n,g in self.groups if n==d),None)
@@ -978,21 +967,23 @@ class Desk:
         self.scope.set(caption if m.sources or m.destinations else "Preview the source to review folders.")
         self.timeline.highlight(m.paths())
         self.browse_source_btn.configure(state="normal" if s in m.rows else "disabled")
-        for btn,enabled in zip(self.edit_buttons,(d in m.incoming,d in m.incoming,d is not None)):
+        editable = d in m.incoming and m.band != "found" and (s is None or d in m.flows.get(s, {}))
+        for btn,enabled in zip(self.edit_buttons,(editable,editable,d is not None)):
             btn.configure(state="normal" if enabled else "disabled")
 
     def select_group(self,index):
-        self.map.source=None
+        self.map.source=self.map.band=None
         self.map.destination=self.groups[index][0]
         self.update_selection()
-        self.dest_cards.reveal(self.map.destination)
+        self.folder_flow.reveal("destination",self.map.destination)
 
     def browse_source(self):
         if self.busy or self.map.source is None: return
         m=self.map
         rows=m.rows.get(m.source,[])
         if m.destination:
-            rows=[(p,status) for p,status in rows if m.target.get(p)==m.destination]
+            paths=m.paths()
+            rows=[(p,status) for p,status in rows if p in paths]
         FileBrowser(self.root,str(m.source),rows)
 
     def browse_item(self,item):
@@ -1016,7 +1007,7 @@ class Desk:
         for i,(name,_) in enumerate(self.groups):
             if name==self.timeline.groups.get(item.path):
                 self.select_group(i)
-                self.dest_cards.widgets[name][1].focus_set()
+                self.folder_flow.nodes["destination",name][0].focus_set()
                 return
         self.status.set("This file was already found. See Source folders for its details.")
 

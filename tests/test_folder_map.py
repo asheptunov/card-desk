@@ -10,6 +10,27 @@ from intake_settings import Layout
 
 
 class FolderMapTests(unittest.TestCase):
+    def test_existing_file_can_match_multiple_sources(self):
+        root = Path("card")
+        stage = Path("Library/Inbox")
+        a, b = Path("A"), Path("B")
+        match = str(stage / "Shoot" / "one.jpg")
+        files = [SimpleNamespace(path=root / folder / name, match=status)
+                 for folder, name, status in ((a, "one.jpg", match), (b, "copy.jpg", match),
+                                              (a, "new.jpg", ""), (b, "gone.jpg", "import history"))]
+        m = FolderMap(root, files, [("Shoot", [files[2]])], [], [], {"Shoot": 3}, stage)
+        self.assertEqual(m.linked_existing["Shoot"], 1)
+        self.assertEqual(m.matched_weights[a]["Shoot"], .5)
+        self.assertEqual(m.matched_weights[b]["Shoot"], .5)
+        self.assertEqual(m.found[b], 2)
+        m.choose("destination", "Shoot")
+        m.choose("source", a)
+        self.assertEqual(m.paths(), {files[0].path, files[2].path})
+        m.band = "found"
+        self.assertEqual(m.paths(), {files[0].path})
+        m.band = "copy"
+        self.assertEqual(m.paths(), {files[2].path})
+
     def test_connections_in_both_directions(self):
         root=Path("card")
         a,b=Path("DCIM/102MSDCF"),Path("DCIM/101MSDCF")

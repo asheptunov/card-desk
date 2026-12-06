@@ -59,6 +59,23 @@ class CacheTests(unittest.TestCase):
             self.assertEqual(preview().match, "import history")
             read.assert_called_once()
 
+    def test_history_links_only_verified_staged_files(self):
+        card, brick = self.root / "card", self.root / "library"
+        photo = card / "DCIM/A.jpg"
+        location = Path("Photos to cull/Shoot/renamed.jpg")
+        saved = brick / location
+        for path in (photo, saved):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"original")
+        with closing(sqlite3.connect(brick/".card-desk.sqlite3")) as db, db:
+            db.execute("CREATE TABLE seen (size INTEGER, sha TEXT, path TEXT)")
+            db.execute("INSERT INTO seen VALUES (?,?,?)",
+                       (8, hashlib.sha256(b"original").hexdigest(), str(location)))
+        with patch("comparison_cache.cache_file", return_value=self.db):
+            self.assertEqual(scan(card, brick, lambda *args: None)[0][0].match, str(location))
+            saved.write_bytes(b"replaced")
+            self.assertEqual(scan(card, brick, lambda *args: None)[0][0].match, "import history")
+
     def test_corrupt_cache_can_be_cleared(self):
         self.db.write_bytes(b"broken file")
         photo = self.root / "a.jpg"

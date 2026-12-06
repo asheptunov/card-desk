@@ -1,16 +1,42 @@
-"""Linked folder selections for the import preview."""
+"""Folder connections for the import preview."""
 import tkinter as tk
+import time
+import sys
 from collections import Counter, defaultdict
 from pathlib import Path
-from tkinter import ttk
+from tkinter import font, ttk
+
+try:
+    from PIL import Image, ImageDraw, ImageTk
+except ImportError:
+    Image = None
 
 COLORS=("#177568","#426bb2","#b25b24","#8a599c","#726624","#356e86")
-FOUND="#9ba6ab"
-UNSUPPORTED="#cbd1d4"
+FOUND_COLOR = "#919da5"
+UNSUPPORTED_COLOR = "#c9bdad"
+
+
+def muted_color(color):
+    channels = (int(color[i:i+2], 16) for i in (1, 3, 5))
+    return "#" + "".join(f"{round(0.32*c + 0.68*246):02x}" for c in channels)
+
+
+def motion_enabled():
+    if sys.platform == "win32":
+        import ctypes
+        enabled = ctypes.c_int(1)
+        if ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(enabled), 0):
+            return bool(enabled.value)
+    elif sys.platform == "darwin":
+        import subprocess
+        setting = subprocess.run(["/usr/bin/defaults", "read", "com.apple.universalaccess", "reduceMotion"],
+                                 capture_output=True)
+        return setting.stdout.strip() not in (b"1", b"true")
+    return True
 
 
 class FolderMap:
-    def __init__(self,root,items,groups,ignored,excluded,existing):
+    def __init__(self,root,items,groups,ignored,excluded,existing,staging=None):
         self.root=root
         self.existing=existing
         self.excluded=set(excluded)
@@ -18,6 +44,11 @@ class FolderMap:
         self.target={item.path:name for name,group in groups for item in group}
         self.incoming=Counter(self.target.values())
         self.flows=defaultdict(Counter)
+        self.matched_target = {}
+        self.matched_flows = defaultdict(Counter)
+        self.matched_weights = defaultdict(Counter)
+        self.linked_existing = Counter()
+        matches = defaultdict(Counter)
         self.found=Counter()
         self.unsupported=Counter()
         self.rows=defaultdict(list)
@@ -27,10 +58,25 @@ class FolderMap:
             if target is None:
                 self.found[folder]+=1
                 status=f"Already found · {item.match}"
+                path = Path(item.match)
+                if staging and path.is_relative_to(staging):
+                    parts = path.relative_to(staging).parts
+                    if len(parts) > 1 and parts[0] in existing:
+                        name = parts[0]
+                        self.matched_target[item.path] = name
+                        self.matched_flows[folder][name] += 1
+                        matches[path][folder] += 1
             else:
                 self.flows[folder][target]+=1
                 status=f"To {target}"
             self.rows[folder].append((item.path,status))
+        # Multiple card files may match a single existing file.
+        for path, sources in matches.items():
+            name = path.relative_to(staging).parts[0]
+            self.linked_existing[name] += 1
+            copies = sum(sources.values())
+            for folder, count in sources.items():
+                self.matched_weights[folder][name] += count / copies
         for rel in ignored:
             folder=Path(rel).parent
             self.unsupported[folder]+=1
@@ -40,141 +86,537 @@ class FolderMap:
         self.colors={name:COLORS[i%len(COLORS)] for i,name in enumerate(sorted(self.incoming))}
         self.source=None
         self.destination=None
+        self.band=None
 
     def choose(self,side,key):
+        self.band=None
         if side=="source":
             self.source=None if self.source==key else key
-            if self.source is not None and self.destination not in self.flows.get(self.source,{}):
+            if self.source is not None and not self.connected():
                 self.destination=None
         else:
             self.destination=None if self.destination==key else key
-            if self.destination is not None and self.destination not in self.flows.get(self.source,{}) and self.source is not None:
+            if self.destination is not None and self.source is not None and not self.connected():
                 self.source=None
+
+    def connected(self):
+        return any(self.destination in routes.get(self.source, {}) for routes in (self.flows, self.matched_flows))
 
     def paths(self):
         if self.source is None and self.destination is None:
             return None
-        if self.source is None:
-            return {path for path,name in self.target.items() if name==self.destination}
-        return {p for p,_ in self.rows.get(self.source,())
-                if self.destination is None or self.target.get(p)==self.destination}
+        if self.destination is not None:
+            mappings = {"copy": self.target, "found": self.matched_target}
+            selected = (mappings[self.band],) if self.band else mappings.values()
+            return {p for mapping in selected for p, name in mapping.items() if name == self.destination
+                    and (self.source is None or p.parent == self.root / self.source)}
+        return {p for p,_ in self.rows.get(self.source,())}
 
     def caption(self):
         s,d=self.source,self.destination
         if s is not None and d is not None:
-            return f"{self.flows[s][d]:,} files from {s} → {d}"
+            counts = []
+            if self.band != "found" and self.flows[s][d]:
+                counts.append(f"{self.flows[s][d]:,} to copy")
+            if self.band != "copy" and self.matched_flows[s][d]:
+                counts.append(f"{self.matched_flows[s][d]:,} already found")
+            return f"{s} → {d} · {' · '.join(counts)}"
         if s in self.excluded:
             return f"{s} · Outside scan"
         if s is not None:
             return f"{s} · {sum(self.flows.get(s,{}).values()):,} to copy · {self.found[s]:,} already found · {self.unsupported[s]:,} unsupported"
         if d is not None:
             return f"{d} · {self.existing.get(d,0):,} existing · {self.incoming[d]:,} incoming"
-        return "Select a folder to see where its files go."
+        if self.incoming or self.matched_target:
+            return "Band width shows file count. Gray bands connect files already found."
+        return "No files to copy. Select a folder to see its details."
 
 
-class Cards(ttk.Frame):
-    """Equal-height cards with a keyboard-focusable button and a proportional bar."""
-    def __init__(self,parent,choose,segment):
+class FolderFlowView(ttk.Frame):
+    """A shared scrolling surface keeps every ribbon attached to both folders."""
+
+    def __init__(self, parent, choose_folder, choose_flow, clear_selection):
         super().__init__(parent)
-        self.choose,self.segment=choose,segment
-        self.canvas=tk.Canvas(self,highlightthickness=0,height=115)
-        scroll=ttk.Scrollbar(self,command=self.canvas.yview)
-        self.canvas.configure(yscrollcommand=scroll.set)
-        scroll.pack(side="right",fill="y")
-        self.canvas.pack(fill="both",expand=True)
-        self.inner=ttk.Frame(self.canvas)
-        self.window=self.canvas.create_window(0,0,anchor="nw",window=self.inner)
-        self.inner.bind("<Configure>",lambda _:self.canvas.configure(scrollregion=self.canvas.bbox("all")))
-        self.canvas.bind("<Configure>",lambda e:self.canvas.itemconfigure(self.window,width=e.width))
-        self.widgets={}
+        self.choose_folder = choose_folder
+        self.choose_flow = choose_flow
+        self.clear_selection = clear_selection
+        self.model = None
+        self.nodes = {}
+        self.edges = {}
+        self.hit_targets = {}
+        self.borders = {}
+        self.band_labels = {}
+        self.count_text = {}
+        self.curves = {}
+        self.render_pending = None
+        self.curve_image = None
+        self.scroll_position = None
+        self.hover = None
+        self.leave_timer = None
+        self.heading_text = {}
+        self.pulse_routes = set()
+        self.selection = (None, None, None)
+        self.selected_routes = set()
+        self.emphasized = set()
+        self.animate = Image is not None and motion_enabled()
+        self.pulse_start = None
+        self.pulse_timer = None
+        self.pulse_surface = None
+        self.heading_font = font.nametofont("TkDefaultFont", root=self)
+        self.count_font = self.heading_font.copy()
+        self.count_font.configure(size=8)
+        self.canvas = tk.Canvas(self, height=115, borderwidth=0, highlightthickness=0,
+                                background="#f6f8f8", takefocus=False)
+        # A native label can stack above the folder buttons embedded in the canvas.
+        self.count_tip = tk.Label(self.canvas, background="#fffef8", foreground="#203236",
+                                  highlightbackground="#87989c", highlightthickness=1,
+                                  font=self.count_font, padx=6, pady=3, takefocus=False)
+        scroll = ttk.Scrollbar(self, command=self.canvas.yview)
+        def scrolled(first, last):
+            scroll.set(first, last)
+            if first != self.scroll_position:
+                self.scroll_position = first
+                self.count_tip.place_forget()
+                self.schedule_render()
+        self.canvas.configure(yscrollcommand=scrolled)
+        scroll.pack(side="right", fill="y")
+        self.canvas.pack(fill="both", expand=True)
+        self.canvas.bind("<Configure>", lambda _: self.layout())
+        self.canvas.bind("<Button-1>", self.activate)
+        self.canvas.bind("<Escape>", lambda _: self.clear_map_selection())
+        self.canvas.bind("<FocusOut>", lambda _: self.count_tip.place_forget())
+        self.canvas.bind("<Motion>", self.pointer_motion)
+        self.canvas.bind("<Leave>", lambda _: self.leave_hover())
+        self.bind("<Unmap>", lambda _: self.stop_pulse())
+        self.bind("<Map>", lambda _: self.highlight())
+        self.bind("<Destroy>", self.cancel_render)
+        self.bind_wheel(self.canvas)
 
-    def wheel(self,event):
-        direction=-1 if getattr(event,"num",0)==4 or event.delta>0 else 1
-        self.canvas.yview_scroll(direction*2,"units")
+    def bind_wheel(self, widget):
+        for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            widget.bind(event, self.wheel)
+
+    def wheel(self, event):
+        up = event.num == 4 or event.delta > 0
+        self.canvas.yview_scroll(-2 if up else 2, "units")
         return "break"
 
-    def populate(self,rows):
-        for child in self.inner.winfo_children(): child.destroy()
-        self.widgets={}
-        for key,title,summary,legend,segments in rows:
-            panel=tk.Frame(self.inner,highlightthickness=2,borderwidth=0)
-            panel.pack(fill="x",padx=3,pady=2)
-            button=ttk.Button(panel,text=title,command=lambda k=key:self.choose(k))
-            button.pack(fill="x")
-            button.bind("<FocusIn>",lambda _,k=key:self.reveal(k))
-            label=tk.Label(panel,text=summary,anchor="w")
-            label.pack(fill="x",padx=4)
-            label.bind("<Button-1>",lambda _,k=key:self.choose(k))
-            bar=tk.Canvas(panel,height=12,bd=0,highlightthickness=0)
-            bar.pack(fill="x",padx=5,pady=(0,4))
-            detail=tk.Label(panel,text=legend,anchor="w")
-            detail.pack(fill="x",padx=4)
-            detail.bind("<Button-1>",lambda _,k=key:self.choose(k))
-            bar.bind("<Configure>",lambda e,k=key:self.paint(k))
-            for w in (panel,button,label,bar,detail):
-                for event in ("<MouseWheel>","<Button-4>","<Button-5>"): w.bind(event,self.wheel)
-            self.widgets[key]=(panel,button,label,bar,segments,detail,legend)
-            bar.bind("<Button-1>",lambda e,k=key:self.hit(k,e.x))
-            bar.bind("<Motion>",lambda e,k=key:self.hint(k,e.x))
-            bar.bind("<Leave>",lambda _,w=detail:w.configure(text=w.resting_text))
+    def load(self, model):
+        self.stop_pulse()
+        self.cancel_leave()
+        self.hover = None
+        self.heading_text.clear()
+        self.selection = (None, None, None)
+        self.model = model
+        for button, _ in self.nodes.values():
+            button.destroy()
+        self.nodes.clear()
+        self.canvas.delete("all")
+        self.edges.clear()
+        for folder in model.sources:
+            total = len(model.rows.get(folder, ()))
+            summary = "Outside scan" if folder in model.excluded else self.file_count(total)
+            self.add_node("source", folder, str(folder if folder.parts else model.root), summary)
+        for name in model.destinations:
+            total = model.existing.get(name, 0) + model.incoming[name]
+            self.add_node("destination", name, name, self.file_count(total))
+        self.canvas.yview_moveto(0)
+        self.layout()
 
-    def hint(self,key,x):
-        detail=self.widgets[key][5]
-        for value,left,right,color,count in self.spans(key):
-            if left<=x<right:
-                if value is not None: text=f"{count:,} files to {value}"
-                elif color==UNSUPPORTED: text=f"{count:,} unsupported"
-                else: text=detail.resting_text
-                detail.configure(text=text)
-                break
+    @staticmethod
+    def file_count(total):
+        return "1 file" if total == 1 else f"{total:,} files"
 
-    def reveal(self,key):
-        if key not in self.widgets: return
-        panel=self.widgets[key][0]
-        y,high=panel.winfo_y(),panel.winfo_height()
-        top=self.canvas.canvasy(0)
-        height=self.canvas.winfo_height()
-        if y<top or y+high>top+height:
-            self.canvas.yview_moveto(max(0,y if y<top else y+high-height)/max(1,self.inner.winfo_height()))
+    def add_node(self, side, key, title, summary):
+        self.heading_text[side, key] = title, summary
+        button = tk.Button(self.canvas, text=title, command=lambda: self.choose_folder(side, key),
+                           anchor="w", justify="left", relief="flat", borderwidth=0, highlightthickness=1,
+                           background="#f6f8f8", activebackground="#e4eaea", highlightbackground="#f6f8f8",
+                           highlightcolor="#204c63", foreground="#182d32", padx=4, pady=2, takefocus=True)
+        button.bind("<FocusIn>", lambda _: self.reveal(side, key))
+        button.bind("<ButtonPress-1>", lambda _: button.focus_set())
+        button.bind("<Return>", lambda _: self.activate_focused(side, key))
+        button.bind("<Down>", lambda _: self.browse_ribbons(side, key, 1))
+        button.bind("<Up>", lambda _: self.browse_ribbons(side, key, -1))
+        button.bind("<Escape>", lambda _: self.clear_map_selection())
+        button.bind("<FocusOut>", lambda _: self.leave_hover())
+        button.bind("<Enter>", lambda _: self.set_hover((side, key)))
+        button.bind("<Leave>", lambda _: self.leave_hover())
+        self.bind_wheel(button)
+        self.nodes[side, key] = button, self.canvas.create_window(0, 0, window=button, anchor="nw")
 
-    def spans(self,key):
-        _,_,_,bar,segments,_,_=self.widgets[key]
-        total=sum(n for _,n,_ in segments)
-        start=0
-        for value,n,color in segments:
-            end=start+n
-            if n: yield value,start*bar.winfo_width()/total,end*bar.winfo_width()/total,color,n
-            start=end
+    def fit_heading(self, node, width):
+        title, summary = self.heading_text[node]
+        face = self.heading_font
+        suffix = "   ·   " + summary
+        room = width - face.measure(suffix) - 12
+        if face.measure(title) > room:
+            # Keep the leaf of long paths visible while leaving room for the count.
+            lo, hi = 0, len(title)
+            while lo < hi:
+                mid = (lo + hi + 1) // 2
+                if face.measure("…" + title[-mid:]) <= room:
+                    lo = mid
+                else:
+                    hi = mid-1
+            title = "…" + (title[-lo:] if lo else "")
+        return title + suffix
 
-    def paint(self,key):
-        bar=self.widgets[key][3]
-        bar.delete("all")
-        for _,left,right,color,_ in self.spans(key):
-            bar.create_rectangle(left,0,right,bar.winfo_height(),fill=color,outline="")
+    def browse_ribbons(self, side, key, step):
+        index = 0 if side == "source" else 1
+        routes = [route for route in self.edges if route[index] == key]
+        if routes:
+            current = routes.index(self.hover) if self.hover in routes else (-1 if step > 0 else 0)
+            self.set_hover(routes[(current+step) % len(routes)])
+            button, _ = self.nodes[side, key]
+            self.show_count(self.edges[self.hover], button.winfo_x(), button.winfo_y()+button.winfo_height())
+        return "break"
 
-    def hit(self,key,x):
-        for value,left,right,_,_ in self.spans(key):
-            if left<=x<right and value is not None:
-                self.segment(key,value)
-                return
-        self.choose(key)
+    def activate_focused(self, side, key):
+        index = 0 if side == "source" else 1
+        if self.hover in self.edges and self.hover[index] == key:
+            self.choose_flow(*self.hover)
+        else:
+            self.choose_folder(side, key)
+        return "break"
 
-    def highlight(self,selected,related):
-        # Keep connected cards together so a small contribution remains visible.
-        order=sorted(self.widgets,key=lambda k:(k!=selected,k not in related))
-        packed=self.inner.pack_slaves()
-        if packed!=[self.widgets[k][0] for k in order]:
-            for k in order:
-                self.widgets[k][0].pack_forget()
-                self.widgets[k][0].pack(fill="x",padx=3,pady=2)
-            self.canvas.yview_moveto(0)
-        for key,(panel,button,label,bar,_,detail,legend) in self.widgets.items():
-            chosen=key==selected
-            linked=key in related
-            color="#cce9e3" if chosen else "#e6f2ef" if linked else "#f4f5f5"
-            panel.configure(background=color,highlightbackground="#17675c" if chosen or linked else "#c9cfcf")
-            bar.configure(background=color)
-            note=related.get(key,"")
-            label.configure(bg=color,fg="#192b2b")
-            detail.resting_text=note or legend
-            detail.configure(bg=color,fg="#194c44",text=detail.resting_text)
+    def reveal(self, side, key):
+        _, window = self.nodes[side, key]
+        _, y = self.canvas.coords(window)
+        top = self.canvas.canvasy(0)
+        visible = self.canvas.winfo_height()
+        bottom = self.node_bottom[side, key]
+        if y < top or bottom > top + visible:
+            offset = y if y < top or bottom-y >= visible else bottom-visible
+            self.canvas.yview_moveto(max(0, offset) / self.height)
+
+    def layout(self):
+        self.canvas.delete("ink")
+        self.canvas.delete("decoration")
+        self.count_tip.place_forget()
+        self.count_text.clear()
+        self.borders.clear()
+        self.band_labels.clear()
+        self.curves.clear()
+        self.edges.clear()
+        self.hit_targets.clear()
+        self.node_bottom = {}
+        if not self.nodes:
+            self.height = 1
+            self.canvas.configure(scrollregion=(0, 0, 1, 1))
+            return
+        m = self.model
+        width = max(30, self.canvas.winfo_width())
+        pad = 5
+        body_width = max(1, int(width * .34))
+        left = pad + body_width
+        right = width - left
+        self.body_edges = left, right
+        largest = max([1, *(len(rows) for rows in m.rows.values()),
+                       *(m.incoming[d] + m.existing.get(d, 0) for d in m.destinations)])
+        scale = self.canvas.winfo_fpixels("54p") / largest
+        min_band = self.canvas.winfo_fpixels("5p")
+
+        offsets = {}
+        dest_order = {d: i for i, d in enumerate(m.destinations)}
+        routes = []
+        heights = Counter()
+        ends = {}
+        for s in m.sources:
+            copies = m.flows.get(s, {})
+            found = m.matched_flows.get(s, {})
+            for d in sorted(copies.keys() | found.keys(), key=dest_order.__getitem__):
+                for kind, count, dest_count in (("copy", copies.get(d, 0), copies.get(d, 0)),
+                                                ("found", found.get(d, 0), m.matched_weights.get(s, {}).get(d, 0))):
+                    if count:
+                        h1, h2 = max(min_band, count * scale), max(min_band, dest_count * scale)
+                        routes.append((s, d, kind, h1, h2))
+                        heights["source", s] += h1
+                        heights["destination", d] += h2
+            ends["source", s] = [(m.found[s] - sum(found.values()), FOUND_COLOR, "already found · no linked folder"),
+                                 (m.unsupported[s], UNSUPPORTED_COLOR, "unsupported")]
+        for d in m.destinations:
+            ends["destination", d] = [(m.existing.get(d, 0) - m.linked_existing[d], FOUND_COLOR, "unmatched")]
+
+        self.height = 1
+        for side, keys, x in (("source", m.sources, pad), ("destination", m.destinations, right)):
+            y = pad
+            for key in keys:
+                node = side, key
+                button, window = self.nodes[node]
+                top = y
+                button.configure(text=self.fit_heading(node, body_width))
+                self.canvas.coords(window, x+1, y+1)
+                self.canvas.itemconfigure(window, width=max(1, body_width-2))
+                y += button.winfo_reqheight()+1
+                offsets[node] = y
+                y += heights[node]
+                for count, color, status in ends[node]:
+                    if count:
+                        bottom = y + max(min_band, count * scale)
+                        section = self.canvas.create_rectangle(x, y, x+body_width, bottom,
+                                                               fill=color, outline="", tags="ink")
+                        self.hit_targets[section] = node
+                        self.count_text[section] = f"{count:,} {status}"
+                        self.add_count(section, x, y, body_width, bottom-y, "#182d32")
+                        y = bottom
+                self.node_bottom[node] = y
+                self.borders[node] = self.canvas.create_rectangle(
+                    x, top, x+body_width, y, outline="#73858a", tags="decoration")
+                self.hit_targets[window] = node
+                y += 5
+            self.height = max(self.height, y)
+        self.canvas.configure(scrollregion=(0, 0, width, self.height))
+        mid = (left + right) / 2
+        for s, d, kind, h1, h2 in routes:
+            a, b = offsets["source", s], offsets["destination", d]
+            c, e = a + h1, b + h2
+            # Straight extensions and the two cubic curves form one continuous body.
+            coords = (pad,a, pad,a, left,a, left,a, mid,a, mid,b, right,b,
+                      right,b, width-pad,b, width-pad,b, width-pad,b, width-pad,e, width-pad,e,
+                      width-pad,e, right,e, right,e, mid,e, mid,c, left,c,
+                      left,c, pad,c, pad,c, pad,c, pad,a)
+            route = s, d, kind
+            edge = self.canvas.create_polygon(*coords, smooth="raw", splinesteps=24, outline="", tags="ink")
+            self.edges[route] = edge
+            self.hit_targets[edge] = route
+            self.curves[route] = (a, b, c, e)
+            count = (m.flows if kind == "copy" else m.matched_flows)[s][d]
+            status = "to copy" if kind == "copy" else "matched"
+            self.count_text[edge] = f"{count:,} {status}"
+            self.band_labels[route] = [
+                self.add_count(edge, pad, a, body_width, h1),
+                self.add_count(edge, right, b, body_width, h2)]
+            offsets["source", s] = c
+            offsets["destination", d] = e
+        self.highlight()
+
+    def add_count(self, item, x, y, width, height, color="#ffffff"):
+        text = self.count_text[item]
+        if height < self.count_font.metrics("linespace") or width < self.count_font.measure(text) + 16:
+            return None
+        return self.canvas.create_text(x+8, y+height/2, anchor="w", text=text, font=self.count_font,
+                                       fill=color, tags="decoration")
+
+    def pointer_motion(self, event):
+        item = self.hit_item(event)
+        if item is None:
+            self.leave_hover()
+        else:
+            self.set_hover(self.hit_targets[item])
+        self.show_count(item, event.x, event.y)
+
+    def show_count(self, item, x, y):
+        text = self.count_text.get(item)
+        if text is None:
+            self.count_tip.place_forget()
+            return
+        self.count_tip.configure(text=text)
+        w, h = self.count_tip.winfo_reqwidth(), self.count_tip.winfo_reqheight()
+        left = max(0, min(x+12, self.canvas.winfo_width()-w))
+        top = y+14 if y+14+h <= self.canvas.winfo_height() else max(0, y-h-10)
+        self.count_tip.place(x=left, y=top)
+        self.count_tip.lift()
+
+    def set_hover(self, target):
+        self.cancel_leave()
+        if target != self.hover:
+            self.hover = target
+            self.count_tip.place_forget()
+            self.canvas.configure(cursor="hand2" if target else "")
+            self.highlight()
+
+    def cancel_leave(self):
+        if self.leave_timer is not None:
+            self.after_cancel(self.leave_timer)
+            self.leave_timer = None
+
+    def leave_hover(self):
+        self.count_tip.place_forget()
+        if self.hover is not None and self.leave_timer is None:
+            self.leave_timer = self.after(75, self.set_hover, None)
+
+    def hit_item(self, event):
+        y = self.canvas.canvasy(event.y)
+        # Decoration strokes and animation layers never own the pointer.
+        for radius in (0, 1.25):
+            hits = self.canvas.find_overlapping(event.x-radius, y-radius, event.x+radius, y+radius)
+            tracked = self.edges.get(self.hover)
+            if tracked in hits:
+                return tracked
+            for item in reversed(hits):
+                if item in self.hit_targets:
+                    return item
+        return None
+
+    def clear_map_selection(self):
+        self.set_hover(None)
+        self.clear_selection()
+        return "break"
+
+    def activate(self, event):
+        self.canvas.focus_set()
+        target = self.hit_targets.get(self.hit_item(event))
+        if target is None:
+            self.clear_map_selection()
+            return
+        if len(target) == 2:
+            self.choose_folder(*target)
+            return
+        self.choose_flow(*target)
+
+    def highlight(self):
+        m = self.model
+        if m is None:
+            return
+        selection = (m.source, m.destination, m.band)
+        changed = selection != self.selection
+        self.selection = selection
+        selected_nodes = {("source", m.source), ("destination", m.destination)}
+        related = set()
+        self.selected_routes.clear()
+        self.emphasized.clear()
+        filtering = any(v is not None for v in selection) or self.hover is not None
+        for (src, dest, kind), edge in self.edges.items():
+            route = src, dest, kind
+            ends = (("source", src), ("destination", dest))
+            selected = ((m.source is not None or m.destination is not None)
+                        and (m.source is None or src == m.source) and (m.destination is None or dest == m.destination)
+                        and (m.band is None or m.band == kind))
+            hovered = self.hover == route or self.hover in ends
+            active = selected or hovered or not filtering
+            if selected:
+                self.selected_routes.add(route)
+            if selected or hovered:
+                related.update(ends)
+                self.emphasized.add(route)
+            color = FOUND_COLOR if kind == "found" else m.colors[dest]
+            self.canvas.itemconfigure(edge, fill=color if active else muted_color(color),
+                                      outline="#23404c" if selected else "#527582" if hovered else "")
+            for label in self.band_labels[src, dest, kind]:
+                if label is not None:
+                    self.canvas.itemconfigure(label, fill="#ffffff" if active and kind == "copy" else "#182d32")
+            if selected:
+                self.canvas.tag_raise(edge)
+        if self.hover in self.edges:
+            self.canvas.tag_raise(self.edges[self.hover])
+        for node, (button, _) in self.nodes.items():
+            picked = node in selected_nodes
+            hot = self.hover == node
+            fill = "#c8dfe6" if picked else "#e2eef0" if hot or node in related else "#f6f8f8"
+            button.configure(background=fill, activebackground=fill, cursor="hand2")
+            self.canvas.itemconfigure(self.borders[node], width=3 if picked else 2 if hot or node in related else 1,
+                                      outline="#204c63" if picked or hot else "#526f79" if node in related else "#73858a")
+        pulse_routes = self.selected_routes if any(value is not None for value in selection) else {
+            route for route in self.edges if route[2] == "copy"}
+        if changed or self.pulse_routes != pulse_routes:
+            self.stop_pulse()
+        self.pulse_routes = set(pulse_routes)
+        if self.animate and self.pulse_routes and self.pulse_start is None and self.winfo_ismapped():
+            self.pulse_start = time.monotonic()
+        self.canvas.tag_raise("decoration")
+        self.schedule_render()
+
+    def schedule_render(self):
+        if Image is not None and self.render_pending is None:
+            self.render_pending = self.after_idle(self.render_curves)
+
+    def cancel_render(self, event):
+        if event.widget is self:
+            self.cancel_leave()
+            self.stop_pulse()
+            if self.render_pending is not None:
+                self.after_cancel(self.render_pending)
+                self.render_pending = None
+
+    def stop_pulse(self):
+        if self.pulse_timer is not None:
+            self.after_cancel(self.pulse_timer)
+        self.pulse_timer = self.pulse_start = self.pulse_surface = None
+        if self.canvas.winfo_exists():
+            self.canvas.delete("pulse")
+        self.pulse_image = None
+
+    def pulse_frame(self):
+        self.pulse_timer = None
+        if self.pulse_surface is None or not self.winfo_ismapped():
+            self.stop_pulse()
+            return
+        elapsed = (time.monotonic() - self.pulse_start) % 5.0
+        if elapsed >= 2.5:
+            self.canvas.delete("pulse")
+            self.pulse_timer = self.after(max(1, round(1000*(5.0-elapsed))), self.pulse_frame)
+            return
+        progress = elapsed / 2.5
+        bitmap, mask, left, top = self.pulse_surface
+        width, height = bitmap.size
+        radius = max(12, width // 4)
+        center = round(progress * (width + 2*radius)) - radius
+        x1, x2 = max(0, center-radius), min(width, center+radius)
+        if x2 > x1:
+            box = (x1, 0, x2, height)
+            stripe = bitmap.crop(box)
+            gradient = Image.new("L", (x2-x1, 1))
+            gradient.putdata([round(105*(1-abs(x-center)/radius)**2) for x in range(x1, x2)])
+            shine = Image.composite(Image.new("RGB", stripe.size, "white"), stripe,
+                                    gradient.resize(stripe.size))
+            stripe.paste(shine, mask=mask.crop(box))
+            self.pulse_image = ImageTk.PhotoImage(stripe, master=self.canvas)
+            self.canvas.delete("pulse")
+            self.canvas.create_image(left+x1, top, image=self.pulse_image, anchor="nw", tags="pulse")
+            self.canvas.tag_raise("decoration")
+        self.pulse_timer = self.after(30, self.pulse_frame)
+
+    def render_curves(self):
+        """Supersample the visible gutter, leaving the native shapes available for hit testing."""
+        self.render_pending = None
+        if not self.curves or self.canvas.winfo_width() <= 30:
+            self.canvas.delete("smooth")
+            self.curve_image = None
+            return
+        left, right = self.body_edges
+        width = right-left
+        top = int(self.canvas.canvasy(0))
+        height = self.canvas.winfo_height()
+        factor = 4
+        bitmap = Image.new("RGB", (width*factor, height*factor), "#f6f8f8")
+        draw = ImageDraw.Draw(bitmap)
+        mask = Image.new("L", bitmap.size) if self.pulse_start is not None else None
+        mask_draw = ImageDraw.Draw(mask) if mask is not None else None
+        steps = max(24, width//3)
+        samples = []
+        for i in range(steps+1):
+            t = i/steps
+            easing = t*t*(3-2*t)
+            x = width*factor*(1.5*t - 1.5*t*t + t*t*t)
+            samples.append((x, easing))
+        for item in self.canvas.find_all():
+            route = self.hit_targets.get(item)
+            if route not in self.curves:
+                continue
+            a, b, c, e = self.curves[route]
+            if min(a,b) >= top+height or max(c,e) <= top:
+                continue
+            upper = [(x, (a+(b-a)*u-top)*factor) for x,u in samples]
+            lower = [(x, (c+(e-c)*u-top)*factor) for x,u in reversed(samples)]
+            draw.polygon(upper+lower, fill=self.canvas.itemcget(item, "fill"))
+            if route in self.emphasized:
+                outline = self.canvas.itemcget(item, "outline")
+                draw.line(upper, fill=outline, width=factor)
+                draw.line(lower, fill=outline, width=factor)
+            if mask_draw is not None:
+                mask_draw.polygon(upper+lower, fill=255 if route in self.pulse_routes else 0)
+        bitmap = bitmap.resize((width, height), Image.Resampling.LANCZOS)
+        self.curve_image = ImageTk.PhotoImage(bitmap, master=self.canvas)
+        layer = self.canvas.find_withtag("smooth")
+        if layer:
+            self.canvas.coords(layer[0], left, top)
+            self.canvas.itemconfigure(layer[0], image=self.curve_image)
+        else:
+            self.canvas.create_image(left, top, image=self.curve_image, anchor="nw", tags="smooth")
+        self.canvas.tag_raise("smooth")
+        self.canvas.tag_raise("decoration")
+        if mask is not None:
+            self.pulse_surface = bitmap, mask.resize(bitmap.size, Image.Resampling.LANCZOS), left, top
+            if self.pulse_timer is None:
+                self.pulse_frame()

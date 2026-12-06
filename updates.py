@@ -16,7 +16,7 @@ from pathlib import Path
 from tkinter import messagebox, ttk
 from urllib.request import Request, urlopen
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 REPO = "asheptunov/card-desk"
 DAY = 86400
 
