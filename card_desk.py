@@ -13,7 +13,7 @@ import threading
 import tempfile
 import time
 import tkinter as tk
-from collections import defaultdict
+from collections import defaultdict, deque
 from concurrent.futures import Future, wait
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -422,7 +422,8 @@ def import_plan(brick,stage,plan,items,needed,partial,progress):
                     if not partial:
                         raise IOError(f"Brick’s free space changed. {count:,} files verified. Cull and preview again.")
                     skipped+=len(unit)
-                    processed+=2*unit_size
+                    needed-=unit_size
+                    progress(f"Copying and verifying · {skipped:,} deferred for space",processed,2*needed)
                     continue
                 folder.mkdir(exist_ok=True)
                 dest=family_folder(folder,companions.get(unit[0].path,unit))
@@ -452,6 +453,43 @@ def volumes():
     return list(Path("/Volumes").glob("*"))
 
 
+class PhaseETA:
+    """Use recent measured progress in the current phase's own units."""
+    def __init__(self):
+        self.phase=None
+        self.samples=deque()
+        self.total=None
+
+    def observe(self,phase,done,total,now):
+        if phase!=self.phase or (self.samples and done<self.samples[-1][1]):
+            self.samples.clear()
+        self.phase,self.total=phase,total
+        if total is None:
+            self.samples.clear()
+        elif not self.samples or done!=self.samples[-1][1]:
+            self.samples.append((now,done))
+            while len(self.samples)>2 and self.samples[1][0]<=now-30:
+                self.samples.popleft()
+
+    def label(self,now):
+        if not self.samples or not self.total:
+            return ""
+        start,baseline=self.samples[0]
+        latest,done=self.samples[-1]
+        if done>=self.total:
+            return ""
+        if len(self.samples)<3 or latest-start<3 or now-latest>15:
+            return "Estimating…"
+        seconds=max(1,round((self.total-done)*(now-start)/(done-baseline)))
+        if seconds<60:
+            return f"About {seconds}s left"
+        minutes=round(seconds/60)
+        if minutes<60:
+            return f"About {minutes}m left"
+        hours,minutes=divmod(minutes,60)
+        return f"About {hours}h {minutes}m left"
+
+
 class Desk:
     def __init__(self,root):
         self.root=root
@@ -476,8 +514,12 @@ class Desk:
         self.updates = Updates(root, bar) if getattr(sys, "frozen", False) else None
         self.status=tk.StringVar(value="Choose the drive roots, then preview the card.")
         ttk.Label(frame,textvariable=self.status,wraplength=850).pack(anchor="w",pady=6)
-        self.meter=ttk.Progressbar(frame,maximum=100)
-        self.meter.pack(fill="x",pady=(0,8))
+        meter_row=ttk.Frame(frame)
+        meter_row.pack(fill="x",pady=(0,8))
+        self.meter=ttk.Progressbar(meter_row,maximum=100)
+        self.meter.pack(side="left",fill="x",expand=True)
+        self.eta_text=tk.StringVar()
+        ttk.Label(meter_row,textvariable=self.eta_text).pack(side="right",padx=(8,0))
         self.table=ttk.Treeview(frame,columns=("folder","time","count","size"),show="headings",selectmode="browse")
         for key,title,width in [("folder","Staging folder",320),("time","Camera time",170),("count","Files",80),("size","GiB",80)]:
             self.table.heading(key,text=title)
@@ -555,6 +597,7 @@ class Desk:
 
     def run(self,fn,done,importing=False):
         self.busy=True
+        self.eta=PhaseETA()
         self.importing=importing
         self.preview.config(state="disabled")
         self.importer.config(state="disabled")
@@ -569,7 +612,7 @@ class Desk:
                 now=time.monotonic()
                 phase=label.split(" · ")[0] if total is None else label.split(" ")[0]
                 if phase!=previous or now-last>=0.1:
-                    self.events.put(("progress",(label,completed,total)))
+                    self.events.put(("progress",(label,completed,total,phase,now)))
                     previous,last=phase,now
             try:
                 result=fn(report)
@@ -588,7 +631,8 @@ class Desk:
         while not self.events.empty():
             kind,data=self.events.get()
             if kind=="progress":
-                label,n,total=data
+                label,n,total,phase,observed=data
+                self.eta.observe(phase,n,total,observed)
                 self.status.set(label)
                 if total is None:
                     if str(self.meter["mode"])!="indeterminate":
@@ -611,6 +655,7 @@ class Desk:
                 else:
                     fn,result=data
                     fn(result)
+        self.eta_text.set(self.eta.label(time.monotonic()) if self.busy else "")
         self.root.after(120,self.poll)
 
     def start_scan(self):
