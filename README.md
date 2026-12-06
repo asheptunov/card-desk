@@ -1,2 +1,27 @@
-# card-desk
-A Windows and macOS camera card importer with shoot grouping, content-based deduplication, and verified copies.
+# Card Desk
+
+Card Desk copies camera originals into shoot folders on an external drive. It reads capture times across DCIM folders and Sony video folders, checks previously staged and archived files by SHA-256, and verifies each copy before publishing it.
+
+## Install
+
+Download the [latest release](https://github.com/asheptunov/card-desk/releases/latest). Choose the Windows x64 installer or the macOS package for Apple Silicon (arm64) or Intel (x64). Python and Tk are bundled. Windows installs to your user account and adds a Start menu shortcut. macOS installs Card Desk in your home Applications folder. The first-release installers are unsigned by a commercial publisher and the macOS packages are unnotarized.
+
+## Import
+
+1. Select the card root and an external library containing `Photos` or `Photos to cull`.
+2. Choose **Preview card**. Name each date group, reuse a staged folder, or split a day into shoots.
+3. Choose **Import to Brick**. New files go under `Photos to cull`. Preview subsequent cards against the same library.
+
+Card Desk keeps the originals on the card. Its SQLite history on the library drive remembers confirmed imports, including files later culled. A history match means a file was imported previously. It does not verify the current health or existence of a backup. An interrupted import can be resumed by previewing again. A sudden shutdown may leave a hidden partial file in the staging folder.
+
+Imports reserve 1 GiB of free space. Enable partial import to take captures that fit and defer the rest. Recognized companion files are planned together. Filename collisions preserve different contents, and date grouping uses file modification time when capture metadata is unavailable.
+
+## Updates
+
+Installed copies check the latest stable release on startup if a day has passed since the last successful check, and periodically while open. **Updates → Check for Updates Now** checks immediately. A newer installer for your platform is downloaded in the background, checked against GitHub's published SHA-256 digest, and installed when you quit. Open Card Desk again to use the new version. Disable automatic updates in the same menu. The check sends GitHub an HTTPS request, with no card paths or photo contents.
+
+## Development and releases
+
+Run `python card_desk.py` with Python 3.12 and Tk. Source checkouts leave updates to the developer. Run `python -m unittest discover -s tests` for the offline tests.
+
+Set `VERSION` in `updates.py`, commit, tag the commit `vX.Y.Z`, and push the tag. The release workflow builds Windows x64, macOS arm64, and macOS x64, installs each package, smoke-tests the installed app, and publishes all three assets. Publishing a tagged release in GitHub's web interface can also start the build. Branch pushes and pull requests do not run release CI.
