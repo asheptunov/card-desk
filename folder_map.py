@@ -3,6 +3,7 @@ import tkinter as tk
 import time
 import sys
 from collections import Counter, defaultdict
+from functools import lru_cache
 from pathlib import Path
 from tkinter import font, ttk
 
@@ -19,6 +20,16 @@ UNSUPPORTED_COLOR = "#c9bdad"
 def muted_color(color):
     channels = (int(color[i:i+2], 16) for i in (1, 3, 5))
     return "#" + "".join(f"{round(0.32*c + 0.68*246):02x}" for c in channels)
+
+
+@lru_cache(maxsize=256)
+def rgb(color):
+    return tuple(int(color[i:i+2], 16) for i in (1, 3, 5))
+
+
+@lru_cache(maxsize=2048)
+def mix_color(start, end, amount):
+    return "#" + "".join(f"{round(a+(b-a)*amount):02x}" for a,b in zip(rgb(start), rgb(end)))
 
 
 def motion_enabled():
@@ -150,6 +161,13 @@ class FolderFlowView(ttk.Frame):
         self.curves = {}
         self.render_pending = None
         self.curve_image = None
+        self.display_bitmap = None
+        self.display_mask = None
+        self.display_styles = {}
+        self.target_styles = {}
+        self.transition_timer = None
+        self.transition_duration = 0
+        self.display_origin = None
         self.scroll_position = None
         self.hover = None
         self.leave_timer = None
@@ -187,7 +205,7 @@ class FolderFlowView(ttk.Frame):
         self.canvas.bind("<FocusOut>", lambda _: self.count_tip.place_forget())
         self.canvas.bind("<Motion>", self.pointer_motion)
         self.canvas.bind("<Leave>", lambda _: self.leave_hover())
-        self.bind("<Unmap>", lambda _: self.stop_pulse())
+        self.bind("<Unmap>", lambda _: self.stop_motion())
         self.bind("<Map>", lambda _: self.highlight())
         self.bind("<Destroy>", self.cancel_render)
         self.bind_wheel(self.canvas)
@@ -232,7 +250,8 @@ class FolderFlowView(ttk.Frame):
         button = tk.Button(self.canvas, text=title, command=lambda: self.choose_folder(side, key),
                            anchor="w", justify="left", relief="flat", borderwidth=0, highlightthickness=1,
                            background="#f6f8f8", activebackground="#e4eaea", highlightbackground="#f6f8f8",
-                           highlightcolor="#204c63", foreground="#182d32", padx=4, pady=2, takefocus=True)
+                           highlightcolor="#204c63", foreground="#182d32", padx=4, pady=2, takefocus=True,
+                           cursor="hand2")
         button.bind("<FocusIn>", lambda _: self.reveal(side, key))
         button.bind("<ButtonPress-1>", lambda _: button.focus_set())
         button.bind("<Return>", lambda _: self.activate_focused(side, key))
@@ -291,6 +310,10 @@ class FolderFlowView(ttk.Frame):
             self.canvas.yview_moveto(max(0, offset) / self.height)
 
     def layout(self):
+        self.stop_transition()
+        self.display_bitmap = None
+        self.display_styles.clear()
+        self.target_styles.clear()
         self.canvas.delete("ink")
         self.canvas.delete("decoration")
         self.count_tip.place_forget()
@@ -485,6 +508,7 @@ class FolderFlowView(ttk.Frame):
         self.selected_routes.clear()
         self.emphasized.clear()
         filtering = any(v is not None for v in selection) or self.hover is not None
+        styles = {}
         for (src, dest, kind), edge in self.edges.items():
             route = src, dest, kind
             ends = (("source", src), ("destination", dest))
@@ -499,18 +523,23 @@ class FolderFlowView(ttk.Frame):
                 related.update(ends)
                 self.emphasized.add(route)
             color = FOUND_COLOR if kind == "found" else m.colors[dest]
-            self.canvas.itemconfigure(edge, fill=color if active else muted_color(color),
-                                      outline="#23404c" if selected else "#527582" if hovered else "")
+            styles[edge] = dict(fill=color if active else muted_color(color),
+                                outline="#23404c" if selected else "#527582" if hovered else "")
             for label in self.band_labels[src, dest, kind]:
                 if label is not None:
-                    self.canvas.itemconfigure(label, fill="#ffffff" if active and kind == "copy" else "#182d32")
+                    styles[label] = dict(fill="#ffffff" if active and kind == "copy" else "#182d32")
         for node, (button, _) in self.nodes.items():
             picked = node in selected_nodes
             hot = self.hover == node
             fill = "#c8dfe6" if picked else "#e2eef0" if hot or node in related else "#f6f8f8"
-            button.configure(background=fill, activebackground=fill, cursor="hand2")
-            self.canvas.itemconfigure(self.borders[node], width=3 if picked else 2 if hot or node in related else 1,
-                                      outline="#204c63" if picked or hot else "#526f79" if node in related else "#73858a")
+            styles[button] = dict(background=fill)
+            styles[self.borders[node]] = dict(width=3 if picked else 2 if hot or node in related else 1,
+                                              outline="#204c63" if picked or hot else "#526f79" if node in related else "#73858a")
+        if styles != self.target_styles or changed:
+            self.transition_duration = (0.20 if changed else 0.10) if self.animate else 0
+            self.target_styles = styles
+        if Image is None:
+            self.apply_styles(styles)
         pulse_routes = self.selected_routes if any(value is not None for value in selection) else {
             route for route in self.edges if route[2] == "copy"}
         if changed or self.pulse_routes != pulse_routes:
@@ -528,10 +557,30 @@ class FolderFlowView(ttk.Frame):
     def cancel_render(self, event):
         if event.widget is self:
             self.cancel_leave()
-            self.stop_pulse()
+            self.stop_motion()
             if self.render_pending is not None:
                 self.after_cancel(self.render_pending)
                 self.render_pending = None
+
+    def stop_transition(self):
+        if self.transition_timer is not None:
+            self.after_cancel(self.transition_timer)
+            self.transition_timer = None
+        self.transition_duration = 0
+
+    def stop_motion(self):
+        self.stop_transition()
+        self.stop_pulse()
+
+    def apply_styles(self, styles):
+        for item, style in styles.items():
+            if style == self.display_styles.get(item):
+                continue
+            if isinstance(item, tk.Button):
+                item.configure(**style, activebackground=style["background"])
+            else:
+                self.canvas.itemconfigure(item, **style)
+            self.display_styles[item] = style
 
     def stop_pulse(self):
         if self.pulse_timer is not None:
@@ -574,7 +623,7 @@ class FolderFlowView(ttk.Frame):
     def render_curves(self):
         """Supersample the visible gutter, leaving the native shapes available for hit testing."""
         self.render_pending = None
-        if not self.curves or self.canvas.winfo_width() <= 30:
+        if not self.nodes or self.canvas.winfo_width() <= 30:
             self.canvas.delete("smooth")
             self.curve_image = None
             return
@@ -618,10 +667,10 @@ class FolderFlowView(ttk.Frame):
                                for x,u,lift in reversed(samples)]
                 draw.polygon(list(reversed(lower))+shadow_edge, fill=(25, 44, 50, alpha))
             face = upper + lower
-            color = self.canvas.itemcget(item, "fill")
+            color = self.target_styles[item]["fill"]
             draw.polygon(face, fill=color)
             if route in self.emphasized:
-                outline = self.canvas.itemcget(item, "outline")
+                outline = self.target_styles[item]["outline"]
                 draw.line(upper, fill=outline, width=factor)
                 draw.line(lower, fill=outline, width=factor)
             if mask_draw is not None:
@@ -638,6 +687,56 @@ class FolderFlowView(ttk.Frame):
             bitmap.paste(selected_face, mask=reveal)
             mask = ImageChops.lighter(mask, reveal)
         bitmap = bitmap.resize((width, height), Image.Resampling.LANCZOS)
+        if mask is not None:
+            mask = mask.resize(bitmap.size, Image.Resampling.LANCZOS)
+        duration = self.transition_duration
+        self.stop_transition()
+        origin = left, top
+        if (duration and self.animate and self.winfo_ismapped() and self.display_bitmap is not None
+                and self.display_bitmap.size == bitmap.size and self.display_origin == origin
+                and self.display_styles.keys() == self.target_styles.keys()):
+            # Rasterize the destination once. Interrupted fades start from the
+            # last displayed frame, including its native controls and hit areas.
+            source = self.display_bitmap
+            source_mask = self.display_mask
+            targets = self.target_styles
+            changes = [(item, self.display_styles[item], end) for item, end in targets.items()
+                       if self.display_styles[item] != end]
+            started = time.monotonic()
+
+            def frame():
+                self.transition_timer = None
+                t = min(1, (time.monotonic()-started)/duration)
+                if t >= 1:
+                    self.apply_styles(targets)
+                    self.show_frame(bitmap, mask, origin)
+                    return
+                amount = t*t*(3-2*t)
+                styles = {}
+                for item, start, end in changes:
+                    style = {}
+                    for key, value in end.items():
+                        if start[key] == value:
+                            style[key] = value
+                        elif key == "width":
+                            style[key] = start[key] + (value-start[key])*amount
+                        else:
+                            # An absent outline fades into the ribbon's fill.
+                            style[key] = mix_color(start[key] or start["fill"], value or end["fill"], amount)
+                    styles[item] = style
+                self.apply_styles(styles)
+                blended_mask = Image.blend(source_mask, mask, amount) if source_mask is not None and mask is not None else mask
+                self.show_frame(Image.blend(source, bitmap, amount), blended_mask, origin)
+                self.transition_timer = self.after(16, frame)
+
+            frame()
+        else:
+            self.apply_styles(self.target_styles)
+            self.show_frame(bitmap, mask, origin)
+
+    def show_frame(self, bitmap, mask, origin):
+        self.display_bitmap, self.display_mask, self.display_origin = bitmap, mask, origin
+        left, top = origin
         self.curve_image = ImageTk.PhotoImage(bitmap, master=self.canvas)
         layer = self.canvas.find_withtag("smooth")
         if layer:
@@ -647,7 +746,8 @@ class FolderFlowView(ttk.Frame):
             self.canvas.create_image(left, top, image=self.curve_image, anchor="nw", tags="smooth")
         self.canvas.tag_raise("smooth")
         self.canvas.tag_raise("decoration")
-        if self.pulse_start is not None:
-            self.pulse_surface = bitmap, mask.resize(bitmap.size, Image.Resampling.LANCZOS), left, top
-            if self.pulse_timer is None:
-                self.pulse_frame()
+        if self.pulse_start is not None and mask is not None:
+            self.pulse_surface = bitmap, mask, left, top
+            if self.pulse_timer is not None:
+                self.after_cancel(self.pulse_timer)
+            self.pulse_frame()
