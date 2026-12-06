@@ -19,7 +19,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, font, messagebox, simpledialog, ttk
 from updates import Updates
 
 
@@ -501,8 +501,17 @@ class Desk:
         self.confirming_close=False
         self.stopping=threading.Event()
         root.title("Card Desk")
-        root.geometry("920x590")
-        frame=ttk.Frame(root,padding=20)
+        scale=1.0
+        if sys.platform=="win32":
+            dpi=ctypes.windll.user32.GetDpiForWindow(ctypes.c_void_p(root.winfo_id()))
+            scale=(dpi or 96)/96
+            root.tk.call("tk","scaling",scale*96/72)
+            rowheight=max(round(20*scale),font.nametofont("TkDefaultFont").metrics("linespace")+round(4*scale))
+            ttk.Style(root).configure("Treeview",rowheight=rowheight)
+        def px(value):
+            return round(value*scale)
+        root.geometry(f"{min(px(920),root.winfo_screenwidth())}x{min(px(590),root.winfo_screenheight()-px(80))}")
+        frame=ttk.Frame(root,padding=px(20))
         frame.pack(fill="both",expand=True)
         ttk.Label(frame,text="Card intake",font=("TkDefaultFont",22,"bold")).pack(anchor="w",pady=(0,10))
         self.card=self.location(frame,"Camera card")
@@ -513,7 +522,7 @@ class Desk:
         self.preview.pack(side="left")
         self.updates = Updates(root, bar) if getattr(sys, "frozen", False) else None
         self.status=tk.StringVar(value="Choose the drive roots, then preview the card.")
-        ttk.Label(frame,textvariable=self.status,wraplength=850).pack(anchor="w",pady=6)
+        ttk.Label(frame,textvariable=self.status,wraplength=px(850)).pack(anchor="w",pady=6)
         meter_row=ttk.Frame(frame)
         meter_row.pack(fill="x",pady=(0,8))
         self.meter=ttk.Progressbar(meter_row,maximum=100)
@@ -523,7 +532,7 @@ class Desk:
         self.table=ttk.Treeview(frame,columns=("folder","time","count","size"),show="headings",selectmode="browse")
         for key,title,width in [("folder","Staging folder",320),("time","Camera time",170),("count","Files",80),("size","GiB",80)]:
             self.table.heading(key,text=title)
-            self.table.column(key,width=width)
+            self.table.column(key,width=px(width))
         self.table.pack(fill="both",expand=True)
         self.table.bind("<Double-1>",lambda _:self.rename())
         self.space=tk.StringVar()
@@ -797,11 +806,19 @@ class Desk:
 
 
 if __name__=="__main__":
+    if sys.platform=="win32" and not getattr(sys,"frozen",False):
+        # Installed builds receive this context from the executable manifest.
+        ctypes.windll.user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
     root=tk.Tk()
     if "--smoke-test" in sys.argv:
         root.withdraw()
         Desk(root)
         root.update_idletasks()
+        if sys.platform=="win32":
+            user32=ctypes.windll.user32
+            user32.GetWindowDpiAwarenessContext.restype=ctypes.c_void_p
+            context=user32.GetWindowDpiAwarenessContext(ctypes.c_void_p(root.winfo_id()))
+            assert user32.AreDpiAwarenessContextsEqual(ctypes.c_void_p(context),ctypes.c_void_p(-4)), "Expected per-monitor DPI awareness V2"
         root.destroy()
     else:
         desk=Desk(root)
