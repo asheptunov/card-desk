@@ -577,7 +577,7 @@ class Desk:
         actions=ttk.Frame(right)
         actions.pack(side="bottom",fill="x")
         self.edit_buttons=[]
-        for text,fn in (("Change folder…",self.rename),("Split shoot…",self.split),("View contents…",self.browse_destination)):
+        for text,fn in (("Rename…",self.rename),("Split shoot…",self.split),("View contents…",self.browse_destination)):
             btn=ttk.Button(actions,text=text,command=fn,state="disabled")
             btn.pack(side="left")
             self.edit_buttons.append(btn)
@@ -945,7 +945,18 @@ class Desk:
             legend=f"{group[0].when:%b %d %H:%M} – {group[-1].when:%b %d %H:%M}" if group else ""
             dest.append((name,name,summary,legend,[(None,old,FOUND),(None,incoming,m.colors.get(name,FOUND))]))
         self.dest_cards.populate(dest)
+        shortcut="<Return>" if self.root.tk.call("tk","windowingsystem")=="aqua" else "<F2>"
+        for name in m.incoming:
+            button=self.dest_cards.widgets[name][1]
+            button.bind(shortcut,lambda _,key=name:self.rename_card(key))
         self.update_selection()
+
+    def rename_card(self,name):
+        if not self.busy:
+            if self.map.destination!=name:
+                self.choose_folder("destination",name)
+            self.rename()
+        return "break"
 
     def choose_flow(self,folder,name):
         if self.busy: return
@@ -955,6 +966,8 @@ class Desk:
 
     def choose_folder(self,side,key):
         if self.busy: return
+        if side=="destination":
+            self.dest_cards.widgets[key][1].focus_set()
         self.map.choose(side,key)
         self.update_selection()
 
@@ -1044,7 +1057,7 @@ class Desk:
         if i is None: return
         name,g=self.groups[i]
         win=tk.Toplevel(self.root)
-        win.title("Change destination folder")
+        win.title("Rename destination folder")
         win.transient(self.root)
         win.grab_set()
         subset=[x for x in g if self.map.source is None or x.path.parent==self.map.root/self.map.source]
@@ -1055,6 +1068,8 @@ class Desk:
         field.pack(padx=18,pady=6)
         field.focus_set()
         field.icursor("end")
+        field.selection_range(0,"end")
+        win.bind("<Escape>",lambda _:win.destroy())
         def save(*_):
             try: new=folder_name(field.get())
             except ValueError as error:
@@ -1069,6 +1084,8 @@ class Desk:
                 else:
                     self.assign(i,new)
             win.destroy()
+            self.dest_cards.widgets[new][1].focus_set()
+            return "break"
         field.bind("<Return>",save)
         def browse():
             viewer=FileBrowser(win,name,[(x.path,str(x.when)) for x in subset])

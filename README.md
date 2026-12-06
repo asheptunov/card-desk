@@ -22,7 +22,9 @@ After a preview, the **Timeline** shows capture density and the proposed shoot w
 
 Source and destination folders appear together above the timeline. Source bars show which folders will receive files, which files were already found, and which are unsupported. Destination bars show existing and incoming file counts. Select a folder on either side to highlight its connections. Select a source and a connected destination to inspect just their shared files. **Zoom to selection** fits those captures. **Clear selection** shows the full plan again.
 
-Use **Change folder** to give the selected files a new folder or add them to another shoot. **Browse files** shows the source selection. **View contents** opens files already in an existing destination or the incoming files for a new one. Supported photos and embedded camera previews open inside Card Desk. **Open file** uses the usual app for that file type.
+Use **Rename…** to give the selected files a new folder or add them to another shoot. With a destination folder focused, press **F2** on Windows or **Return** on macOS to open the same dialog. Press **Return** to save or **Esc** to cancel. **Browse files** shows the source selection. **View contents** opens files already in an existing destination or the incoming files for a new one. Supported photos and embedded camera previews open inside Card Desk. **Open file** uses the usual app for that file type.
+
+When adding a Card Desk action, provide a keyboard shortcut by default. Follow the platform convention and verify it with keyboard focus on the relevant control.
 
 ## Comparison cache
 
