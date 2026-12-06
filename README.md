@@ -20,7 +20,9 @@ In **Settings**, choose which source subfolders to scan (or enter `.` for the wh
 
 After a preview, the **Timeline** shows capture density and the proposed shoot windows. Pick a date, select a capture and zoom in to inspect a crowded stretch. Use the arrow keys on the chart to move one file at a time. The **Show** menu includes source folder and file type, plus camera, lens and approximate coordinates when available in the photo header. Locations are rounded to two decimal places and processed locally.
 
-In **Import plan**, select a shoot on the left and a destination on the right, then choose **Use selected folder**. Choosing another planned shoot’s folder combines the two groups. **View contents** opens existing files for an existing folder or the planned files for a new one. Browse photos while naming or splitting a shoot. Supported images and embedded camera previews open inside Card Desk. **Open file** uses the usual app for that file type. **Source folders** shows counts and file lists for new, previously found and unsupported files within the scanned folders.
+Source and destination folders appear together above the timeline. Source bars show which folders will receive files, which files were already found, and which are unsupported. Destination bars show existing and incoming file counts. Select a folder on either side to highlight its connections. Select a source and a connected destination to inspect just their shared files. **Zoom to selection** fits those captures. **Clear selection** shows the full plan again.
+
+Use **Change folder** to give the selected files a new folder or add them to another shoot. **Browse files** shows the source selection. **View contents** opens files already in an existing destination or the incoming files for a new one. Supported photos and embedded camera previews open inside Card Desk. **Open file** uses the usual app for that file type.
 
 ## Comparison cache
 

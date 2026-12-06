@@ -88,64 +88,6 @@ def outside_scan(root,included):
     return skipped
 
 
-def scroll_tree(frame, **options):
-    tree=ttk.Treeview(frame,**options)
-    scroll=ttk.Scrollbar(frame,command=tree.yview)
-    tree.configure(yscrollcommand=scroll.set)
-    scroll.pack(side="right",fill="y")
-    tree.pack(fill="both",expand=True)
-    return tree
-
-
-class SourceFolders(ttk.Frame):
-    def __init__(self,parent,browse):
-        super().__init__(parent)
-        self.browse=browse
-        self.paths=defaultdict(list)
-        self.summary=tk.StringVar()
-        ttk.Label(self,textvariable=self.summary).pack(anchor="w")
-        ttk.Button(self,text="Browse selected folder…",command=self.open).pack(anchor="w")
-        self.tree=scroll_tree(self,columns=("new","found","skipped"),show="tree headings",selectmode="browse")
-        for key,title,width in (("#0","Source folder",320),("new","To import",90),("found","Already found",110),("skipped","Unsupported",110)):
-            self.tree.heading(key,text=title)
-            self.tree.column(key,width=width)
-        self.tree.bind("<Return>",lambda _:self.open())
-
-    def load(self,items,ignored,root,dirs,excluded=()):
-        self.tree.delete(*self.tree.get_children())
-        self.paths.clear()
-        self.summary.set("Included in this scan: "+", ".join(dirs) if items or ignored or excluded else "")
-        counts=defaultdict(Counter)
-        def add(path,column,status):
-            rel=path.relative_to(root)
-            for folder in rel.parents:
-                counts[folder][column]+=1
-            self.paths[rel.parent].append((path,status))
-        for x in items:
-            add(x.path,"found" if x.match else "new",f"Already found · {x.match}" if x.match else "To import")
-        for rel in ignored:
-            add(root/rel,"skipped","Unsupported file type")
-        for folder in excluded:
-            for parent in folder.parents:
-                counts[parent]
-        for folder in sorted(counts,key=lambda f:(len(f.parts),str(f).casefold())):
-            c=counts[folder]
-            self.tree.insert("" if folder==Path(".") else str(folder.parent),"end",iid=str(folder),
-                             text=folder.name or str(root),open=len(folder.parts)<2,
-                             values=(c["new"],c["found"],c["skipped"]))
-        self.excluded=set(excluded)
-        for folder in sorted(excluded,key=str):
-            self.tree.insert(str(folder.parent),"end",iid=str(folder),text=f"{folder.name} (outside scan)")
-
-    def open(self):
-        selected=self.tree.selection()
-        if selected:
-            root=Path(selected[0])
-            if root in self.excluded: return
-            rows=[entry for folder,entries in self.paths.items() if root==folder or root in folder.parents for entry in entries]
-            self.browse(rows,str(root))
-
-
 class Timeline(ttk.Frame):
     def __init__(self,parent,inspect,split,show_shoot):
         super().__init__(parent)
@@ -155,6 +97,7 @@ class Timeline(ttk.Frame):
         self.current=0
         self.view_start=None
         self.ranges={}
+        self.highlighted=None
         top=ttk.Frame(self)
         top.pack(fill="x")
         self.day=tk.StringVar(value="All dates")
@@ -168,9 +111,11 @@ class Timeline(ttk.Frame):
             box.bind("<<ComboboxSelected>>",lambda _,v=var:self.change(v))
         for label,cmd in (("Zoom in",lambda:self.zoom(.25)),("Zoom out",lambda:self.zoom(4)),("Fit",self.fit)):
             ttk.Button(top,text=label,command=cmd).pack(side="left",padx=2)
+        self.zoom_selection=ttk.Button(top,text="Zoom to selection",command=self.fit_selection,state="disabled")
+        self.zoom_selection.pack(side="left",padx=2)
         self.axis=tk.Canvas(self,height=24,highlightthickness=0,background="#f5f6f8")
         self.axis.pack(fill="x")
-        ttk.Label(self,text="Select a bar or use the arrow keys. Taller bars mean more files. Gray files were already found. Shaded bands show shoot windows.",wraplength=760).pack(anchor="w")
+        ttk.Label(self,text="Taller bars show more files. Select a bar or use the arrow keys to browse.").pack(anchor="w")
         body=ttk.Frame(self)
         body.pack(fill="both",expand=True)
         self.plot=tk.Canvas(body,background="#ffffff",height=90,takefocus=True,highlightthickness=2)
@@ -211,6 +156,25 @@ class Timeline(ttk.Frame):
     def change(self,var):
         if var is self.day: self.fit()
         else: self.draw()
+
+    def highlight(self,paths):
+        self.highlighted=paths
+        self.zoom_selection.configure(state="normal" if paths and any(x.path in paths for x in self.items) else "disabled")
+        if paths and self.visible and self.items[self.current].path not in paths:
+            self.current=next((i for i in self.visible if self.items[i].path in paths and
+                               0<=(self.items[i].when-self.view_start).total_seconds()<=self.width),self.current)
+        self.draw()
+
+    def fit_selection(self):
+        selected=[i for i,x in enumerate(self.items) if self.highlighted and x.path in self.highlighted]
+        if not selected: return
+        if self.day.get()!="All dates" and any(self.items[i].when.date().isoformat()!=self.day.get() for i in selected):
+            self.day.set("All dates")
+            self.fit()
+        self.current=selected[0]
+        self.view_start=self.items[self.current].when
+        self.width=max(1,(self.items[selected[-1]].when-self.view_start).total_seconds())
+        self.draw()
 
     def fit(self):
         self.visible=[i for i,x in enumerate(self.items) if self.day.get()=="All dates" or x.when.date().isoformat()==self.day.get()]
@@ -267,10 +231,11 @@ class Timeline(ttk.Frame):
             xs=[xpos(offset) for offset,_ in points]
             if self.layer.get()=="Shoot":
                 c.create_rectangle(xs[0]-1,top+6,xs[-1]+2,top+31,fill="#e1edf6",outline="#849aaa")
-            bins=Counter((int(x//3)*3,bool(self.items[i].match)) for x,(_,i) in zip(xs,points))
-            for (x,found),count in bins.items():
+            bins=Counter((int(x//3)*3,self.items[i].path in self.highlighted if self.highlighted is not None
+                          else not self.items[i].match) for x,(_,i) in zip(xs,points))
+            for (x,active),count in sorted(bins.items(),key=lambda pair:pair[0][1]):
                 height=min(24,5+4*math.log2(count))
-                c.create_line(x,top+30,x,top+30-height,width=2,fill="#626872" if found else "#096779")
+                c.create_line(x,top+30,x,top+30-height,width=2,fill="#096779" if active else "#a3acb1")
             for x,(_,i) in zip(xs,points):
                 if i==self.current:
                     c.create_line(x,top+2,x,top+33,fill="#ac4600",width=2)
