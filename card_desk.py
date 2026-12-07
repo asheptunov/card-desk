@@ -738,6 +738,10 @@ class Desk:
         partial=tk.BooleanVar(win,value=self.prefs.import_what_fits)
         ttk.Checkbutton(form,text="Import what fits when space is low",variable=partial).grid(
             row=len(fields)*2,column=1,sticky="w",pady=(0,8))
+        thumbnails=tk.BooleanVar(win,value=self.prefs.shoot_thumbnails)
+        if self.timeline.supports_thumbnails:
+            ttk.Checkbutton(form,text="Show photo thumbnails on shoots",variable=thumbnails).grid(
+                row=len(fields)*2+1,column=1,sticky="w",pady=(0,8))
 
         def save():
             values={k:w.get().strip() for k,w in widgets.items() if k!="source_dirs"}
@@ -749,7 +753,8 @@ class Desk:
                 values[key]=tuple(e.lower().lstrip(".") for e in values[key].split())
             try:
                 values["reserve_gib"]=int(values["reserve_gib"])
-                candidate=replace(self.prefs,layout=Layout(**values),import_what_fits=partial.get())
+                candidate=replace(self.prefs,layout=Layout(**values),import_what_fits=partial.get(),
+                                  shoot_thumbnails=thumbnails.get())
                 candidate.save()
             except (OSError,ValueError) as error:
                 messagebox.showerror("Settings",str(error),parent=win)
@@ -761,9 +766,10 @@ class Desk:
                 self.status.set("Settings saved. Preview the source to apply them.")
             else:
                 self.capacity()
+                self.timeline.draw()
             win.destroy()
         buttons=ttk.Frame(form)
-        buttons.grid(row=len(fields)*2+1,columnspan=2,sticky="ew")
+        buttons.grid(row=len(fields)*2+2,columnspan=2,sticky="ew")
         ttk.Button(buttons,text="Clear cache",command=self.forget_checksums).pack(side="left")
         ttk.Button(buttons,text="Error reports…",command=self.open_reports).pack(side="left",padx=4)
         ttk.Button(buttons,text="Save settings",command=save).pack(side="right")

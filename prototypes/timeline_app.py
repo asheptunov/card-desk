@@ -8,7 +8,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from card_desk import Desk, Item
-from file_browser import FileBrowser
+from file_browser import FileBrowser, IMAGE_TYPES, RAW_TYPES
+from shoot_thumbnails import ThumbnailCache
 from folder_map import FolderFlowView
 from review import Timeline, attach_hint
 from timeline_navigation import TimelinePanes, ruler, tick_interval
@@ -23,6 +24,7 @@ class PreviewFlow(FolderFlowView):
 
 
 class CaptureTimeline(Timeline):
+    supports_thumbnails = True
     shared_actions = True
     shoot_views = ("All shoots", "Rows by shoot")
 
@@ -31,6 +33,9 @@ class CaptureTimeline(Timeline):
         self.flow = None
         self.selected = self.hot = None
         self.boxes = []
+        self.tiles = []
+        self.images = ThumbnailCache(self,self.draw)
+        self.photo_types = IMAGE_TYPES | RAW_TYPES
         self.relative = tk.BooleanVar(value=False)
         self.file_steps = []
         for title,direction,key in (("Previous file",-1,"←"),("Next file",1,"→")):
@@ -107,6 +112,8 @@ class CaptureTimeline(Timeline):
         if bottom != self.tick_bottom:
             self.plot.move("bottom-tick",0,bottom-self.tick_bottom)
             self.tick_bottom = bottom
+            if self.view_start is not None and self.desk.prefs.shoot_thumbnails:
+                self.after_idle(self.draw)
 
     def request_size(self):
         if self.size_job is None:
@@ -197,6 +204,8 @@ class CaptureTimeline(Timeline):
                 str(item.path.relative_to(self.root_path)),context)
 
     def load(self, items, groups, root, reset=False):
+        if reset:
+            self.images.reset()
         self.selected = self.hot = None
         self.flow.timeline_selection.clear()
         self.flow.timeline_hover.clear()
@@ -251,6 +260,8 @@ class CaptureTimeline(Timeline):
 
     def draw(self):
         self.boxes = []
+        self.tiles = []
+        self.images.begin()
         if self.view_start is None:
             self.hscroll.set(0,1)
             self.rows_height = 48
@@ -271,6 +282,9 @@ class CaptureTimeline(Timeline):
         self.axis.delete("all")
         self.ranges = {}
         one = self.layer.get() == "All shoots"
+        photos = self.desk.prefs.shoot_thumbnails
+        caption_space = font.nametofont("TkDefaultFont",root=self).metrics("linespace")+12 if photos else 0
+        self.track_height = (59 if self.width <= 3600 else 43)+(62+caption_space if photos else 0)
         width = max(40, c.winfo_width()-12)
         left = 10 if one else min(175, width//3)
         right = max(left+1, width-6)
@@ -317,7 +331,7 @@ class CaptureTimeline(Timeline):
                     ends.append(end)
                 else:
                     ends[level] = end
-                row_size = 59 if self.width <= 3600 else 43
+                row_size = self.track_height
                 top = y+level*row_size
                 routes = {self.routes[i] for _,i in points}
                 hover = self.flow.hover
@@ -352,6 +366,8 @@ class CaptureTimeline(Timeline):
                             tx = max(start+3,tx)
                             c.create_text(tx,top+33,text=filename,anchor="w",fill="#263e46",tags="file-label")
                             last = tx+self.measure(filename)+5
+                if photos and top+row_size>=c.canvasy(0) and top<=c.canvasy(c.winfo_height()):
+                    self.draw_photos(on_screen,start,end,top+(43 if self.width<=3600 else 23))
                 if selected:
                     for x,i in on_screen:
                         if i == self.current:
@@ -365,6 +381,7 @@ class CaptureTimeline(Timeline):
         c.configure(scrollregion=(0,0,right,max(1,y)))
         self.rows_height = y
         self.draw_ruler()
+        self.images.finish()
         if self.master.initial_fit_pending:
             self.request_size()
         active = self.hot if self.hot is not None else self.selected
@@ -373,6 +390,47 @@ class CaptureTimeline(Timeline):
             self.caption.set(" · ".join(self.group_details(active,i)))
         else:
             self.caption.set("Select a capture group." if self.boxes else "No captures in this time range.")
+
+    def draw_photos(self,points,left,right,top):
+        width = right-left
+        if width < 88:
+            return
+        slots = 1 if self.width >= self.span else max(1,int(width//92))
+        buckets = defaultdict(list)
+        for x,i in points:
+            if self.items[i].path.suffix.lower() in self.photo_types:
+                buckets[min(slots-1,max(0,int((x-left)*slots/width)))].append((x,i))
+        for slot,members in buckets.items():
+            center = left+(slot+.5)*width/slots
+            def priority(member):
+                x,index = member
+                item = self.items[index]
+                failed = self.images.cache.get((item.path,item.size,item.stamp)) is False
+                return index!=self.current or self.selected is None,failed,abs(x-center)
+            number,(_,i) = min(enumerate(members,1),key=lambda pair:priority(pair[1]))
+            item = self.items[i]
+            image = self.images.get((item.path,item.size,item.stamp))
+            c = self.plot
+            active = self.selected is not None and self.current==i
+            c.create_rectangle(center-43,top-1,center+43,top+57,fill="#f6f8f7",
+                               outline="#173d42" if active else "#9baeb0",width=2 if active else 1)
+            if image:
+                c.create_image(center,top+28,image=image,tags="shoot-photo")
+            else:
+                c.create_text(center,top+28,text="No preview" if image is False else "…",fill="#485b61")
+            bottom = top+57
+            if len(members)>1:
+                caption=c.create_text(center,bottom+4,anchor="n",text=f"{number:,} of {len(members):,}",
+                                      fill="#344a50",tags="photo-count")
+                bottom=c.bbox(caption)[3]
+            self.tiles.append((center-43,center+43,top-1,bottom,i))
+
+    def pointed_file(self,event,points):
+        y=self.plot.canvasy(event.y)
+        for left,right,top,bottom,i in self.tiles:
+            if left<=event.x<=right and top<=y<=bottom:
+                return i
+        return min(points,key=lambda p:abs(p[0]-event.x))[1]
 
     def draw_ruler(self):
         self.axis.delete("all")
@@ -404,7 +462,7 @@ class CaptureTimeline(Timeline):
     def hit(self, event):
         y = self.plot.canvasy(event.y)
         hits = [(max(a-event.x,0,event.x-b),points,cluster) for a,b,top,points,cluster in self.boxes
-                if top-2 <= y <= top+(55 if self.width<=3600 else 39) and a-7 <= event.x <= b+7]
+                if top-2 <= y <= top+self.track_height-4 and a-7 <= event.x <= b+7]
         return min(hits,key=lambda hit:hit[0]) if hits else None
 
     def motion(self, event):
@@ -413,7 +471,7 @@ class CaptureTimeline(Timeline):
         c = self.plot
         c.delete("tip")
         if hit:
-            i = min(hit[1],key=lambda p:abs(p[0]-event.x))[1]
+            i = self.pointed_file(event,hit[1])
             message = "\n".join(self.group_details(hit[2],i))
             text = c.create_text(0,0,text=message,anchor="nw",width=max(40,c.winfo_width()-24),tags="tip")
             x0,y0,x1,y1 = c.bbox(text)
@@ -447,7 +505,7 @@ class CaptureTimeline(Timeline):
         self.plot.focus_set()
         hit = self.hit(event)
         if hit:
-            self.select_file(min(hit[1],key=lambda point:abs(point[0]-event.x))[1])
+            self.select_file(self.pointed_file(event,hit[1]))
         else:
             self.clear_selection()
 
@@ -568,6 +626,8 @@ if __name__ == "__main__":
     root = tk.Tk()
     desk = PreviewDesk(root)
     if "--smoke-test" in sys.argv:
+        # Check the compact layout first, then enable photo previews in the fixture below.
+        desk.prefs.shoot_thumbnails=False
         root.withdraw()
         source = Path.cwd().resolve()
         desk.card.set(str(source))
@@ -680,6 +740,43 @@ if __name__ == "__main__":
         assert timeline.plot.yview()[0] == 0
         timeline.fit()
         assert timeline.hscroll.get() == (0.,1.)
+        import tempfile
+        import time
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as folder:
+            photos = []
+            for i,color in enumerate(("red","green","blue","yellow")):
+                path = Path(folder)/f"frame-{i}.jpg"
+                Image.new("RGB",(120,80),color).save(path)
+                if i==1:
+                    raw = path.with_suffix(".ARW")
+                    raw.write_bytes(b"sample header"+path.read_bytes())
+                    path = raw
+                photos.append(Item(path,path.stat().st_size,0,start+timedelta(minutes=i),"sample"))
+            desk.card.set(folder)
+            desk.items = photos
+            desk.groups = [("Portraits",photos)]
+            desk.prefs.shoot_thumbnails = True
+            desk.refresh()
+            root.update()
+            assert len(timeline.tiles)==1
+            caption=timeline.plot.bbox("photo-count")
+            a,b,top,bottom,i=timeline.tiles[0]
+            assert caption[1]>top+58 and caption[3]==bottom
+            timeline.pick(SimpleNamespace(x=(a+b)/2,y=(caption[1]+bottom)/2-timeline.plot.canvasy(0)))
+            assert timeline.current==i
+            timeline.zoom(.75,0)
+            until = time.monotonic()+5
+            while len(timeline.plot.find_withtag("shoot-photo"))<3 and time.monotonic()<until:
+                root.update()
+                time.sleep(.01)
+            assert len(timeline.plot.find_withtag("shoot-photo"))==3
+            a,b,top,bottom,i=timeline.tiles[1]
+            timeline.pick(SimpleNamespace(x=(a+b)/2,y=(top+bottom)/2-timeline.plot.canvasy(0)))
+            assert timeline.current==i==1 and timeline.selected==[0,1,2,3]
+            desk.prefs.shoot_thumbnails=False
+            timeline.draw()
+            assert not timeline.tiles and not timeline.images.wanted
         root.destroy()
     else:
         root.mainloop()

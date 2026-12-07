@@ -10,6 +10,10 @@ from tkinter import messagebox, ttk
 from diagnostics import open_local
 
 
+IMAGE_TYPES = {".jpg",".jpeg",".png",".webp",".bmp",".gif",".tif",".tiff"}
+RAW_TYPES = {".arw",".dng",".nef",".cr2",".cr3",".raf",".rw2",".orf",".pef"}
+
+
 def thumbnail(path):
     from PIL import Image, ImageOps
     def render(image):
@@ -17,10 +21,10 @@ def thumbnail(path):
         image.thumbnail((620,420))
         return ImageOps.exif_transpose(image).convert("RGB")
     ext=path.suffix.lower()
-    if ext in (".jpg",".jpeg",".png",".webp",".bmp",".gif",".tif",".tiff"):
+    if ext in IMAGE_TYPES:
         with Image.open(path) as img:
             return render(img)
-    if ext in (".arw",".dng",".nef",".cr2",".cr3",".raf",".rw2",".orf",".pef"):
+    if ext in RAW_TYPES:
         # Prefer the largest readable embedded JPEG within the first 12 MiB.
         with path.open("rb") as stream:
             data=stream.read(12*1024*1024)

@@ -54,10 +54,13 @@ class Preferences:
     destination_device: str = ""
     layout: Layout = field(default_factory=Layout)
     import_what_fits: bool = False
+    shoot_thumbnails: bool = False
 
     def __post_init__(self):
         if type(self.import_what_fits) is not bool:
             raise ValueError("Import what fits must be on or off.")
+        if type(self.shoot_thumbnails) is not bool:
+            raise ValueError("Shoot thumbnails must be on or off.")
 
     def available_path(self, key):
         path = getattr(self, key)

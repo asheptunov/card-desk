@@ -112,6 +112,7 @@ def attach_hint(button,description):
 
 
 class Timeline(ttk.Frame):
+    supports_thumbnails = False
     shared_actions = False
     shoot_views = ("Shoot",)
     guide = "Taller bars show more files. Select a bar or use the arrow keys to browse."
