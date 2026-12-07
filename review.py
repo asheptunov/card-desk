@@ -88,7 +88,31 @@ def outside_scan(root,included):
     return skipped
 
 
+def attach_hint(button,description):
+    tip=None
+    def hide(_):
+        nonlocal tip
+        if tip is not None:
+            tip.destroy()
+            tip=None
+    def show(_):
+        nonlocal tip
+        if tip is not None: return
+        tip=tk.Toplevel(button)
+        tip.overrideredirect(True)
+        ttk.Label(tip,text=description,wraplength=300,padding=6,relief="solid").pack()
+        tip.update_idletasks()
+        x=min(button.winfo_rootx(),button.winfo_screenwidth()-tip.winfo_width())
+        y=button.winfo_rooty()+button.winfo_height()
+        tip.geometry(f"+{max(0,x)}+{y}")
+    for event in ("<Enter>","<FocusIn>"):
+        button.bind(event,show)
+    for event in ("<Leave>","<FocusOut>","<Escape>","<ButtonPress>","<KeyPress-space>"):
+        button.bind(event,hide)
+
+
 class Timeline(ttk.Frame):
+    shared_actions = False
     shoot_views = ("Shoot",)
     guide = "Taller bars show more files. Select a bar or use the arrow keys to browse."
     def __init__(self,parent,inspect,split,show_shoot):
@@ -111,8 +135,11 @@ class Timeline(ttk.Frame):
             if var is self.day: self.days=box
             else: self.layers=box
             box.bind("<<ComboboxSelected>>",lambda _,v=var:self.change(v))
+        self.zoom_buttons = {}
         for label,cmd in (("Zoom in",lambda:self.zoom(.25)),("Zoom out",lambda:self.zoom(4)),("Fit",self.fit)):
-            ttk.Button(top,text=label,command=cmd).pack(side="left",padx=2)
+            button=ttk.Button(top,text=label,command=cmd)
+            button.pack(side="left",padx=2)
+            self.zoom_buttons[label]=button
         self.zoom_selection=ttk.Button(top,text="Zoom to selection",command=self.fit_selection,state="disabled")
         self.zoom_selection.pack(side="left",padx=2)
         self.toolbar = top
@@ -133,12 +160,16 @@ class Timeline(ttk.Frame):
         self.plot.bind("<Right>",lambda _:self.step(1))
         self.plot.bind("<Return>",lambda _:self.action(self.inspect))
         bar=ttk.Frame(self)
+        self.action_bar=bar
         bar.pack(side="bottom",fill="x",before=body)
         self.caption=tk.StringVar(value="Preview the source to see its timeline.")
-        ttk.Button(bar,text="Browse files…",command=lambda:self.action(self.inspect)).pack(side="right")
-        ttk.Button(bar,text="Split here…",command=lambda:self.action(self.split)).pack(side="right")
-        ttk.Button(bar,text="Show in plan",command=lambda:self.action(show_shoot)).pack(side="right")
-        ttk.Label(bar,textvariable=self.caption,width=1).pack(side="left",fill="x",expand=True)
+        if not self.shared_actions:
+            ttk.Button(bar,text="Browse files…",command=lambda:self.action(self.inspect)).pack(side="right")
+            ttk.Button(bar,text="Split here…",command=lambda:self.action(self.split)).pack(side="right")
+        self.plan_button=ttk.Button(bar,text="Show in plan",command=lambda:self.action(show_shoot))
+        self.plan_button.pack(side="right")
+        self.caption_label=ttk.Label(bar,textvariable=self.caption,width=1)
+        self.caption_label.pack(side="left",fill="x",expand=True)
         self.visible=[]
 
     def load(self,items,groups,root,reset=False):

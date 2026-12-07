@@ -53,6 +53,11 @@ class Preferences:
     destination: str = ""
     destination_device: str = ""
     layout: Layout = field(default_factory=Layout)
+    import_what_fits: bool = False
+
+    def __post_init__(self):
+        if type(self.import_what_fits) is not bool:
+            raise ValueError("Import what fits must be on or off.")
 
     def available_path(self, key):
         path = getattr(self, key)

@@ -10,7 +10,7 @@ from pathlib import Path
 from card_desk import Desk, Item
 from file_browser import FileBrowser
 from folder_map import FolderFlowView
-from review import Timeline
+from review import Timeline, attach_hint
 from timeline_navigation import TimelinePanes, ruler, tick_interval
 
 
@@ -23,8 +23,8 @@ class PreviewFlow(FolderFlowView):
 
 
 class CaptureTimeline(Timeline):
+    shared_actions = True
     shoot_views = ("All shoots", "Rows by shoot")
-    guide = "Teal = to copy    Gray = already found      Ctrl + / − to zoom    Shift + wheel to pan    Alt + ← / → to browse files"
 
     def __init__(self, *args):
         super().__init__(*args)
@@ -32,14 +32,29 @@ class CaptureTimeline(Timeline):
         self.selected = self.hot = None
         self.boxes = []
         self.relative = tk.BooleanVar(value=False)
+        self.file_steps = []
+        for title,direction,key in (("Previous file",-1,"←"),("Next file",1,"→")):
+            button = ttk.Button(self.toolbar,text=title,width=len(title)+1,
+                                command=lambda d=direction:self.step(d),state="disabled")
+            button.pack(side="left",padx=2)
+            attach_hint(button,f"Alt + {key} to select the {title.lower()}")
+            self.file_steps.append(button)
         ttk.Checkbutton(self.toolbar,text="Elapsed time",variable=self.relative,
                         command=self.draw,underline=0).pack(side="left")
         self.toolbar.pack_configure(pady=(8,6))
         self.axis.configure(height=2*font.nametofont("TkDefaultFont",root=self).metrics("linespace")+10)
-        self.legend.pack_forget()
-        self.legend.pack(side="bottom",anchor="w",pady=(5,7),before=self.plot.master)
-        self.hscroll = ttk.Scrollbar(self,orient="horizontal",command=self.xview)
-        self.hscroll.pack(side="bottom",fill="x",before=self.plot.master)
+        self.legend.destroy()
+        scroll_row=ttk.Frame(self)
+        scroll_row.pack(side="bottom",fill="x",before=self.plot.master)
+        self.hscroll = ttk.Scrollbar(scroll_row,orient="horizontal",command=self.xview)
+        self.hscroll.pack(side="left",fill="x",expand=True)
+        self.legend=ttk.Frame(scroll_row)
+        self.legend.pack(side="right")
+        for label,color in (("To copy","#116c64"),("Already found","#657780")):
+            ttk.Label(self.legend,text="■",foreground=color).pack(side="left",padx=(8,2))
+            ttk.Label(self.legend,text=label).pack(side="left")
+        attach_hint(self.hscroll,"Shift + wheel to pan")
+        self.hscroll.bind("<Shift-MouseWheel>",lambda e:self.xview("scroll",-e.delta/120,"units"))
         self.tick_bottom = 0
         self.scrollbar_set = self.plot.cget("yscrollcommand")
         self.plot.configure(yscrollcommand=self.on_vertical_scroll)
@@ -61,13 +76,19 @@ class CaptureTimeline(Timeline):
                                   ("Prior",-1,"pages"),("Next",1,"pages")):
             self.plot.bind(f"<{key}>",lambda _, n=amount, u=unit: self.scroll(n,u))
         modifier = "Command" if sys.platform == "darwin" else "Control"
-        for key,factor in (("plus",.5),("equal",.5),("KP_Add",.5),("minus",2),("KP_Subtract",2)):
-            self.plot.bind(f"<{modifier}-{key}>",lambda _,f=factor:self.zoom(f))
-        self.plot.bind(f"<{modifier}-0>",lambda _:self.fit())
+        prefix = "⌘" if sys.platform == "darwin" else "Ctrl"
+        for title,key,verb in (("Zoom in","+","zoom in"),("Zoom out","−","zoom out"),("Fit","0","fit all captures")):
+            self.zoom_buttons[title].configure(width=len(title)+1)
+            attach_hint(self.zoom_buttons[title],f"{prefix} + {key} to {verb}")
+        for widget in (self.plot,*self.zoom_buttons.values(),*self.file_steps):
+            for key,factor in (("plus",.5),("equal",.5),("KP_Add",.5),("minus",2),("KP_Subtract",2)):
+                widget.bind(f"<{modifier}-{key}>",lambda _,f=factor:self.zoom(f))
+            widget.bind(f"<{modifier}-0>",lambda _:self.fit())
+            for key,direction in (("Left",-1),("Right",1)):
+                widget.bind(f"<Alt-{key}>",lambda _,d=direction:self.step(d))
         self.plot.bind("<Alt-e>",lambda _:self.toggle_relative())
         for key,direction in (("Left",-1),("Right",1)):
             self.plot.bind(f"<{key}>",lambda _,d=direction:self.arrow(d))
-            self.plot.bind(f"<Alt-{key}>",lambda _,d=direction:self.step(d))
         self.bind("<Configure>",lambda _:self.request_size())
         for key,delta in (("Up",-24),("Down",24)):
             self.plot.bind(f"<Alt-{key}>",lambda _,d=delta:self.move_divider(d))
@@ -93,7 +114,7 @@ class CaptureTimeline(Timeline):
 
     def move_divider(self,delta):
         panes = self.master
-        panes.manual = True
+        panes.initial_fit_pending = False
         panes.sash_place(0,0,panes.sash_coord(0)[1]+delta)
         return "break"
 
@@ -176,8 +197,6 @@ class CaptureTimeline(Timeline):
                 str(item.path.relative_to(self.root_path)),context)
 
     def load(self, items, groups, root, reset=False):
-        if reset:
-            self.master.manual = False
         self.selected = self.hot = None
         self.flow.timeline_selection.clear()
         self.flow.timeline_hover.clear()
@@ -200,10 +219,19 @@ class CaptureTimeline(Timeline):
             cluster.append(i)
             self.membership[i] = cluster
         super().load(items, groups, root, reset)
+        self.update_navigation()
+
+    def update_navigation(self):
+        for button,boundary in zip(self.file_steps,(0,-1)):
+            enabled = bool(self.visible) and (self.selected is None or self.current!=self.visible[boundary])
+            button.configure(state="normal" if enabled else "disabled")
 
     def change(self, var):
         self.preview(None)
+        if var is self.day:
+            self.clear_selection()
         super().change(var)
+        self.update_navigation()
 
     def clear_selection(self):
         self.preview(None)
@@ -235,7 +263,8 @@ class CaptureTimeline(Timeline):
             if self.view_start is not None:
                 self.rows_height = max(48,len(self.ranges)*self.row_height)
                 self.draw_ruler()
-            self.request_size()
+            if self.master.initial_fit_pending:
+                self.request_size()
             return
         c = self.plot
         c.delete("all")
@@ -336,7 +365,8 @@ class CaptureTimeline(Timeline):
         c.configure(scrollregion=(0,0,right,max(1,y)))
         self.rows_height = y
         self.draw_ruler()
-        self.request_size()
+        if self.master.initial_fit_pending:
+            self.request_size()
         active = self.hot if self.hot is not None else self.selected
         if active:
             i = self.current if self.current in active else active[0]
@@ -405,10 +435,15 @@ class CaptureTimeline(Timeline):
         self.flow.timeline_selection = self.route_set(self.selected)
         self.flow.highlight()
         self.draw()
+        self.desk.update_review_actions()
+        self.update_navigation()
 
     def pick(self, event):
         if self.layer.get() not in self.shoot_views:
-            return super().pick(event)
+            super().pick(event)
+            if self.ranges:
+                self.select_file(self.current)
+            return
         self.plot.focus_set()
         hit = self.hit(event)
         if hit:
@@ -418,7 +453,10 @@ class CaptureTimeline(Timeline):
 
     def step(self, direction):
         if self.layer.get() not in self.shoot_views:
-            return super().step(direction)
+            super().step(direction)
+            if self.visible:
+                self.select_file(self.current)
+            return
         if self.visible:
             self.preview(None)
             pos = self.visible.index(self.current)
@@ -451,6 +489,9 @@ class PreviewDesk(Desk):
         self.timeline.desk = self
         self.timeline.flow = self.folder_flow
         self.folder_flow.timeline = self.timeline
+        self.timeline.plan_button.configure(state="disabled")
+        self.browse_source_btn.configure(command=self.browse_selection)
+        self.edit_buttons[1].configure(command=self.split_selection)
         self.minimum_binding = self.timeline.master.bind("<Configure>",self.set_window_minimum,add=True)
 
     def set_window_minimum(self,event):
@@ -471,11 +512,39 @@ class PreviewDesk(Desk):
         self.timeline.selected = None
         self.folder_flow.timeline_selection.clear()
         super().update_selection()
+        self.update_review_actions()
+        self.timeline.update_navigation()
+
+    def update_review_actions(self):
+        t = self.timeline
+        paths = self.map.paths()
+        can_browse = bool(t.selected or self.map.source in self.map.rows or paths)
+        self.browse_source_btn.configure(state="normal" if can_browse else "disabled")
+        self.timeline.plan_button.configure(state="normal" if t.selected else "disabled")
+
+    def browse_selection(self):
+        if self.busy:
+            return
+        if self.timeline.selected:
+            self.browse_item(self.items[self.timeline.current])
+        elif self.map.source is not None:
+            self.browse_source()
+        elif self.map.destination:
+            paths = self.map.paths()
+            rows = [(x.path,x.match or str(x.when)) for x in self.items if x.path in paths]
+            FileBrowser(self.root,self.map.destination,rows)
+
+    def split_selection(self):
+        if self.busy:
+            return
+        t = self.timeline
+        if t.selected and not self.items[t.current].match:
+            self.split_at(self.items[t.current])
+        else:
+            self.split()
 
     def browse_item(self, item):
         timeline = self.timeline
-        if timeline.layer.get() not in timeline.shoot_views:
-            return super().browse_item(item)
         if self.busy:
             return
         i = timeline.current
@@ -484,8 +553,6 @@ class PreviewDesk(Desk):
         FileBrowser(self.root,f"{timeline.group_name(i)} · {len(rows):,} files",rows,selected=item.path)
 
     def show_shoot(self, item):
-        if self.timeline.layer.get() not in self.timeline.shoot_views:
-            return super().show_shoot(item)
         if self.busy:
             return
         i = self.timeline.current
@@ -549,11 +616,32 @@ if __name__ == "__main__":
         root.update()
         assert timeline.plot.winfo_height() >= 44
         assert len(timeline.plot.find_withtag("group-label")) == len(timeline.boxes)
-        assert timeline.legend.winfo_y() > timeline.plot.master.winfo_y()
+        assert timeline.legend.master == timeline.hscroll.master
+        assert desk.browse_source_btn.master.master == timeline.action_bar
         assert all(timeline.axis.type(i)=="text" for i in timeline.axis.find_all())
         assert len(timeline.plot.find_withtag("bottom-tick")) > len(timeline.axis.find_all())
         panes = timeline.master
-        panes.manual = True
+        assert not panes.initial_fit_pending
+        initial_height = timeline.winfo_height()
+        full_rows = timeline.rows_height
+        timeline.zoom(1/timeline.span,0)
+        root.update()
+        assert timeline.rows_height < full_rows
+        assert timeline.winfo_height() == initial_height
+        timeline.xview("moveto",.5)
+        root.update()
+        assert timeline.winfo_height() == initial_height
+        timeline.fit()
+        root.update()
+        assert timeline.winfo_height() == initial_height
+        timeline.move_divider(-24)
+        root.update()
+        chosen_height = timeline.winfo_height()
+        assert chosen_height != initial_height
+        timeline.zoom(.01,0)
+        root.update()
+        assert timeline.winfo_height() == chosen_height
+        timeline.fit()
         panes.sash_place(0,0,panes.winfo_height()+500)
         root.update()
         assert timeline.plot.winfo_height() >= 40

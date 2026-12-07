@@ -22,7 +22,7 @@ from pathlib import Path
 from tkinter import filedialog, font, messagebox, simpledialog, ttk
 from updates import Updates
 from intake_settings import Layout, Preferences, device, inside
-from review import Timeline, folder_list, merge_groups, exif_labels, outside_scan
+from review import attach_hint, Timeline, folder_list, merge_groups, exif_labels, outside_scan
 from folder_map import FolderFlowView, FolderMap
 from file_browser import FileBrowser
 from dataclasses import replace
@@ -554,19 +554,22 @@ class Desk:
         ttk.Label(heading,text="Import photos and videos",font=("TkDefaultFont",22,"bold")).pack(side="left")
         ttk.Button(heading,text="Settings…",command=self.edit_settings).pack(side="right")
         self.prefs=Preferences.load()
-        self.card=self.location(frame,"source","Source","Photos and videos are scanned from this card or folder.")
-        self.brick=self.location(frame,"destination","Destination","New shoots are copied here. The import and archive folders are checked for duplicates.")
-        bar=ttk.Frame(frame)
-        bar.pack(fill="x",pady=8)
-        self.preview=ttk.Button(bar,text="Preview source",command=self.start_scan)
-        self.preview.pack(side="left")
-        self.clear_cache_button=ttk.Button(bar,text="Clear cache",command=self.forget_checksums)
-        self.clear_cache_button.pack(side="left",padx=6)
-        ttk.Button(bar,text="Error reports…",command=self.open_reports).pack(side="left")
+        locations=ttk.Frame(frame)
+        locations.pack(fill="x",pady=3)
+        locations.columnconfigure((0,1),weight=1,uniform="locations")
+        self.card=self.location(locations,"source","Source","Photos and videos are scanned from this card or folder.")
+        self.brick=self.location(locations,"destination","Destination","New shoots are copied here. The import and archive folders are checked for duplicates.")
         self.restart_requested = False
-        self.updates = Updates(root, bar, self.restart_to_update, lambda: self.busy) if self.enable_updates and getattr(sys, "frozen", False) else None
+        self.updates = Updates(root, heading, self.restart_to_update, lambda: self.busy) if self.enable_updates and getattr(sys, "frozen", False) else None
         self.status=tk.StringVar(value="Choose a source and destination, then preview.")
-        ttk.Label(frame,textvariable=self.status,wraplength=px(850)).pack(anchor="w",pady=6)
+        self.space=tk.StringVar()
+        summary=ttk.Frame(frame)
+        summary.pack(fill="x",pady=6)
+        capacity_label=ttk.Label(summary,textvariable=self.space,anchor="e",justify="right")
+        capacity_label.pack(side="right",padx=(8,0))
+        status_label=ttk.Label(summary,textvariable=self.status,width=1)
+        status_label.pack(side="left",fill="x",expand=True)
+        status_label.bind("<Configure>",lambda e:status_label.configure(wraplength=max(1,e.width-4)))
         meter_row=ttk.Frame(frame)
         meter_row.pack(fill="x",pady=(0,8))
         self.meter=ttk.Progressbar(meter_row,maximum=100)
@@ -580,11 +583,7 @@ class Desk:
         workspace.pack(fill="both",expand=True)
         plan=ttk.Frame(workspace)
         workspace.add(plan,weight=3)
-        self.scope=tk.StringVar(value="Preview the source to review folders.")
-        tools=ttk.Frame(plan)
-        tools.pack(fill="x")
-        ttk.Label(tools,textvariable=self.scope).pack(side="left",expand=True,fill="x")
-        ttk.Button(tools,text="Clear selection",command=self.reset_selection).pack(side="right")
+        self.scope=tk.StringVar()
         headings=ttk.Frame(plan)
         headings.pack(fill="x")
         ttk.Label(headings,text="Source folders").pack(side="left")
@@ -592,8 +591,13 @@ class Desk:
         self.folder_panel.pack(side="right",expand=True,fill="x")
         self.folder_flow=self.flow_type(plan,self.choose_folder,self.choose_flow,self.reset_selection)
         self.folder_flow.pack(fill="both",expand=True)
-        footer=ttk.Frame(plan)
-        footer.pack(fill="x")
+        self.timeline=self.timeline_type(workspace,self.browse_item,self.split_at,self.show_shoot)
+        workspace.add(self.timeline,weight=2)
+        if self.timeline.shared_actions:
+            footer=self.timeline.action_bar
+        else:
+            footer=ttk.Frame(plan)
+            footer.pack(fill="x")
         actions=ttk.Frame(footer)
         actions.pack(side="left")
         self.browse_source_btn=ttk.Button(actions,text="Browse files…",command=self.browse_source,state="disabled")
@@ -605,19 +609,24 @@ class Desk:
             btn=ttk.Button(actions,text=text,command=fn,state="disabled")
             btn.pack(side="left")
             self.edit_buttons.append(btn)
-        self.timeline=self.timeline_type(workspace,self.browse_item,self.split_at,self.show_shoot)
-        workspace.add(self.timeline,weight=2)
-        self.space=tk.StringVar()
-        ttk.Label(frame,textvariable=self.space).pack(anchor="w",pady=(8,0))
-        self.partial=tk.BooleanVar(value=False)
-        self.override=ttk.Checkbutton(frame,text="Import what fits when space is low",
-                                      variable=self.partial,command=self.capacity)
-        self.override.pack(anchor="w")
         bar=ttk.Frame(frame)
-        bar.pack(fill="x",pady=12)
-        ttk.Button(bar,text="Scan details…",command=self.details).pack(side="left")
-        self.importer=ttk.Button(bar,text="Import to destination",command=self.start_copy,state="disabled")
+        bar.pack(fill="x",pady=(10,0))
+        style=ttk.Style(root)
+        if "Action.border" not in style.element_names():
+            style.element_create("Action.border","from","clam","border")
+        style.layout("Action.TButton",[("Action.border",{"sticky":"nswe","children":[
+            ("Button.focus",{"sticky":"nswe","children":[("Button.padding",{"sticky":"nswe","children":[
+                ("Button.label",{"sticky":"nswe"})]})]})]})])
+        style.configure("Action.TButton",background="#146b65",foreground="white",padding=(12,5))
+        style.map("Action.TButton",background=[("disabled","#e5e9e8"),("pressed","#104c49"),("active","#105c57")],
+                  foreground=[("disabled","#586461"),("!disabled","white")])
+        self.preview=ttk.Button(bar,text="Preview source",command=self.start_scan,style="Action.TButton")
+        self.preview.pack(side="left")
+        self.importer=ttk.Button(bar,text="Import to destination",command=self.start_copy,state="disabled",style="Action.TButton")
         self.importer.pack(side="right")
+        ttk.Button(bar,text="Scan details…",command=self.details).pack(side="left",padx=6)
+        ttk.Button(bar,text="Clear selection",command=self.reset_selection).pack(side="right",padx=6)
+        ttk.Label(bar,textvariable=self.scope,width=1,anchor="w").pack(side="left",expand=True,fill="x")
         self.ignored=[]
         root.after(100,self.poll)
         root.protocol("WM_DELETE_WINDOW",self.close)
@@ -653,34 +662,14 @@ class Desk:
 
     def location(self,frame,key,label,description):
         row=ttk.Frame(frame)
-        row.pack(fill="x",pady=3)
+        row.grid(row=0,column=0 if key=="source" else 1,sticky="ew",padx=(0,8) if key=="source" else (8,0))
         value=tk.StringVar(value=self.prefs.available_path(key))
-        ttk.Label(row,text=label,width=12).pack(side="left")
-        ttk.Entry(row,textvariable=value,state="readonly").pack(side="left",expand=True,fill="x")
-        ttk.Button(row,text="Choose…",command=lambda:self.choose_location(key,value)).pack(side="left",padx=5)
-        help_button=ttk.Button(row,text=f"{label} help",width=16,
-                               command=lambda:messagebox.showinfo(label,description,parent=self.root))
-        help_button.pack(side="left")
-        tip=None
-        def hide(_):
-            nonlocal tip
-            if tip is not None:
-                tip.destroy()
-                tip=None
-        def show(_):
-            nonlocal tip
-            if tip is not None: return
-            tip=tk.Toplevel(row)
-            tip.overrideredirect(True)
-            ttk.Label(tip,text=description,wraplength=300,padding=6,relief="solid").pack()
-            tip.update_idletasks()
-            x=min(help_button.winfo_rootx(),row.winfo_screenwidth()-tip.winfo_width())
-            y=help_button.winfo_rooty()+help_button.winfo_height()
-            tip.geometry(f"+{max(0,x)}+{y}")
-        for event in ("<Enter>","<FocusIn>"):
-            help_button.bind(event,show)
-        for event in ("<Leave>","<FocusOut>","<Escape>","<ButtonPress>","<KeyPress-space>"):
-            help_button.bind(event,hide)
+        ttk.Label(row,text=label).pack(side="left",padx=(0,5))
+        chooser=ttk.Button(row,text="Choose…",width=8,command=lambda:self.choose_location(key,value))
+        field=ttk.Entry(row,textvariable=value,state="readonly",width=1)
+        field.pack(side="left",expand=True,fill="x")
+        chooser.pack(side="left",padx=(5,0))
+        attach_hint(chooser,description)
         return value
 
     def choose_location(self,key,value):
@@ -746,6 +735,10 @@ class Desk:
             ttk.Label(form,text=hint,wraplength=360).grid(row=row+1,column=1,sticky="w",pady=(1,8))
             widgets[key]=widget
 
+        partial=tk.BooleanVar(win,value=self.prefs.import_what_fits)
+        ttk.Checkbutton(form,text="Import what fits when space is low",variable=partial).grid(
+            row=len(fields)*2,column=1,sticky="w",pady=(0,8))
+
         def save():
             values={k:w.get().strip() for k,w in widgets.items() if k!="source_dirs"}
             dirs=widgets["source_dirs"].get("1.0","end").splitlines()
@@ -756,19 +749,25 @@ class Desk:
                 values[key]=tuple(e.lower().lstrip(".") for e in values[key].split())
             try:
                 values["reserve_gib"]=int(values["reserve_gib"])
-                candidate=replace(self.prefs,layout=Layout(**values))
+                candidate=replace(self.prefs,layout=Layout(**values),import_what_fits=partial.get())
                 candidate.save()
             except (OSError,ValueError) as error:
                 messagebox.showerror("Settings",str(error),parent=win)
                 return
+            rescan=candidate.layout != self.prefs.layout
             self.prefs=candidate
-            self.clear()
-            self.status.set("Settings saved. Preview the source to apply them.")
+            if rescan:
+                self.clear()
+                self.status.set("Settings saved. Preview the source to apply them.")
+            else:
+                self.capacity()
             win.destroy()
         buttons=ttk.Frame(form)
-        buttons.grid(row=len(fields)*2,columnspan=2,sticky="e")
-        ttk.Button(buttons,text="Cancel",command=win.destroy).pack(side="left",padx=4)
-        ttk.Button(buttons,text="Save settings",command=save).pack(side="left")
+        buttons.grid(row=len(fields)*2+1,columnspan=2,sticky="ew")
+        ttk.Button(buttons,text="Clear cache",command=self.forget_checksums).pack(side="left")
+        ttk.Button(buttons,text="Error reports…",command=self.open_reports).pack(side="left",padx=4)
+        ttk.Button(buttons,text="Save settings",command=save).pack(side="right")
+        ttk.Button(buttons,text="Cancel",command=win.destroy).pack(side="right",padx=4)
 
     def open_reports(self):
         try:
@@ -811,7 +810,6 @@ class Desk:
         self.destinations={}
         self.excluded=[]
         self.folder_panel.configure(text="Destination folders")
-        self.partial.set(False)
         self.space.set("")
         self.refresh()
         self.importer.config(state="disabled")
@@ -822,9 +820,7 @@ class Desk:
         self.eta=PhaseETA()
         self.importing=importing
         self.preview.config(state="disabled")
-        self.clear_cache_button.config(state="disabled")
         self.importer.config(state="disabled")
-        self.override.config(state="disabled")
         def worker():
             last=0
             previous=None
@@ -874,9 +870,7 @@ class Desk:
                 self.importing=False
                 self.meter.stop()
                 self.meter.config(mode="determinate",value=0 if kind=="error" else 100)
-                self.override.config(state="normal")
                 self.preview.config(state="normal")
-                self.clear_cache_button.config(state="normal")
                 if kind=="error":
                     self.clear()
                     self.status.set("Stopped. Preview again to resume from verified files.")
@@ -916,7 +910,7 @@ class Desk:
             self.groups.append((existing[0] if len(existing)==1 else day,group))
         self.refresh()
         matched=sum(bool(i.match) for i in self.items)
-        self.status.set(f"{len(self.items)-matched:,} new  ·  {matched:,} already imported or found  ·  {len(self.ignored)} unsupported. Name or split shoots before importing.")
+        self.status.set(f"{len(self.items)-matched:,} new  ·  {matched:,} already imported or found  ·  {len(self.ignored)} unsupported")
         self.capacity()
 
     def capacity(self):
@@ -935,7 +929,7 @@ class Desk:
         if deficit:
             text+=f" · Short by {deficit/2**30:.2f} GiB"
         self.space.set(text)
-        self.importer.config(state="normal" if not deficit or self.partial.get() else "disabled")
+        self.importer.config(state="normal" if not deficit or self.prefs.import_what_fits else "disabled")
 
     def refresh(self):
         root=Path(self.card.get()).resolve() if self.items or self.ignored else Path(".")
@@ -970,7 +964,7 @@ class Desk:
             group=next((g for n,g in self.groups if n==d),None)
             if group:
                 caption+=f" · {group[0].when:%b %d %H:%M} – {group[-1].when:%b %d %H:%M} · {sum(x.size for x in group)/2**30:.2f} GiB"
-        self.scope.set(caption if m.sources or m.destinations else "Preview the source to review folders.")
+        self.scope.set(caption if s is not None or d is not None else "")
         self.timeline.highlight(m.paths())
         self.browse_source_btn.configure(state="normal" if s in m.rows else "disabled")
         editable = d in m.incoming and m.band != "found" and (s is None or d in m.flows.get(s, {}))
@@ -1136,7 +1130,7 @@ class Desk:
     def start_copy(self):
         if self.busy or not self.locations_available(): return
         brick=Path(self.brick.get())
-        partial=self.partial.get()
+        partial=self.prefs.import_what_fits
         self.run(lambda update:ingest(brick,self.items,self.groups,update,partial,self.prefs.layout),self.finished,importing=True)
 
     def finished(self,result):

@@ -41,7 +41,7 @@ class TimelinePanes(tk.PanedWindow):
     def __init__(self,parent,**options):
         super().__init__(parent,**options,showhandle=True,sashwidth=10,handlesize=9,
                          sashrelief="raised",borderwidth=0,opaqueresize=True)
-        self.manual = False
+        self.initial_fit_pending = True
         self.bind("<ButtonPress-1>", self.start_drag)
 
     def add(self, child, weight):
@@ -49,7 +49,7 @@ class TimelinePanes(tk.PanedWindow):
 
     def start_drag(self,event):
         if self.identify(event.x,event.y):
-            self.manual = True
+            self.initial_fit_pending = False
 
     def size_to_rows(self,timeline,rows_height):
         if len(self.panes()) != 2 or self.winfo_height() < 100:
@@ -62,7 +62,8 @@ class TimelinePanes(tk.PanedWindow):
             if int(self.panecget(pane,"minsize")) != minimum:
                 self.paneconfigure(pane,minsize=minimum)
         height = self.winfo_height()
-        if not self.manual:
+        if self.initial_fit_pending and timeline.visible and timeline.plot.winfo_width() > 1:
+            self.initial_fit_pending = False
             wanted = max(bottom_min,min(chrome+rows_height+6,round(height*.43)))
             position = max(top_min,height-wanted-int(self.cget("sashwidth")))
             if abs(self.sash_coord(0)[1]-position)>1:

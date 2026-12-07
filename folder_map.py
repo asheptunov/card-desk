@@ -138,9 +138,7 @@ class FolderMap:
             return f"{s} · {sum(self.flows.get(s,{}).values()):,} to copy · {self.found[s]:,} already found · {self.unsupported[s]:,} unsupported"
         if d is not None:
             return f"{d} · {self.existing.get(d,0):,} existing · {self.incoming[d]:,} incoming"
-        if self.incoming or self.matched_target:
-            return "Band width shows file count. Gray bands connect files already found."
-        return "No files to copy. Select a folder to see its details."
+        return ""
 
 
 class FolderFlowView(ttk.Frame):
