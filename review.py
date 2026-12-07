@@ -89,6 +89,8 @@ def outside_scan(root,included):
 
 
 class Timeline(ttk.Frame):
+    shoot_views = ("Shoot",)
+    guide = "Taller bars show more files. Select a bar or use the arrow keys to browse."
     def __init__(self,parent,inspect,split,show_shoot):
         super().__init__(parent)
         self.inspect,self.split=inspect,split
@@ -101,7 +103,7 @@ class Timeline(ttk.Frame):
         top=ttk.Frame(self)
         top.pack(fill="x")
         self.day=tk.StringVar(value="All dates")
-        self.layer=tk.StringVar(value="Shoot")
+        self.layer=tk.StringVar(value=self.shoot_views[0])
         for label,var,width in (("Date",self.day,13),("Show",self.layer,14)):
             ttk.Label(top,text=label).pack(side="left",padx=(5,2))
             box=ttk.Combobox(top,state="readonly",width=width,textvariable=var)
@@ -113,9 +115,11 @@ class Timeline(ttk.Frame):
             ttk.Button(top,text=label,command=cmd).pack(side="left",padx=2)
         self.zoom_selection=ttk.Button(top,text="Zoom to selection",command=self.fit_selection,state="disabled")
         self.zoom_selection.pack(side="left",padx=2)
+        self.toolbar = top
         self.axis=tk.Canvas(self,height=24,highlightthickness=0,background="#f5f6f8")
         self.axis.pack(fill="x")
-        ttk.Label(self,text="Taller bars show more files. Select a bar or use the arrow keys to browse.").pack(anchor="w")
+        self.legend = ttk.Label(self,text=self.guide)
+        self.legend.pack(anchor="w")
         body=ttk.Frame(self)
         body.pack(fill="both",expand=True)
         self.plot=tk.Canvas(body,background="#ffffff",height=90,takefocus=True,highlightthickness=2)
@@ -129,12 +133,12 @@ class Timeline(ttk.Frame):
         self.plot.bind("<Right>",lambda _:self.step(1))
         self.plot.bind("<Return>",lambda _:self.action(self.inspect))
         bar=ttk.Frame(self)
-        bar.pack(fill="x")
+        bar.pack(side="bottom",fill="x",before=body)
         self.caption=tk.StringVar(value="Preview the source to see its timeline.")
-        ttk.Label(bar,textvariable=self.caption).pack(side="left",fill="x",expand=True)
         ttk.Button(bar,text="Browse files…",command=lambda:self.action(self.inspect)).pack(side="right")
         ttk.Button(bar,text="Split here…",command=lambda:self.action(self.split)).pack(side="right")
         ttk.Button(bar,text="Show in plan",command=lambda:self.action(show_shoot)).pack(side="right")
+        ttk.Label(bar,textvariable=self.caption,width=1).pack(side="left",fill="x",expand=True)
         self.visible=[]
 
     def load(self,items,groups,root,reset=False):
@@ -145,9 +149,9 @@ class Timeline(ttk.Frame):
         dates=sorted({x.when.date().isoformat() for x in items})
         self.days.configure(values=["All dates",*dates])
         keys=sorted({key for x in items for key in (x.labels or {})})
-        layers=["Shoot","Source folder","File type",*keys]
+        layers=[*self.shoot_views,"Source folder","File type",*keys]
         self.layers.configure(values=layers)
-        if self.layer.get() not in layers: self.layer.set("Shoot")
+        if self.layer.get() not in layers: self.layer.set(self.shoot_views[0])
         if reset or self.day.get() not in dates: self.day.set("All dates")
         self.current=next((i for i,x in enumerate(items) if x.path==old),0)
         if reset or self.view_start is None: self.fit()

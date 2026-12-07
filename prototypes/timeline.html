@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Timeline prototype · Card Desk</title>
+<style>
+* {box-sizing:border-box}
+body {margin:0;background:#f5f5f0;color:#202d32;font:16px/1.45 system-ui,sans-serif}
+main {max-width:1080px;margin:4vh auto;padding:24px}
+h1 {font-size:clamp(30px,5vw,48px);letter-spacing:-.045em;margin:0}
+h2 {font-size:19px;margin:0 0 12px}
+p {margin:4px 0 18px}
+section {padding:22px;background:white;border:1px solid #c9d1cd;border-radius:12px;margin:14px 0}
+header,.controls,.legend {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+select,button {font:inherit;color:inherit}
+select {padding:5px}
+.scroll {overflow-x:auto;padding:5px}
+.graph {min-width:660px}
+svg {width:100%;display:block}
+.ribbon {fill:none;cursor:pointer;pointer-events:stroke}
+.ribbon .hit {stroke:transparent;stroke-width:24}
+.ink {stroke:var(--color);opacity:.6}
+.ribbon.preview .ink {opacity:1}
+.ribbon.chosen .ink,.ribbon:focus-visible .ink {opacity:1;filter:drop-shadow(0 1.8px 0 #142c35) drop-shadow(0 -1.8px 0 #142c35)}
+.axis,.track {margin:0 25px;position:relative}
+.axis {display:flex;justify-content:space-between;color:#46565a;font-size:13px}
+.track {height:56px;border-bottom:1px solid #d4dcdb}
+.trackname {font-size:14px;margin:12px 0 0 20px}
+.cluster {position:absolute;height:44px;top:6px;min-width:32px;transform:translateX(-50%);border:0;background:transparent;cursor:pointer;padding:0}
+.mark {display:block;margin:auto;background:var(--color);width:var(--width);height:22px;border-radius:4px}
+.preview .mark {outline:2px solid #769398;outline-offset:2px}
+.chosen .mark {outline:3px solid #172f39;outline-offset:2px}
+:focus-visible {outline:3px solid #a14d00;outline-offset:2px}
+.legend {justify-content:flex-start;font-size:14px;margin:14px 0}
+.key::before {content:"";display:inline-block;width:12px;height:12px;border-radius:2px;background:var(--color);margin-right:6px}
+#details {min-height:24px;margin:12px 0 0}
+</style>
+<main>
+<h1>Import preview</h1>
+<p>Timeline prototype · Sample captures from E to H</p>
+<section><h2>Folder connections</h2>
+<div class="scroll"><svg class="graph" id="map" viewBox="0 0 900 185" aria-label="Source folders and destination shoots"></svg></div></section>
+<section>
+<header><h2>Capture timeline</h2><label>Layout <select id="layout"><option>One row</option><option>Rows by shoot</option></select></label></header>
+<div class="legend"><span class="key" style="--color:#687983">Already found</span><span class="key" style="--color:#09746e">To copy</span></div>
+<div class="scroll"><div class="graph">
+<div class="axis"><span>Sep 27</span><span>Oct 10</span><span>Oct 24</span><span>Nov 6</span><span>Nov 19</span></div>
+<div id="tracks"></div></div></div>
+<p id="details" role="status"></p>
+<small>Hover or focus to preview a capture group. Click or press Enter to select. Esc clears selection.</small>
+</section></main>
+<script>
+// Sample capture windows in days since September 27. Folder identity is
+// independent of timing: two windows can share a folder or a connection.
+const groups = [
+  [0,.4,48,0,0,true], [7.2,7.22,2,0,0,true],
+  [20,20.6,73,1,1,true], [22,22.1,8,1,1,true],
+  [48.5,49.2,112,0,2,false], [52.7,53,27,1,3,false]
+].map(([start,end,count,source,dest,found])=>({start,end,count,source,dest,found}));
+const sources=['100DCIM','101DCIM'];
+const shoots=['Coast','Old town','Field session','Studio'];
+const tracks=document.querySelector('#tracks'), map=document.querySelector('#map');
+const layout=document.querySelector('#layout'), details=document.querySelector('#details');
+const date=new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',timeZone:'UTC'});
+function describe(g) {
+  const day=date.format(Date.UTC(2026,8,27)+g.start*86400000);
+  return day+' · '+shoots[g.dest]+' · '+g.count+' files · '+(g.found?'Already found':'To copy');
+}
+let selected=[], hovered=[], focused=[];
+function paint() {
+  const preview=hovered.length?hovered:focused;
+  document.querySelectorAll('[data-ids]').forEach(el=>{
+    const ids=el.dataset.ids.split(',').map(Number);
+    el.classList.toggle('preview',ids.some(i=>preview.includes(i)));
+    el.classList.toggle('chosen',ids.some(i=>selected.includes(i)));
+    el.setAttribute('aria-pressed',String(ids.every(i=>selected.includes(i))));
+  });
+  const active=preview.length?preview:selected;
+  const prefix=active.every(i=>selected.includes(i))?'Selected':'Preview';
+  details.textContent=active.length?prefix+' · '+active.map(i=>describe(groups[i])).join(' / '):'Select a capture group or a folder connection.';
+}
+function bind(el,ids,label) {
+  el.dataset.ids=ids.join(',');
+  el.setAttribute('aria-label',label);
+  el.onmouseenter=()=>{hovered=ids;paint()};
+  el.onmouseleave=()=>{hovered=[];paint()};
+  el.onfocus=()=>{focused=ids;paint()};
+  el.onblur=()=>{focused=[];paint()};
+  el.onclick=()=>{selected=ids;paint()};
+}
+function drawTracks() {
+  tracks.replaceChildren();
+  hovered=[];focused=[];
+  const lanes=layout.selectedIndex?shoots:[''];
+  for(const lane of lanes) {
+    if(lane) {
+      const label=document.createElement('div');
+      label.className='trackname';label.textContent=lane;tracks.append(label);
+    }
+    const track=document.createElement('div');
+    track.className='track';tracks.append(track);
+    groups.forEach((g,i)=>{
+      if(lane && lane!==shoots[g.dest]) return;
+      const b=document.createElement('button');
+      b.className='cluster';
+      b.style.left=((g.start+g.end)/2/53*100)+'%';
+      b.style.setProperty('--width',Math.max(6,(g.end-g.start)*13)+'px');
+      b.style.setProperty('--color',g.found?'#687983':'#09746e');
+      b.innerHTML='<span class="mark"></span>';
+      bind(b,[i],describe(g));track.append(b);
+    });
+  }
+  paint();
+}
+function svg(tag,attrs,parent=map) {
+  const el=document.createElementNS('http://www.w3.org/2000/svg',tag);
+  Object.entries(attrs).forEach(([k,v])=>el.setAttribute(k,v));parent.append(el);return el;
+}
+const connections=new Map();
+groups.forEach((g,i)=>{
+  const key=g.source+','+g.dest;
+  if(!connections.has(key)) connections.set(key,[]);
+  connections.get(key).push(i);
+});
+for(const ids of connections.values()) {
+  const g=groups[ids[0]], from=45+g.source*90, to=25+g.dest*44;
+  const path='M 135 '+from+' C 360 '+from+', 540 '+to+', 745 '+to;
+  const link=svg('g',{class:'ribbon',tabindex:0,role:'button'});
+  link.style.setProperty('--color',g.found?'#687983':'#09746e');
+  svg('path',{d:path,class:'hit'},link);
+  svg('path',{d:path,class:'ink','stroke-width':4+Math.sqrt(ids.reduce((n,i)=>n+groups[i].count,0))},link);
+  bind(link,ids,sources[g.source]+' to '+shoots[g.dest]+', '+ids.length+' capture groups');
+  link.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();link.onclick()}};
+}
+sources.forEach((s,i)=>svg('text',{x:126,y:50+i*90,'text-anchor':'end'}).textContent=s);
+shoots.forEach((s,i)=>svg('text',{x:754,y:30+i*44}).textContent=s);
+layout.onchange=drawTracks;
+document.onkeydown=e=>{if(e.key==='Escape'){selected=[];paint()}};
+drawTracks();
+</script>
+</html>

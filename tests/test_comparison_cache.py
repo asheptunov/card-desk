@@ -76,6 +76,19 @@ class CacheTests(unittest.TestCase):
             saved.write_bytes(b"replaced")
             self.assertEqual(scan(card, brick, lambda *args: None)[0][0].match, "import history")
 
+    def test_archive_and_staging_copies_link_to_verified_staged_shoot(self):
+        card, brick = self.root / "card", self.root / "library"
+        photo = card / "DCIM/A.ARW"
+        archive = brick / "Photos/Archive/A.ARW"
+        staged = brick / "Photos to cull/Shoot/A.ARW"
+        for p in (photo, archive, staged):
+            p.parent.mkdir(parents=True)
+            p.write_bytes(b"original")
+        with patch("comparison_cache.cache_file", return_value=self.db):
+            self.assertEqual(scan(card,brick,lambda *args: None)[0][0].match,str(staged.relative_to(brick)))
+            staged.write_bytes(b"distinct")
+            self.assertEqual(scan(card,brick,lambda *args: None)[0][0].match,str(archive.relative_to(brick)))
+
     def test_corrupt_cache_can_be_cleared(self):
         self.db.write_bytes(b"broken file")
         photo = self.root / "a.jpg"

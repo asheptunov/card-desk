@@ -228,6 +228,8 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None):
     samples = {}
     named = defaultdict(list)
     for size, paths in sizes.items():
+        # Prefer a verified staging match so the preview can link its shoot.
+        paths.sort(key=lambda candidate: candidate not in staged_sizes)
         for other in paths:
             named[size, other.name.casefold()].append(other)
     def matches(item, other):
@@ -521,6 +523,10 @@ class PhaseETA:
 
 
 class Desk:
+    workspace_type = ttk.Panedwindow
+    timeline_type = Timeline
+    flow_type = FolderFlowView
+    enable_updates = True
     def __init__(self,root):
         self.root=root
         self.events=queue.Queue()
@@ -558,7 +564,7 @@ class Desk:
         self.clear_cache_button.pack(side="left",padx=6)
         ttk.Button(bar,text="Error reports…",command=self.open_reports).pack(side="left")
         self.restart_requested = False
-        self.updates = Updates(root, bar, self.restart_to_update, lambda: self.busy) if getattr(sys, "frozen", False) else None
+        self.updates = Updates(root, bar, self.restart_to_update, lambda: self.busy) if self.enable_updates and getattr(sys, "frozen", False) else None
         self.status=tk.StringVar(value="Choose a source and destination, then preview.")
         ttk.Label(frame,textvariable=self.status,wraplength=px(850)).pack(anchor="w",pady=6)
         meter_row=ttk.Frame(frame)
@@ -570,7 +576,7 @@ class Desk:
         self.destinations={}
         self.excluded=[]
         self.map=None
-        workspace=ttk.Panedwindow(frame,orient="vertical")
+        workspace=self.workspace_type(frame,orient="vertical")
         workspace.pack(fill="both",expand=True)
         plan=ttk.Frame(workspace)
         workspace.add(plan,weight=3)
@@ -584,7 +590,7 @@ class Desk:
         ttk.Label(headings,text="Source folders").pack(side="left")
         self.folder_panel=ttk.Label(headings,text="Destination folders",anchor="e")
         self.folder_panel.pack(side="right",expand=True,fill="x")
-        self.folder_flow=FolderFlowView(plan,self.choose_folder,self.choose_flow,self.reset_selection)
+        self.folder_flow=self.flow_type(plan,self.choose_folder,self.choose_flow,self.reset_selection)
         self.folder_flow.pack(fill="both",expand=True)
         footer=ttk.Frame(plan)
         footer.pack(fill="x")
@@ -599,7 +605,7 @@ class Desk:
             btn=ttk.Button(actions,text=text,command=fn,state="disabled")
             btn.pack(side="left")
             self.edit_buttons.append(btn)
-        self.timeline=Timeline(workspace,self.browse_item,self.split_at,self.show_shoot)
+        self.timeline=self.timeline_type(workspace,self.browse_item,self.split_at,self.show_shoot)
         workspace.add(self.timeline,weight=2)
         self.space=tk.StringVar()
         ttk.Label(frame,textvariable=self.space).pack(anchor="w",pady=(8,0))

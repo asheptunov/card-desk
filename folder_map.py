@@ -175,6 +175,8 @@ class FolderFlowView(ttk.Frame):
         self.pulse_routes = set()
         self.selection = (None, None, None)
         self.selected_routes = set()
+        self.timeline_selection = set()
+        self.timeline_hover = set()
         self.emphasized = set()
         self.animate = Image is not None and motion_enabled()
         self.pulse_start = None
@@ -403,7 +405,9 @@ class FolderFlowView(ttk.Frame):
                       width-pad,e, right,e, right,e, mid,e, mid,c, left,c,
                       left,c, pad,c, pad,c, pad,c, pad,a)
             route = s, d, kind
-            edge = self.canvas.create_polygon(*coords, smooth="raw", splinesteps=24, outline="", tags="ink")
+            base_color = FOUND_COLOR if kind == "found" else m.colors[d]
+            edge = self.canvas.create_polygon(*coords, smooth="raw", splinesteps=24,
+                                              fill=base_color, outline="", tags="ink")
             self.edges[route] = edge
             self.hit_targets[edge] = route
             self.curves[route] = (a, b, c, e)
@@ -504,10 +508,12 @@ class FolderFlowView(ttk.Frame):
         changed = selection != self.selection
         self.selection = selection
         selected_nodes = {("source", m.source), ("destination", m.destination)}
+        selected_nodes.update(("source", src) for src,dest,_ in self.timeline_selection if dest is None)
+        hovered_sources = {src for src,dest,_ in self.timeline_hover if dest is None}
         related = set()
         self.selected_routes.clear()
         self.emphasized.clear()
-        filtering = any(v is not None for v in selection) or self.hover is not None
+        filtering = any(v is not None for v in selection) or self.hover is not None or bool(self.timeline_selection or self.timeline_hover)
         styles = {}
         for (src, dest, kind), edge in self.edges.items():
             route = src, dest, kind
@@ -515,7 +521,8 @@ class FolderFlowView(ttk.Frame):
             selected = ((m.source is not None or m.destination is not None)
                         and (m.source is None or src == m.source) and (m.destination is None or dest == m.destination)
                         and (m.band is None or m.band == kind))
-            hovered = self.hover == route or self.hover in ends
+            selected = selected or route in self.timeline_selection
+            hovered = self.hover == route or self.hover in ends or route in self.timeline_hover
             active = selected or hovered or not filtering
             if selected:
                 self.selected_routes.add(route)
@@ -530,7 +537,7 @@ class FolderFlowView(ttk.Frame):
                     styles[label] = dict(fill="#ffffff" if active and kind == "copy" else "#182d32")
         for node, (button, _) in self.nodes.items():
             picked = node in selected_nodes
-            hot = self.hover == node
+            hot = self.hover == node or (node[0] == "source" and node[1] in hovered_sources)
             fill = "#c8dfe6" if picked else "#e2eef0" if hot or node in related else "#f6f8f8"
             styles[button] = dict(background=fill)
             styles[self.borders[node]] = dict(width=3 if picked else 2 if hot or node in related else 1,
@@ -538,7 +545,7 @@ class FolderFlowView(ttk.Frame):
         if styles != self.target_styles or changed:
             self.transition_duration = (0.20 if changed else 0.10) if self.animate else 0
             self.target_styles = styles
-        if Image is None:
+        if Image is None or not self.display_styles:
             self.apply_styles(styles)
         pulse_routes = self.selected_routes if any(value is not None for value in selection) else {
             route for route in self.edges if route[2] == "copy"}
@@ -614,9 +621,14 @@ class FolderFlowView(ttk.Frame):
             shine = Image.composite(Image.new("RGB", stripe.size, "white"), stripe,
                                     gradient.resize(stripe.size))
             stripe.paste(shine, mask=mask.crop(box))
-            self.pulse_image = ImageTk.PhotoImage(stripe, master=self.canvas)
-            self.canvas.delete("pulse")
-            self.canvas.create_image(left+x1, top, image=self.pulse_image, anchor="nw", tags="pulse")
+            image = ImageTk.PhotoImage(stripe, master=self.canvas)
+            layer = self.canvas.find_withtag("pulse")
+            if layer:
+                self.canvas.coords(layer[0],left+x1,top)
+                self.canvas.itemconfigure(layer[0],image=image)
+            else:
+                self.canvas.create_image(left+x1, top, image=image, anchor="nw", tags="pulse")
+            self.pulse_image = image
             self.canvas.tag_raise("decoration")
         self.pulse_timer = self.after(30, self.pulse_frame)
 
@@ -737,13 +749,14 @@ class FolderFlowView(ttk.Frame):
     def show_frame(self, bitmap, mask, origin):
         self.display_bitmap, self.display_mask, self.display_origin = bitmap, mask, origin
         left, top = origin
-        self.curve_image = ImageTk.PhotoImage(bitmap, master=self.canvas)
+        image = ImageTk.PhotoImage(bitmap, master=self.canvas)
         layer = self.canvas.find_withtag("smooth")
         if layer:
             self.canvas.coords(layer[0], left, top)
-            self.canvas.itemconfigure(layer[0], image=self.curve_image)
+            self.canvas.itemconfigure(layer[0], image=image)
         else:
-            self.canvas.create_image(left, top, image=self.curve_image, anchor="nw", tags="smooth")
+            self.canvas.create_image(left, top, image=image, anchor="nw", tags="smooth")
+        self.curve_image = image
         self.canvas.tag_raise("smooth")
         self.canvas.tag_raise("decoration")
         if self.pulse_start is not None and mask is not None:
