@@ -25,7 +25,7 @@ from filmstrip import CaptureTimeline, FilmstripFlow, bind_context_menu
 from timeline_navigation import TimelinePanes
 from updates import Updates
 from intake_settings import Layout, Preferences, device, inside
-from review import attach_hint, Timeline, folder_list, merge_groups, exif_labels, outside_scan
+from review import attach_hint, Timeline, combine_shoots, folder_list, merge_groups, exif_labels, outside_scan
 from folder_map import FolderFlowView, FolderMap
 from file_browser import FileBrowser
 from dataclasses import replace
@@ -1393,6 +1393,8 @@ class CardDesk(Desk):
         self.edit_buttons[2].configure(text="Browse destination folder…")
         self.action_menu=self.review_menu(menu_button,"timeline",include_actions=True)
         menu_button.configure(menu=self.action_menu)
+        self.merge_button = ttk.Button(t.toolbar,text="Merge shoots…",command=self.merge_shoots,state="disabled")
+        t.plot.bind("<Alt-m>",lambda _: self.merge_button.invoke())
         self.timeline_background=self.review_menu(t.plot,"timeline",include_actions=False)
         self.map_actions=self.review_menu(self.folder_flow,"map",include_actions=True)
         self.map_background=self.review_menu(self.folder_flow,"map",include_actions=False)
@@ -1413,7 +1415,7 @@ class CardDesk(Desk):
                                  state="disabled" if self.busy or button.instate(["disabled"]) else "normal")
             t=self.timeline
             if include_actions:
-                for button in (self.browse_source_btn,self.edit_buttons[0],self.edit_buttons[1]):
+                for button in (self.browse_source_btn,self.edit_buttons[0],self.edit_buttons[1],self.merge_button):
                     add_button(button)
                 if self.map and self.map.destination in self.destinations:
                     add_button(self.edit_buttons[2])
@@ -1506,6 +1508,7 @@ class CardDesk(Desk):
     def update_review_actions(self):
         t = self.timeline
         paths = self.map.paths()
+        self.merge_button.configure(state="normal" if len(self.groups)>1 and self.map.destination in self.map.incoming and self.map.band!="found" else "disabled")
         can_browse = bool(t.selected or paths)
         self.browse_source_btn.configure(state="normal" if can_browse else "disabled")
         self.timeline.plan_button.configure(state="normal" if t.selected else "disabled")
@@ -1527,6 +1530,51 @@ class CardDesk(Desk):
             paths = self.map.paths()
             rows = [(x.path,x.match or str(x.when)) for x in self.items if x.path in paths]
             FileBrowser(self.root,self.map.destination,rows)
+
+    def merge_shoots(self):
+        target = self.selected()
+        if target is None or self.merge_button.instate(["disabled"]):
+            return
+        name = self.groups[target][0]
+        others = [i for i in range(len(self.groups)) if i != target]
+        win = tk.Toplevel(self.root)
+        win.title("Merge shoots")
+        win.transient(self.root)
+        win.grab_set()
+        panel = ttk.Frame(win,padding=12)
+        panel.pack(fill="both",expand=True)
+        ttk.Label(panel,text=f"Choose shoots to merge into {name}.",wraplength=420).pack(anchor="w")
+        ttk.Label(panel,text="Shift-click for a range. Ctrl-click to select individual shoots.").pack(anchor="w",pady=(2,8))
+        rows = ttk.Frame(panel)
+        rows.pack(fill="both",expand=True)
+        choices = tk.Listbox(rows,width=48,height=min(12,len(others)),selectmode="extended",exportselection=False)
+        scroll = ttk.Scrollbar(rows,command=choices.yview)
+        scroll.pack(side="right",fill="y")
+        choices.configure(yscrollcommand=scroll.set)
+        choices.pack(fill="both",expand=True)
+        choices.insert("end",*(self.groups[i][0] for i in others))
+        choices.activate(0)
+        def close():
+            win.destroy()
+            self.timeline.plot.focus_set()
+        def apply():
+            picked = {others[i] for i in choices.curselection()}
+            if not picked:
+                return
+            merged = combine_shoots(self.groups,target,picked)
+            self.refresh()
+            self.select_group(merged)
+            close()
+        actions = ttk.Frame(panel)
+        actions.pack(anchor="e",pady=(8,0))
+        ttk.Button(actions,text="Cancel",command=close).pack(side="left",padx=4)
+        merge = ttk.Button(actions,text="Merge shoots",command=apply,state="disabled")
+        merge.pack(side="left")
+        choices.bind("<<ListboxSelect>>",lambda _: merge.state(["!disabled" if choices.curselection() else "disabled"]))
+        choices.bind("<Return>",lambda _: merge.invoke())
+        win.bind("<Escape>",lambda _: close())
+        win.protocol("WM_DELETE_WINDOW",close)
+        choices.focus_set()
 
     def split_selection(self):
         if self.busy:
