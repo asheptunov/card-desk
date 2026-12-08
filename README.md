@@ -40,4 +40,8 @@ Failed previews, imports, and interface callbacks save a local report. Use **Set
 
 Run `python card_desk.py` with Python 3.12 and Tk. Install Pillow for antialiased ribbons and image previews. Source checkouts leave updates to the developer. Run `python -m unittest discover -s tests` for the offline tests.
 
+To test hover performance with 6,000 sample captures and 144 ribbons, run `python -m prototypes.hover_benchmark`. Add `--interactive` to explore the same sample in Card Desk. Open [the WebGL prototype](prototypes/gpu_preview.html) locally in a browser to compare the linked charts. **Measure hover** times input handling, GPU drawing and the interval between animation callbacks. A separate pass waits for a rendered pixel to come back from the GPU.
+
+To compare a real card, run `python -m prototypes.gpu_preview`, preview the source, then choose **Open GPU preview**. This opens a read-only snapshot of the chart in your browser. Folder names, counts and capture times go into a local temporary file that Card Desk removes when the prototype launcher closes.
+
 Set `VERSION` in `updates.py`, commit, tag the commit `vX.Y.Z`, and push the tag. The release workflow builds Windows x64, macOS arm64, and macOS x64, installs each package, smoke-tests the installed app, and publishes all three assets. Creating a new tag from the release page also triggers the tag push. To rebuild a previously tagged version with a newer packaging recipe, use Run workflow and enter its existing version tag. Branch pushes and pull requests do not run release CI.

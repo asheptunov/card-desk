@@ -262,6 +262,7 @@ class CaptureTimeline(Timeline):
         self.cluster_found = {cluster[0]:all(self.routes[i][2]=="found" for i in cluster)
                               for cluster in self.clusters}
         self.hover_targets = {}
+        self.cluster_routes = {cluster[0]:{self.routes[i] for i in cluster} for cluster in self.clusters}
         super().load(items, groups, root, reset)
         self.update_navigation()
 
@@ -285,7 +286,8 @@ class CaptureTimeline(Timeline):
         return "break"
 
     def route_set(self, cluster):
-        return {self.routes[i] for i in cluster or ()}
+        # Callers own the returned set and may clear it on the next load.
+        return self.cluster_routes[cluster[0]].copy() if cluster else set()
 
     def preview(self, cluster):
         if cluster is None:
@@ -439,10 +441,15 @@ class CaptureTimeline(Timeline):
                 if full_end <= right:
                     c.create_line(end,y1,end,y2,**style)
                 bins = Counter((min(right,max(left,round(x/3)*3)),self.routes[i][2]) for x,i in on_screen) if not photos else {}
-                for (x,kind),n in bins.items():
+                marks = defaultdict(list)
+                base = top+row_size-6
+                for (x,kind),n in sorted(bins.items()):
                     h = min(12,3+2*math.log2(n))
-                    base = top+row_size-6
-                    c.create_line(x,base,x,base-h,fill="#8f9ea4" if kind=="found" else "#116c64",width=2)
+                    marks[kind].extend(((x-1,base),(x-1,base-h),(x+1,base-h),(x+1,base)))
+                # One filled path per color. The closing edge retraces the
+                # baseline, leaving the spaces between capture marks empty.
+                for kind,path in marks.items():
+                    c.create_polygon(path,outline="",fill="#8f9ea4" if kind=="found" else "#116c64")
                 if not photos and self.measure(detail)+6 <= end-start:
                     c.create_text((start+end)/2,top+13,text=detail,fill="#172a31",tags="group-label")
                 if not photos and self.width <= 3600:
@@ -578,13 +585,18 @@ class CaptureTimeline(Timeline):
                     if nearby:
                         lines.append(f"{nearby:,} {'file' if nearby==1 else 'files'} in this interval")
             message = "\n".join(lines)
-            if not c.find_withtag("tip") or message != self.tip_message:
-                c.delete("tip")
-                text = c.create_text(0,0,text=message,anchor="nw",width=max(40,c.winfo_width()-24),tags="tip")
+            tip = c.find_withtag("tip")
+            if not tip:
+                box = c.create_rectangle(0,0,0,0,fill="#fffef8",outline="#87989c",tags="tip")
+                text = c.create_text(0,0,anchor="nw",width=max(40,c.winfo_width()-24),tags="tip")
+                self.tip_position = (0,0)
+            else:
+                box,text = tip
+            if not tip or message != self.tip_message:
+                c.itemconfigure(text,text=message)
                 x0,y0,x1,y1 = c.bbox(text)
-                box = c.create_rectangle(x0-4,y0-3,x1+4,y1+3,fill="#fffef8",outline="#87989c",tags="tip")
-                c.tag_lower(box,text)
-                self.tip_message,self.tip_size,self.tip_position = message,(x1,y1-y0),(0,0)
+                c.coords(box,x0-4,y0-3,x1+4,y1+3)
+                self.tip_message,self.tip_size = message,(x1-self.tip_position[0],y1-y0)
             w,h = self.tip_size
             x = max(6,min(event.x+12,c.winfo_width()-w-8))
             y = c.canvasy(max(5,min(event.y+14,c.winfo_height()-h-7)))

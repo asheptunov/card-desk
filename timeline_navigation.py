@@ -6,6 +6,28 @@ import tkinter as tk
 from datetime import datetime, timedelta
 
 
+class AnimationClock:
+    """Use short Windows timer waits only while an interaction is moving."""
+
+    def __init__(self):
+        self.precise = False
+
+    def start(self):
+        if sys.platform == "win32" and not self.precise:
+            from ctypes import windll
+            self.precise = windll.winmm.timeBeginPeriod(1) == 0
+
+    def stop(self):
+        if self.precise:
+            from ctypes import windll
+            windll.winmm.timeEndPeriod(1)
+            self.precise = False
+
+    @staticmethod
+    def delay(frame_start):
+        return max(1,round(4-1000*(time.monotonic()-frame_start)))
+
+
 def wheel_steps(event):
     button = getattr(event, "num", None)
     if button in (4, 5):
@@ -17,11 +39,13 @@ class ViewMotion:
     """Ease toward the accumulated input target, starting from the displayed view."""
     def __init__(self, widget):
         self.widget = widget
+        self.clock = AnimationClock()
         self.target = self.timer = None
         widget.bind("<Unmap>", lambda _: self.cancel(), add="+")
         widget.bind("<Destroy>", lambda _: self.cancel(), add="+")
 
     def cancel(self):
+        self.clock.stop()
         if self.timer is not None:
             self.widget.after_cancel(self.timer)
         self.target = self.timer = None
@@ -32,6 +56,7 @@ class ViewMotion:
             apply(*end)
             return
         self.target = end
+        self.clock.start()
         started = time.monotonic()
 
         def frame():
@@ -40,11 +65,12 @@ class ViewMotion:
             t = (frame_start-started) / .16
             if t >= 1:
                 self.target = None
+                self.clock.stop()
                 apply(*end)
                 return
             weight = 1-(1-t)**3
             apply(*(a+(b-a)*weight for a,b in zip(start,end)))
-            self.timer = self.widget.after(max(1,round(16-1000*(time.monotonic()-frame_start))), frame)
+            self.timer = self.widget.after(self.clock.delay(frame_start), frame)
 
         self.timer = self.widget.after(1, frame)
 

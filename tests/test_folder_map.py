@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from card_desk import scan
-from folder_map import FolderMap
+from folder_map import FolderMap, HoverSurface, Image
 from intake_settings import Layout
 
 
@@ -67,3 +67,29 @@ class FolderMapTests(unittest.TestCase):
             with patch("comparison_cache.cache_file",return_value=root/"cache.db"):
                 scan(card,library,lambda *args:None,Layout(archive="Photos",staging="Photos/Inbox"),counts)
             self.assertEqual(counts,{"Shoot":2})
+
+
+@unittest.skipIf(Image is None,"Pillow is optional")
+class HoverSurfaceTests(unittest.TestCase):
+    def test_partial_paint_matches_full_paint_across_crossings_and_tile_edges(self):
+        cache = HoverSurface((150,290),["down","up"],(40,110))
+        for route,a,b in (("down",-15,230),("up",220,15)):
+            upper = [(0,a),(40,a),(75,(a+b)/2),(110,b),(150,b)]
+            lower = [(x,y+38) for x,y in reversed(upper)]
+            cache.add(route,upper,lower)
+        cache.finish(Image.new("RGB",cache.owners.size,"#186774"),set())
+        shown = cache.normal.copy()
+        for filtering,hot,affected in ((True,{"down"},cache.ids),(True,{"up"},cache.ids),
+                                       (True,set(),{"up"}),(False,set(),cache.ids)):
+            for _,box in cache.tiles(affected):
+                shown.paste(cache.patch(filtering,hot,box),box)
+            self.assertEqual(shown.tobytes(),cache.paint(filtering,hot).tobytes())
+
+    def test_route_ids_beyond_255(self):
+        cache = HoverSurface((12,10),range(300),(3,9))
+        cache.add(299,[(0,2),(12,2)],[(12,7),(0,7)])
+        cache.finish(Image.new("RGB",cache.owners.size,"#366677"),set())
+        mask = cache.route_mask({299})
+        self.assertEqual(mask.getpixel((5,4)),255)
+        box = (3,1,9,9)
+        self.assertEqual(cache.patch(True,{299},box,mask).tobytes(),cache.paint(True,{299}).crop(box).tobytes())
