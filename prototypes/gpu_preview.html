@@ -28,6 +28,8 @@
   [hidden] { display: none !important }
 </style>
 <main>
+  <!-- desktop controls -->
+  <section id="charts">
   <header><h1>Import preview</h1><button id="measure" accesskey="m" title="Alt + M to measure hover">Measure hover</button></header>
   <p id="summary">6,000 sample captures · 12 source folders · 12 shoots</p>
   <div id="stage">
@@ -41,28 +43,13 @@
   <p id="status" role="status">Select a folder, ribbon or shoot.</p>
   <p class="help" id="keys">← / → to browse ribbons or shoots · Enter to select · Esc to clear · Ctrl + / − to zoom · Ctrl + 0 to fit</p>
   <output id="report" aria-live="polite"></output>
+  </section>
+  <!-- desktop gallery -->
   <noscript>Enable JavaScript to run the preview.</noscript>
 </main>
 <!-- chart snapshot -->
 <script type="module">
 const byId = id => document.getElementById(id);
-const stage = byId("stage"), canvas = byId("scene"), map = byId("map"), timeline = byId("timeline");
-const status = byId("status"), report = byId("report"), measure = byId("measure");
-const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-const gl = canvas.getContext("webgl2", {alpha:false, antialias:false, depth:false, stencil:false});
-if (!gl) {
-  report.textContent = "WebGL 2 is unavailable in this browser. Open the preview in a browser with graphics acceleration.";
-  measure.disabled = true;
-} else {
-  try {
-    run();
-  } catch (error) {
-    console.error(error);
-    measure.disabled=true;
-    report.textContent="The graphics preview could not start. Reload this page or try another browser.";
-  }
-}
-
 function sampleScene() {
   // Match prototypes.hover_benchmark: 500 consecutive captures per shoot,
   // one every 30 seconds, distributed round-robin across twelve folders.
@@ -85,9 +72,39 @@ function sampleScene() {
     folders:{source:folderList("Folder "),destination:folderList("Shoot ")},routes,shoots,ends:[]};
 }
 
-function run() {
-  const snapshot=byId("snapshot");
-  const {folders,routes,shoots,ends,seconds,captures,start}=snapshot?JSON.parse(snapshot.textContent):sampleScene();
+const blankCharts = byId("charts").cloneNode(true);
+const snapshot = byId("snapshot");
+let dispose = mountChart(snapshot ? JSON.parse(snapshot.textContent) : null);
+document.addEventListener("carddesk-scene", ({detail}) => {
+  dispose?.();
+  const charts = blankCharts.cloneNode(true);
+  byId("charts").replaceWith(charts);
+  charts.hidden = !detail.scene?.captures;
+  dispose = charts.hidden ? null : mountChart(detail.scene, detail.selection);
+});
+
+function mountChart(scene, initialSelection = null) {
+  const gl = byId("scene").getContext("webgl2", {alpha:false, antialias:false, depth:false, stencil:false});
+  if (!gl) {
+    byId("report").textContent = "The charts need WebGL 2. Check that graphics acceleration is available, then reopen the preview.";
+    byId("measure").disabled = true;
+    return;
+  }
+  try {
+    return run(gl, scene, initialSelection);
+  } catch (error) {
+    console.error(error);
+    byId("measure").disabled = true;
+    byId("report").textContent = "The charts could not start. Reopen the preview and check that graphics acceleration is available.";
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+  }
+}
+
+function run(gl, scene, initialSelection) {
+  const stage = byId("stage"), canvas = byId("scene"), map = byId("map"), timeline = byId("timeline");
+  const status = byId("status"), report = byId("report"), measure = byId("measure");
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const {folders,routes,shoots,ends,seconds,captures,start}=scene || sampleScene();
   const firstTime=Date.parse(start);
   const timeFormat=new Intl.DateTimeFormat(undefined,{timeZone:"UTC",month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"});
   const headings=[];
@@ -97,7 +114,7 @@ function run() {
   const all=[...routes,...shoots,...ends,...headings];
   all.forEach((item,id)=>item.id=id);
   const plural=(n,word)=>n.toLocaleString()+" "+word+(n===1?"":"s");
-  byId("summary").textContent=[plural(captures,snapshot?"capture":"sample capture"),
+  byId("summary").textContent=[plural(captures,scene?"capture":"sample capture"),
     plural(folders.source.length,"source folder"),plural(shoots.length,"shoot")].join(" · ");
   const lanes=[];
   shoots.forEach((s,i)=>{
@@ -458,6 +475,8 @@ function run() {
     gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,texWidth,texHeight,gl.RGBA,gl.UNSIGNED_BYTE,weights);
     if (switchSelection) for (const b of [...folderButtons,...shootButtons])
       b.setAttribute("aria-pressed",String(b.dataset.key===chosen));
+    if (switchSelection) document.dispatchEvent(new CustomEvent("carddesk-selection",
+      {detail:{key:chosen, label:chosen ? description(chosen) : ""}}));
     status.textContent=description(hovered||chosen);
     schedule();
   }
@@ -720,10 +739,21 @@ function run() {
   canvas.addEventListener("webglcontextlost",e=>{
     contextLost=true; trial=null;
     e.preventDefault(); cancelAnimationFrame(request); clearTimeout(wake);
-    measure.disabled=true; report.textContent="The graphics connection was lost. Reload the preview to reconnect.";
+    measure.disabled=true; report.textContent="The graphics connection was lost. Reopen the preview to reconnect.";
   });
   buildMap(); timelineLabels(); resize();
-  new ResizeObserver(resize).observe(stage);
+  const observer = new ResizeObserver(resize);
+  observer.observe(stage);
+  if (initialSelection) change(null, initialSelection);
+  return () => {
+    contextLost = true;
+    cancelAnimationFrame(request);
+    clearTimeout(wake);
+    observer.disconnect();
+    reduced.removeEventListener("change", schedule);
+    document.removeEventListener("visibilitychange", schedule);
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+  };
 }
 </script>
 </html>

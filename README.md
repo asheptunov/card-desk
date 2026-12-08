@@ -38,10 +38,22 @@ Failed previews, imports, and interface callbacks save a local report. Use **Set
 
 ## Development and releases
 
+Track differences between Classic and WebGL in the [renderer parity checklist](RENDERER_PARITY.md). Update it with every renderer change as described in the [repository guidance](AGENTS.md).
+
 Run `python card_desk.py` with Python 3.12 and Tk. Install Pillow for antialiased ribbons and image previews. Source checkouts leave updates to the developer. Run `python -m unittest discover -s tests` for the offline tests.
 
 To test hover performance with 6,000 sample captures and 144 ribbons, run `python -m prototypes.hover_benchmark`. Add `--interactive` to explore the same sample in Card Desk. Open [the WebGL prototype](prototypes/gpu_preview.html) locally in a browser to compare the linked charts. **Measure hover** times input handling, GPU drawing and the interval between animation callbacks. A separate pass waits for a rendered pixel to come back from the GPU.
 
 To compare a real card, run `python -m prototypes.gpu_preview`, preview the source, then choose **Open GPU preview**. This opens a read-only snapshot of the chart in your browser. Folder names, counts and capture times go into a local temporary file that Card Desk removes when the prototype launcher closes.
+
+The **standalone Windows trial** embeds these charts in WebView2. Install `pywebview==6.2.1` and Pillow, then run `python -m prototypes.web_desktop`. Choose **Source**, **Destination**, and **Scan folders**. Connected folders and scan settings from Card Desk are used as defaults. Select a folder, ribbon, or shoot to browse its source files and photo thumbnails. On longer scans, an initial group of checked captures becomes available while the scan continues.
+
+Choose **Open classic view** to edit shoots or import. Choose **Open WebGL view** to return. Use **Alt + V** to switch from either window. A newly opened view starts with the same folder choices and its own preview. Returning to an open view preserves its scan, selections, zoom and edits. You can close either window independently. From a Windows checkout with the trial dependencies installed, `python card_desk.py` starts in Classic. The bundled trial starts in WebGL by default, or in Classic with `--classic`.
+
+To bundle the trial on Windows with PyInstaller installed, run the following from the checkout. Keep the generated executable and its `_internal` folder together. The machine running it needs the Microsoft Edge WebView2 Runtime. Pass `--smoke-test` to exercise the embedded charts, scan a temporary card, and check thumbnail loading and keyboard selection.
+
+```powershell
+python -m PyInstaller --windowed --onedir --paths . --name "Card Desk WebGL Trial" --manifest packaging/windows.manifest --add-data "prototypes/gpu_preview.html:prototypes" --add-data "prototypes/web_desktop.html:prototypes" prototypes/web_desktop.py
+```
 
 Set `VERSION` in `updates.py`, commit, tag the commit `vX.Y.Z`, and push the tag. The release workflow builds Windows x64, macOS arm64, and macOS x64, installs each package, smoke-tests the installed app, and publishes all three assets. Creating a new tag from the release page also triggers the tag push. To rebuild a previously tagged version with a newer packaging recipe, use Run workflow and enter its existing version tag. Branch pushes and pull requests do not run release CI.

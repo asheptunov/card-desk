@@ -1,0 +1,84 @@
+"""Chart geometry and selection membership for the GPU review windows."""
+from collections import Counter, defaultdict
+
+from filmstrip import capture_clusters
+from folder_map import FOUND_COLOR, folder_bands
+
+
+class WebReview:
+    def __init__(self, model, full_height=72, min_band=20/3):
+        self.items = model.items
+        self.members = defaultdict(list)
+        self.identities = {}
+        self.keys = {}
+        self.shoot_by_path = {}
+        bands, heights, endings = folder_bands(model, full_height, min_band)
+        folders = {"source": [], "destination": []}
+        indices = {}
+        ends = []
+        for side, names in (("source", model.sources), ("destination", model.destinations)):
+            indices[side] = {name: i for i, name in enumerate(names)}
+            for i, name in enumerate(names):
+                node = side, name
+                self._register(f"{side}-{i}", node)
+                height = heights[node]
+                for _, color, _, h in endings[node]:
+                    ends.append(dict(side=side, node=i, y=height, h=h, color=color))
+                    height += h
+                title = str(name) if str(name) != "." else model.root.name or "Source"
+                folders[side].append(dict(name=title, summary=model.summary(side, name), height=height))
+
+        routes = []
+        offsets = Counter()
+        for source, dest, kind, lh, rh in bands:
+            left, right = ("source", source), ("destination", dest)
+            counts = model.flows if kind == "copy" else model.matched_flows
+            routes.append(((source, dest, kind), dict(
+                src=indices["source"][source], dst=indices["destination"][dest], kind=kind,
+                files=counts[source][dest], color=model.colors[dest] if kind == "copy" else FOUND_COLOR,
+                left=offsets[left], right=offsets[right], lh=lh, rh=rh)))
+            offsets[left] += lh
+            offsets[right] += rh
+        routes.sort(key=lambda pair: max(pair[1]["lh"], pair[1]["rh"]), reverse=True)
+        route_ids = {identity: i for i, (identity, _) in enumerate(routes)}
+        for identity, i in route_ids.items():
+            self._register(f"route-{i}", identity)
+
+        assignments, clusters = capture_clusters(model)
+        shoots = []
+        first = self.items[0].when if self.items else None
+        for n, cluster in enumerate(clusters):
+            i = cluster[0]
+            dest = assignments[i][1]
+            name = dest or ("Import history" if self.items[i].match == "import history" else "Other existing files")
+            linked = {assignments[j] for j in cluster}
+            shoots.append(dict(name=name, dst=indices["destination"].get(dest),
+                               sources=sorted({indices["source"][s] for s, _, _ in linked}),
+                               routes=sorted(route_ids[r] for r in linked if r in route_ids),
+                               found=all(r[2] == "found" for r in linked),
+                               times=[(self.items[j].when - first).total_seconds() for j in cluster]))
+            key = f"shoot-{n}"
+            self._register(key, ("shoot", self.items[i].path))
+            self.members[key] = cluster
+            for j in cluster:
+                self.shoot_by_path[self.items[j].path] = key
+
+        for i, route in enumerate(assignments):
+            source, dest, _ = route
+            self.members[self.keys["source", source]].append(i)
+            if dest is not None:
+                self.members[self.keys["destination", dest]].append(i)
+            if route in route_ids:
+                self.members[self.keys[route]].append(i)
+        self.scene = dict(folders=folders, routes=[r for _, r in routes], ends=ends, shoots=shoots,
+                          start=first.isoformat() + "Z" if first else None,
+                          seconds=max(1, (self.items[-1].when - first).total_seconds()) if first else 1,
+                          captures=len(self.items))
+
+    def _register(self, key, identity):
+        self.keys[identity] = key
+        self.identities[key] = identity
+
+    def remap(self, earlier):
+        return {key: self.shoot_by_path.get(identity[1]) if identity[0] == "shoot" else self.keys.get(identity)
+                for key, identity in earlier.identities.items()}

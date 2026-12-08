@@ -1,0 +1,203 @@
+<style>
+  main { max-width: 1600px; padding: 16px clamp(12px, 2vw, 32px) 24px }
+  #locations { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto;
+    gap: 12px; align-items: center; margin: 10px 0 4px }
+  .location { display:flex; align-items:center; gap:8px; min-width:0 }
+  .path { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; color:#465c63 }
+  button:hover:enabled { border-color:#206586; background-color:#edf5f4 }
+  .folder:hover:enabled, .shoot:hover:enabled { background-color:transparent }
+  button:disabled { opacity:.55; cursor:default }
+  #scan { background:#176b60; color:white; border-color:#176b60 }
+  #scan:hover:enabled { background:#11584f }
+  #scanMessage { margin:7px 0 12px }
+  #charts { border-top:1px solid #bdcbcc; padding-top:8px }
+  #map { height:clamp(170px, 32vh, 440px) }
+  #gallery { border-top:1px solid #bdcbcc; margin-top:10px; padding-top:5px }
+  #paging { display:flex; align-items:center; gap:8px }
+  #files { display:grid; grid-template-columns:repeat(auto-fill,minmax(145px,1fr)); gap:8px;
+    padding:0; list-style:none }
+  #files li { min-width:0; padding:5px; background:white; border:1px solid #cbd6d6; border-radius:5px }
+  .photo { height:84px; display:grid; place-items:center; background:#edf1f1; font-size:12px; color:#465c63 }
+  .photo img { width:100%; height:84px; object-fit:contain }
+  .name { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:3px 2px 0; font-size:13px }
+  @media(max-width:760px) {
+    #locations { grid-template-columns:minmax(0,1fr) auto }
+    .location { grid-column:1 }
+    #scan { grid-column:2; grid-row:1 / span 2 }
+  }
+</style>
+<header><h1>Card Desk</h1><button id="classic" hidden aria-keyshortcuts="Alt+V" title="Alt + V to open the classic view">Open classic view</button></header>
+<div id="locations">
+  <div class="location"><button id="source" disabled title="Alt + S to choose the source" aria-describedby="sourcePath">Source…</button><span class="path" id="sourcePath">Choose a folder</span></div>
+  <div class="location"><button id="destination" disabled title="Alt + D to choose the destination" aria-describedby="destinationPath">Destination…</button><span class="path" id="destinationPath">Choose a folder</span></div>
+  <button id="scan" disabled title="Ctrl + Enter to scan both folders">Scan folders</button>
+</div>
+<p id="scanMessage" role="status">Opening the preview…</p>
+<!-- gallery -->
+<section id="gallery" aria-labelledby="galleryTitle">
+  <div class="section-title"><h2 id="galleryTitle">Source files</h2>
+    <div id="paging" hidden>
+      <button id="previous" title="Alt + ← to show the previous page">Previous</button>
+      <span id="pageCount"></span>
+      <button id="next" title="Alt + → to show the next page">Next</button>
+    </div>
+  </div>
+  <p id="fileMessage" class="help" role="status">Scan your folders to see photo previews.</p>
+  <ul id="files" aria-label="Selected files"></ul>
+</section>
+<script type="module">
+const el = id => document.getElementById(id);
+const sides = ["source", "destination"];
+let api, version = -1, busy = false, choosing = false, selected = null, page = 0;
+let focusResults = false;
+let pendingPhotos = [], decoding = 0, galleryRequest = 0;
+
+// Limit work across rapid changes of selection, including requests already in flight.
+function decodePhotos() {
+  while (decoding < 2 && pendingPhotos.length) {
+    const {row, box, request, revision} = pendingPhotos.shift();
+    decoding++;
+    (async () => {
+      try {
+        const uri = await api.photo(revision, row.id);
+        if (request !== galleryRequest) return;
+        if (uri) {
+          const img = new Image();
+          img.alt = ""; // The file name immediately follows the image.
+          img.src = uri;
+          box.replaceChildren(img);
+        } else box.textContent = "Preview unavailable";
+      } catch {
+        if (request === galleryRequest) box.textContent = "Preview unavailable";
+      } finally {
+        decoding--;
+        decodePhotos();
+      }
+    })();
+  }
+}
+
+async function showFiles(key, label, newPage = 0) {
+  const request = ++galleryRequest;
+  const revision = version;
+  const pagingFocus = [el("previous"), el("next")].includes(document.activeElement);
+  pendingPhotos = [];
+  selected = key ? {key, label} : null;
+  page = newPage;
+  el("files").replaceChildren();
+  el("paging").hidden = true;
+  el("galleryTitle").textContent = "Source files";
+  if (!key || revision <= 0) {
+    el("fileMessage").textContent = revision <= 0 ? "Scan your folders to see photo previews." :
+      "Select a folder, ribbon or shoot to see its files.";
+    return;
+  }
+  el("fileMessage").textContent = "Loading files…";
+  try {
+    const data = await api.files(revision, key, page);
+    if (request !== galleryRequest || !data) return;
+    el("fileMessage").textContent = data.total ? label : "This selection has no supported source files.";
+    el("pageCount").textContent = (page+1) + " / " + data.pages;
+    el("paging").hidden = data.pages < 2;
+    el("previous").disabled = page === 0;
+    el("next").disabled = page+1 >= data.pages;
+    if (pagingFocus && data.pages > 1)
+      (page+1 < data.pages ? el("next") : el("previous")).focus({preventScroll:true});
+    for (const row of data.rows) {
+      const li = document.createElement("li"), box = document.createElement("div");
+      const name = document.createElement("span");
+      box.className = "photo";
+      box.textContent = row.image ? "Loading…" : "Preview unavailable";
+      name.className = "name";
+      name.textContent = name.title = row.name;
+      li.append(box, name);
+      el("files").append(li);
+      if (row.image) pendingPhotos.push({row, box, request, revision});
+    }
+    decodePhotos();
+  } catch {
+    if (request === galleryRequest) el("fileMessage").textContent = "Could not load these files. Select the shoot to try again.";
+  }
+}
+document.addEventListener("carddesk-selection", e => showFiles(e.detail.key, e.detail.label));
+for (const [id, step] of [["previous",-1], ["next",1]])
+  el(id).onclick = () => selected && showFiles(selected.key, selected.label, page+step);
+
+function render(state) {
+  el("classic").hidden = !state.switchable;
+  busy = state.busy;
+  for (const side of sides) {
+    el(side).disabled = busy || choosing;
+    const path = el(side+"Path");
+    path.title = path.textContent = state.locations[side] || "Choose a folder";
+  }
+  el("scan").disabled = busy || choosing || !sides.every(k => state.locations[k]);
+  if (el("scanMessage").textContent !== state.message) el("scanMessage").textContent = state.message;
+  if (focusResults && !busy && !state.scene?.captures && version === state.version) {
+    if (document.activeElement === document.body) el("scan").focus();
+    focusResults = false;
+  }
+  if (version === state.version) return;
+  version = state.version;
+  if (version === 0) return; // The bundled sample is available before the first scan.
+  const selection = state.remap?.[selected?.key] || null;
+  const chartFocus = el("charts").contains(document.activeElement);
+  showFiles(null, "");
+  document.dispatchEvent(new CustomEvent("carddesk-scene", {detail:{scene:state.scene, selection}}));
+  if (chartFocus || (focusResults && document.activeElement === document.body && (state.scene?.captures || !busy))) {
+    const target = selection && el("charts").querySelector('[data-key="'+selection+'"]');
+    (target || (state.scene?.captures ? el("map") : el("scan"))).focus({preventScroll:true});
+  }
+  if (state.scene?.captures || !busy) focusResults = false;
+  if (!state.scene?.captures) el("fileMessage").textContent = busy ? "Waiting for captures…" : "No captures to preview.";
+}
+async function refresh() {
+  try {
+    render(await api.state(version));
+    if (busy) setTimeout(refresh, 180);
+  } catch {
+    el("scanMessage").textContent = "The scan connection was interrupted. Reopen the trial to reconnect.";
+  }
+}
+for (const side of sides) el(side).onclick = async () => {
+  if (choosing || busy) return;
+  choosing = true;
+  for (const id of [...sides, "scan"]) el(id).disabled = true;
+  let failed = false;
+  try { await api.choose(side); } catch { failed = true; }
+  choosing = false;
+  await refresh();
+  if (failed) el("scanMessage").textContent = "The folder picker could not open. Try again.";
+  el(side).focus();
+};
+el("scan").onclick = async () => {
+  focusResults = true;
+  el("scan").disabled = true;
+  for (const side of sides) el(side).disabled = true;
+  try { await api.start_scan(); await refresh(); }
+  catch { await refresh(); el("scanMessage").textContent = "The scan could not start. Try again."; }
+};
+let openingClassic = false;
+el("classic").onclick = async () => {
+  if (openingClassic) return;
+  openingClassic = true;
+  try { await api.open_classic(); }
+  catch { el("scanMessage").textContent = "Couldn’t open the classic view. Try again."; }
+  finally { openingClassic = false; }
+};
+document.addEventListener("keydown", e => {
+  const alt = e.altKey && !e.ctrlKey && !e.metaKey;
+  const id = alt ? ({s:"source", d:"destination", v:"classic", ArrowLeft:"previous", ArrowRight:"next"})[e.key] :
+    e.ctrlKey && e.key === "Enter" ? "scan" : null;
+  if (id && !el(id).disabled && el(id).getClientRects().length) {
+    e.preventDefault();
+    el(id).click();
+  }
+});
+function connect() {
+  api = window.pywebview.api;
+  refresh();
+}
+if (window.pywebview?.api?.state) connect();
+else window.addEventListener("pywebviewready", connect, {once:true});
+</script>

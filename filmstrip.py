@@ -15,6 +15,25 @@ from review import Timeline, attach_hint
 from timeline_navigation import ViewMotion, ruler, tick_interval, wheel_steps
 
 
+def capture_clusters(model):
+    clusters = []
+    routes = []
+    latest = {}
+    for i, item in enumerate(model.items):
+        dest = model.target.get(item.path) or model.matched_target.get(item.path)
+        kind = "found" if item.match else "copy"
+        route = (item.path.parent.relative_to(model.root), dest, kind)
+        routes.append(route)
+        key = dest, item.match == "import history"
+        cluster = latest.get(key)
+        if cluster is None or (dest is None and item.when - model.items[cluster[-1]].when > timedelta(minutes=60)):
+            cluster = []
+            clusters.append(cluster)
+            latest[key] = cluster
+        cluster.append(i)
+    return routes, clusters
+
+
 class FilmstripFlow(FolderFlowView):
     def set_hover(self, target):
         old = self.hover
@@ -241,23 +260,8 @@ class CaptureTimeline(Timeline):
         self.flow.timeline_selection.clear()
         self.flow.timeline_hover.clear()
         model = self.desk.map
-        self.clusters = []
-        self.membership = {}
-        self.routes = []
-        latest = {}
-        for i, item in enumerate(items):
-            dest = model.target.get(item.path) or model.matched_target.get(item.path)
-            kind = "found" if item.match else "copy"
-            route = (item.path.parent.relative_to(root), dest, kind)
-            self.routes.append(route)
-            key = dest, item.match == "import history"
-            cluster = latest.get(key)
-            if cluster is None or (dest is None and item.when - items[cluster[-1]].when > timedelta(minutes=60)):
-                cluster = []
-                self.clusters.append(cluster)
-                latest[key] = cluster
-            cluster.append(i)
-            self.membership[i] = cluster
+        self.routes, self.clusters = capture_clusters(model)
+        self.membership = {i: cluster for cluster in self.clusters for i in cluster}
         self.capture_seconds = [(item.when-items[0].when).total_seconds() for item in items]
         self.cluster_found = {cluster[0]:all(self.routes[i][2]=="found" for i in cluster)
                               for cluster in self.clusters}
