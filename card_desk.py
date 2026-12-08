@@ -30,6 +30,7 @@ from file_browser import FileBrowser
 from dataclasses import replace
 from comparison_cache import ComparisonCache, clear_cache
 from diagnostics import open_local, record_error, report_folder
+from safe_eject import eject_drive
 
 
 BLOCK = 4 * 1024 * 1024
@@ -535,6 +536,7 @@ class Desk:
         self.groups=[]
         self.items=[]
         self.busy=False
+        self.eject_buttons={}
         self.importing=False
         self.confirming_close=False
         self.stopping=threading.Event()
@@ -668,7 +670,46 @@ class Desk:
         field.pack(side="left",expand=True,fill="x")
         chooser.pack(side="left",padx=(5,0))
         attach_hint(chooser,description)
+        if sys.platform in ("win32","darwin"):
+            button=ttk.Button(row,text=f"Eject {key}",command=lambda:self.start_eject(key,value,chooser))
+            button.pack(side="left",padx=(4,0))
+            self.eject_buttons[key]=(button,value)
+            value.trace_add("write",lambda *_:self.update_eject_buttons())
+            self.update_eject_buttons()
+            mac=sys.platform=="darwin"
+            for widget in (field,chooser,button):
+                widget.bind("<Command-e>" if mac else "<Control-e>",lambda _,b=button:(b.invoke(),"break")[1])
+            attach_hint(button,f"{'Command' if mac else 'Ctrl'} + E to eject the entire {key} drive.")
         return value
+
+    def update_eject_buttons(self):
+        for button,value in self.eject_buttons.values():
+            button.state(["disabled" if self.busy or not value.get() else "!disabled"])
+
+    def start_eject(self,key,value,chooser):
+        if self.busy or not value.get():
+            return
+        folder=value.get()
+        if self.prefs.available_path(key)!=folder:
+            value.set("")
+            self.clear()
+            self.status.set(f"Reconnect or choose the {key} drive.")
+            return
+        self.busy=True
+        self.eta=PhaseETA()
+        self.update_eject_buttons()
+        self.preview.state(["disabled"])
+        self.importer.state(["disabled"])
+        self.status.set(f"Ejecting {key} drive…")
+        def worker():
+            try:
+                eject_drive(folder)
+                error=""
+            except Exception as exc:
+                error=str(exc) or "The drive could not be ejected."
+            self.events.put(("eject",(key,value,chooser,error)))
+        self.worker=threading.Thread(target=worker,daemon=True)
+        self.worker.start()
 
     def choose_location(self,key,value):
         if self.busy: return False
@@ -820,6 +861,7 @@ class Desk:
 
     def run(self,fn,done,importing=False):
         self.busy=True
+        self.update_eject_buttons()
         card,library=self.card.get(),self.brick.get()
         self.eta=PhaseETA()
         self.importing=importing
@@ -894,8 +936,25 @@ class Desk:
                 else:
                     self.meter.stop()
                     self.meter.config(mode="determinate",value=100*n/max(1,total))
+            elif kind=="eject":
+                key,value,chooser,error=data
+                self.busy=False
+                self.preview.state(["!disabled"])
+                if error:
+                    self.capacity()
+                    self.status.set(f"Couldn’t eject {key}. {error}")
+                else:
+                    value.set("")
+                    for other,(button,location) in self.eject_buttons.items():
+                        if location.get() and not self.prefs.available_path(other):
+                            location.set("")
+                    self.clear()
+                    self.status.set(f"{key.capitalize()} drive ejected. Safe to unplug.")
+                self.update_eject_buttons()
+                chooser.focus_set()
             else:
                 self.busy=False
+                self.update_eject_buttons()
                 self.importing=False
                 self.meter.stop()
                 self.progress_window.destroy()

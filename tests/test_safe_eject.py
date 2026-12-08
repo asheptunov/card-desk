@@ -1,0 +1,53 @@
+import plistlib
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import safe_eject
+
+
+class SafeEjectTests(unittest.TestCase):
+    def windows_request(self, results):
+        cfg = Mock()
+        cfg.CM_Locate_DevNodeW.return_value = 0
+
+        def request(node, veto, *args):
+            status, reason = next(results)
+            veto._obj.value = reason
+            return status
+
+        cfg.CM_Request_Device_EjectW.side_effect = request
+        with patch.object(safe_eject, "windows_target", return_value="reader"), \
+             patch.object(safe_eject.ctypes, "windll", SimpleNamespace(cfgmgr32=cfg), create=True), \
+             patch.object(safe_eject.time, "sleep"):
+            safe_eject.windows_eject(Path("card"))
+        return cfg
+
+    def test_transient_busy_retries_same_device(self):
+        cfg = self.windows_request(iter([(0x17, 6), (0, 0)]))
+        cfg.CM_Locate_DevNodeW.assert_called_once()
+        self.assertEqual(cfg.CM_Request_Device_EjectW.call_count, 2)
+
+    def test_persistent_busy_stops(self):
+        with self.assertRaisesRegex(safe_eject.EjectError, "Close files"):
+            self.windows_request(iter([(0x17, 4), (0x17, 4)]))
+
+    def test_other_veto_stops_immediately(self):
+        with self.assertRaisesRegex(safe_eject.EjectError, "declined"):
+            self.windows_request(iter([(0x17, 10)]))
+
+    def test_mac_eject_checks_mount_and_internal_flag(self):
+        mount = Path("/Volumes/Brick")
+        for internal in (True, False):
+            info = plistlib.dumps({"Internal": internal, "MountPoint": str(mount)})
+            with patch.object(Path, "is_mount", return_value=True), \
+                 patch.object(safe_eject.subprocess, "run") as run:
+                run.return_value = SimpleNamespace(returncode=0, stdout=info)
+                if internal:
+                    with self.assertRaises(safe_eject.EjectError):
+                        safe_eject.mac_eject(mount)
+                    self.assertEqual(run.call_count, 1)
+                else:
+                    safe_eject.mac_eject(mount)
+                    self.assertEqual(run.call_args.args[0], ["/usr/sbin/diskutil", "eject", str(mount)])
