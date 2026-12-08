@@ -13,19 +13,26 @@ from updates import state_dir
 class Layout:
     source_dirs: tuple = ("DCIM", "M4ROOT/CLIP", "PRIVATE/M4ROOT/CLIP",
                           "PRIVATE/AVCHD/BDMV/STREAM", "AVCHD/BDMV/STREAM")
-    archive: str = "Photos"
+    archive: tuple = ("Photos",)
     staging: str = "Photos to cull"
     media: tuple = tuple("arw sr2 srf nef nrw cr2 cr3 crw dng raf rw2 orf pef jpg jpeg hif heic tif tiff png mp4 mov mts m2ts mxf avi wav".split())
     sidecars: tuple = ("xml", "xmp", "thm", "srt")
     reserve_gib: int = 1
 
     def __post_init__(self):
+        # Older preferences stored one archive as a string, or "" for none.
+        archives = self.archive
+        if isinstance(archives, str):
+            archives = (archives,) if archives else ()
+        for key, paths in (("archive", archives), ("source_dirs", self.source_dirs)):
+            if not isinstance(paths, (list, tuple)) or not all(isinstance(p, str) for p in paths):
+                raise ValueError("Enter one folder per line.")
+            object.__setattr__(self, key, tuple(paths))
         if not self.source_dirs or not self.staging:
             raise ValueError("Enter at least one source folder and a staging folder.")
         folders = [name for name in self.source_dirs if name != "."]
         folders.append(self.staging)
-        if self.archive:
-            folders.append(self.archive)
+        folders.extend(self.archive)
         for name in folders:
             for part in name.split("/"):
                 if (not part or part.startswith(".") or part.endswith((" ", ".")) or
