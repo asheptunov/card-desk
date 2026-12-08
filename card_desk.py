@@ -32,6 +32,7 @@ from dataclasses import replace
 from comparison_cache import ComparisonCache, clear_cache
 from diagnostics import open_local, record_error, report_folder
 from safe_eject import eject_drive
+from renderer_switch import ViewSwitch
 
 
 BLOCK = 4 * 1024 * 1024
@@ -181,7 +182,7 @@ def roots(card, layout=DEFAULT_LAYOUT):
         if p is not None:
             result.append(p)
     if not result:
-        raise ValueError("No configured source folders found. Choose another source or open Settings.")
+        raise ValueError("No configured source folders found. Choose another source or change the source folders in Card Desk settings.")
     return [p for p in dict.fromkeys(result) if not any(q in p.parents for q in result)]
 
 
@@ -197,17 +198,17 @@ class Item:
     labels: dict = None
 
 
-def scan(card, brick, progress, layout=DEFAULT_LAYOUT, existing_counts=None):
+def scan(card, brick, progress, layout=DEFAULT_LAYOUT, existing_counts=None, first_captures=None):
     card, brick = card.resolve(), brick.resolve()
     if card == brick or card in brick.parents or brick in card.parents:
         raise ValueError("Choose separate source and destination folders that do not contain one another.")
     if not card.is_dir() or not brick.is_dir():
         raise ValueError("Reconnect or choose both source and destination folders.")
     with ComparisonCache() as cache, background_reader() as submit:
-        return scan_drives(card,brick,progress,submit,cache,layout,existing_counts)
+        return scan_drives(card,brick,progress,submit,cache,layout,existing_counts,first_captures)
 
 
-def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None):
+def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,first_captures=None):
     card_status=("Finding files",0,None)
     def prepare_card():
         nonlocal card_status
@@ -298,6 +299,8 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None):
         if item.size in history or named.get((item.size,p.name.casefold())):
             item.sha = cache.digest(p)
         return item
+    early = []
+    preview_time = time.monotonic() + 0.25
     for i,(p,item) in enumerate(read_ahead(prepare_item,files),1):
         scan_status=f"Scanning {(i-1)*100//len(files)}% ({i-1:,} of {len(files):,} files)"
         progress(scan_status,i-1,len(files))
@@ -333,6 +336,12 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None):
                             item.match = str(other.relative_to(brick))
                             break
         items.append(item)
+        # Sidecar decisions can still change during the final family pass.
+        if first_captures and p.suffix.lower()[1:] in layout.media:
+            early.append(item)
+            if i < len(files) and (len(early) == 48 or time.monotonic() >= preview_time):
+                first_captures(sorted(early, key=lambda x: (x.when, x.path.name)))
+                first_captures = None
     progress(f"Scanning complete ({len(files):,} files)",len(files),len(files))
     for unit in families(items,layout):
         if any(not i.match and i.path.suffix.lower()[1:] in layout.media for i in unit):
@@ -340,6 +349,18 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None):
                 if i.path.suffix.lower()[1:] in layout.sidecars:
                     i.match=""
     return sorted(items,key=lambda x:(x.when,x.path.name)), ignored
+
+
+def shoot_groups(items, destinations):
+    days = defaultdict(list)
+    for item in items:
+        if not item.match:
+            days[item.when.date().isoformat()].append(item)
+    groups = []
+    for day, group in days.items():
+        existing = [name for name in destinations if name == day or name.startswith(day + "-")]
+        groups.append((existing[0] if len(existing) == 1 else day, group))
+    return groups
 
 
 def folder_name(name):
@@ -569,7 +590,7 @@ class Desk:
     timeline_type = Timeline
     flow_type = FolderFlowView
     enable_updates = not Path(__file__).with_name("prototype-build").is_file()
-    def __init__(self,root):
+    def __init__(self,root,switch=None,allow_updates=True):
         self.root=root
         self.events=queue.Queue()
         self.groups=[]
@@ -592,13 +613,23 @@ class Desk:
         root.geometry(f"{min(px(1100),root.winfo_screenwidth())}x{min(px(900),root.winfo_screenheight()-px(80))}")
         frame=ttk.Frame(root,padding=px(20))
         frame.pack(fill="both",expand=True)
-        self.prefs=Preferences.load()
+        self.prefs=switch.preferences() if switch else Preferences.load()
         locations=ttk.Frame(frame)
         locations.pack(fill="x",pady=3)
         locations.columnconfigure((0,1),weight=1,uniform="locations")
         self.card=self.location(locations,"source","Source","Photos and videos are scanned from this card or folder.")
         self.brick=self.location(locations,"destination","Destination","New shoots are copied here. The import and archive folders are checked for duplicates.")
         ttk.Button(locations,text="Settings…",command=self.edit_settings).grid(row=0,column=2,padx=(8,0))
+        if switch and switch.available():
+            def open_webgl():
+                try:
+                    switch.open(self.card.get(), self.brick.get(), self.prefs.destination_device)
+                except OSError as error:
+                    messagebox.showerror("Couldn’t open WebGL view", str(error), parent=root)
+            other = ttk.Button(locations, text="Open WebGL view", command=open_webgl)
+            other.grid(row=0, column=3, padx=(8, 0))
+            attach_hint(other, "Alt + V to open the WebGL view")
+            root.bind("<Alt-v>", lambda _: (other.invoke(), "break")[1])
         self.restart_requested = False
         self.updates = None
         self.status=tk.StringVar(value="Choose a source and destination, then preview.")
@@ -678,7 +709,7 @@ class Desk:
         ttk.Button(bar,text="Clear selection",command=self.reset_selection).pack(side="right",padx=6)
         self.bottom_hint=ttk.Label(bar,textvariable=self.scope,width=1,anchor="center")
         self.bottom_hint.pack(side="left",expand=True,fill="x")
-        if self.enable_updates and getattr(sys,"frozen",False):
+        if self.enable_updates and allow_updates and getattr(sys,"frozen",False):
             self.updates=Updates(root,bar,self.restart_to_update,lambda:self.busy)
         self.ignored=[]
         root.after(100,self.poll)
@@ -1047,15 +1078,9 @@ class Desk:
 
     def scanned(self,result):
         self.items,self.ignored,self.excluded,self.destinations=result
-        days=defaultdict(list)
-        for item in self.items:
-            if item.match: continue
-            days[item.when.date().isoformat()].append(item)
+        self.groups = shoot_groups(self.items, self.destinations)
         stage=inside(Path(self.brick.get()),self.prefs.layout.staging)
         self.folder_panel.configure(text=str(stage))
-        for day,group in days.items():
-            existing=[name for name in self.destinations if name==day or name.startswith(day+"-")]
-            self.groups.append((existing[0] if len(existing)==1 else day,group))
         self.refresh()
         matched=sum(bool(i.match) for i in self.items)
         self.status.set(f"{len(self.items)-matched:,} new  ·  {matched:,} already imported or found  ·  {len(self.ignored)} unsupported")
@@ -1302,8 +1327,8 @@ class CardDesk(Desk):
     timeline_type = CaptureTimeline
     flow_type = FilmstripFlow
 
-    def __init__(self, root):
-        super().__init__(root)
+    def __init__(self, root, switch=None, allow_updates=True):
+        super().__init__(root, switch, allow_updates)
         self.timeline.desk = self
         self.timeline.flow = self.folder_flow
         self.folder_flow.timeline = self.timeline
@@ -1489,7 +1514,7 @@ class CardDesk(Desk):
         self.scope.set(" · ".join(self.timeline.group_details(self.timeline.selected,i)))
 
 
-if __name__=="__main__":
+def run_classic(*, trial=False):
     if sys.platform=="win32" and not getattr(sys,"frozen",False):
         # Installed builds receive this context from the executable manifest.
         ctypes.windll.user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
@@ -1511,10 +1536,18 @@ if __name__=="__main__":
             assert user32.AreDpiAwarenessContextsEqual(ctypes.c_void_p(context),ctypes.c_void_p(-4)), "Expected per-monitor DPI awareness V2"
         root.destroy()
     else:
-        desk=CardDesk(root)
+        desk=CardDesk(root, ViewSwitch("webgl"), allow_updates=not trial)
         root.mainloop()
         if desk.updates and not (desk.busy and desk.worker.is_alive()):
             try:
                 desk.updates.install_on_quit(restart=desk.restart_requested)
             except (OSError, ValueError) as error:
                 messagebox.showerror("Update could not start", str(error))
+
+
+if __name__ == "__main__":
+    if "--webgl" in sys.argv:
+        from prototypes.web_desktop import run_web
+        run_web()
+    else:
+        run_classic()

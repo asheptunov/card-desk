@@ -38,8 +38,14 @@ if __name__ == "__main__":
         assert len(timeline.boxes) == 3
         from types import SimpleNamespace
         a,b,y,points,_ = timeline.boxes[0]
-        timeline.motion(SimpleNamespace(x=int((a+b)/2),y=int(y+12-timeline.plot.canvasy(0))))
-        assert timeline.plot.find_withtag("tip")
+        pointer = SimpleNamespace(x=int((a+b)/2),y=int(y+12-timeline.plot.canvasy(0)))
+        bodies = timeline.plot.find_withtag("shoot-body")
+        timeline.motion(pointer)
+        tip = timeline.plot.find_withtag("tip")
+        pointer.y += 1
+        timeline.motion(pointer)
+        assert tip and timeline.plot.find_withtag("tip") == tip
+        assert timeline.plot.find_withtag("shoot-body") == bodies
         timeline.plot.configure(scrollregion=(0,0,400,3000))
         timeline.wheel(SimpleNamespace(delta=-15))
         assert timeline.plot.yview()[0] > 0 and not timeline.plot.find_withtag("tip")
@@ -59,6 +65,15 @@ if __name__ == "__main__":
         root.update()
         timeline.fit()
         root.update()
+        flow = desk.folder_flow
+        cache = flow.hover_surface
+        grid = timeline.plot.find_withtag("grid")
+        flow.set_hover(("source",Path(".")))
+        root.update_idletasks()
+        flow.set_hover(None)
+        root.update_idletasks()
+        assert cache is not None and flow.hover_surface is cache
+        assert timeline.plot.find_withtag("grid") == grid
         assert timeline.plot.winfo_height() >= 44
         assert len(timeline.plot.find_withtag("group-label")) == len(timeline.boxes)
         assert not timeline.plot.find_withtag("shoot-status")
@@ -112,9 +127,16 @@ if __name__ == "__main__":
         assert timeline.boxes[0][0]==timeline.bounds[0]
         assert abs(timeline.boxes[0][1]-sum(timeline.bounds)/2)<1
         desk.folder_flow.layout()
+        root.update_idletasks()
         for route,edge in desk.folder_flow.edges.items():
-            assert desk.folder_flow.canvas.itemcget(edge,"fill")==desk.folder_flow.target_styles[edge]["fill"]
-            assert bool(desk.folder_flow.canvas.find_withtag(f"slice-stripes-{edge}")) == (route[2]=="copy")
+            flow = desk.folder_flow
+            a,_,c,_ = flow.curves[route]
+            y = round((a+c)/2)-flow.display_origin[1]
+            if 0 <= y < flow.display_bitmap.height:
+                colors = {flow.display_bitmap.getpixel((x,y)) for x in range(10,38)}
+                assert (len(colors)>1) == (route[2]=="copy")
+                from folder_map import rgb
+                assert rgb(flow.target_styles[edge]["fill"]) in colors
         timeline.set_offset(0)
         timeline.zoom(.0000001,0)
         assert timeline.width == 1 and timeline.plot.find_withtag("file-label")
@@ -240,7 +262,14 @@ if __name__ == "__main__":
         assert flow.zoom_scale == 1 and flow.height == original_height
         desk.map_zoom_buttons[1].invoke()
         assert flow.zoom_scale == 2 and flow.curves[route] == (a,b,a+2*(c-a),b+2*(e-b))
+        root.update_idletasks()
+        frame = flow.display_bitmap
+        position = flow.canvas.canvasy(0)
+        flow.yview("moveto",(position+3)/flow.height)
+        root.update_idletasks()
+        assert flow.canvas.canvasy(0) > position and flow.display_bitmap is frame
         desk.map_zoom_buttons[2].invoke()
+        assert not flow.canvas.find_withtag("pulse")
         timeline.fit_view()
         assert timeline.width == timeline.span and timeline.view_motion.target is None
         # Exercise the posted menus without entering a platform-native menu event loop.
@@ -285,14 +314,46 @@ if __name__ == "__main__":
             assert desk.map.band==target[2]
             if target[2]=="unsupported":
                 assert desk.map.paths()=={desk.map.root/"notes.txt"}
-        source = next(iter(desk.map.sources))
-        labels = posted_menu(flow.nodes["source",source][0],4,4,desk.map_actions)
-        assert desk.map.source==source and desk.map.destination is None and desk.map.band is None
+        source_key = next(iter(desk.map.sources))
+        labels = posted_menu(flow.nodes["source",source_key][0],4,4,desk.map_actions)
+        assert desk.map.source==source_key and desk.map.destination is None and desk.map.band is None
         labels = posted_menu(flow.canvas,1,1,desk.map_background)
         desk.map_background.invoke(labels["Zoom to selection"])
         assert flow.zoom_scale>1 and timeline.width==timeline.span
         _,top,bottom = flow.selection_extents()[0]
         assert flow.canvas.canvasy(0)-2 <= top <= bottom <= flow.canvas.canvasy(flow.canvas.winfo_height())+2
+
+
+        # Interrupt a fade, then compare both the CPU surface and the photo
+        # actually handed to Tk with an independently composed destination.
+        from PIL import ImageTk
+        desk.card.set(str(source))
+        desk.items = [Item(source/f"DCIM-{n%3}"/f"{n}.jpg",10,0,start+timedelta(minutes=n),"sample")
+                      for n in range(36)]
+        desk.groups = [(f"Shoot {i}",desk.items[i*12:i*12+12]) for i in range(3)]
+        desk.refresh()
+        root.update()
+        flow.allow_motion = flow.animate = True
+        for target in (next(iter(flow.edges)),("source",Path("DCIM-2")),("destination","Shoot 1")):
+            flow.set_hover(target)
+            root.update_idletasks()
+            root.after(20,root.quit)
+            root.mainloop()
+        root.after(180,root.quit)
+        root.mainloop()
+        cache = flow.hover_surface
+        expected = cache.paint(*flow.hover_state()).tobytes()
+        assert flow.display_bitmap.tobytes() == expected
+        rendered = ImageTk.getimage(flow.curve_image)
+        assert rendered.convert("RGB").tobytes() == expected
+        assert rendered.getchannel("A").getextrema() == (255,255)
+        assert not cache.pending_tiles and not flow.fade_clock.precise
+        from prototypes.gpu_preview import chart_snapshot
+        snapshot = chart_snapshot(desk)
+        assert len(snapshot["routes"]) == len(flow.edges) == 9
+        assert sum(len(shoot["times"]) for shoot in snapshot["shoots"]) == snapshot["captures"] == 36
+        for shoot in snapshot["shoots"]:
+            assert {snapshot["routes"][i]["dst"] for i in shoot["routes"]} == {shoot["dst"]}
         root.destroy()
     else:
         root.mainloop()
