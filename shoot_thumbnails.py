@@ -48,11 +48,15 @@ class ThumbnailCache:
 
     @staticmethod
     def decode(key,results):
+        path, _, _, already_found = key
         image = None
         try:
-            image = thumbnail(key[0])
+            image = thumbnail(path)
             if image is not None:
                 image.thumbnail((120,84))
+                if already_found:
+                    from PIL import Image
+                    image = Image.blend(image, Image.new("RGB",image.size,"#f6f8f8"), .30)
         except Exception:
             image = None
         results.put((key,image))

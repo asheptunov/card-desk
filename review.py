@@ -272,6 +272,9 @@ class Timeline(ttk.Frame):
             for (x,active),count in sorted(bins.items(),key=lambda pair:pair[0][1]):
                 height=min(24,5+4*math.log2(count))
                 c.create_line(x,top+30,x,top+30-height,width=2,fill="#096779" if active else "#a3acb1")
+            copy_bins = {int(x//3)*3 for x,(_,i) in zip(xs,points) if not self.items[i].match}
+            for x in copy_bins:
+                c.create_polygon(x-3,top+32,x+3,top+32,x,top+27,fill="#174d55",outline="")
             for x,(_,i) in zip(xs,points):
                 if i==self.current:
                     c.create_line(x,top+2,x,top+33,fill="#ac4600",width=2)

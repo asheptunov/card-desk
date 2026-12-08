@@ -1,5 +1,6 @@
 """Folder connections for the import preview."""
 import tkinter as tk
+import math
 import time
 import sys
 from collections import Counter, defaultdict
@@ -13,8 +14,20 @@ except ImportError:
     Image = None
 
 COLORS=("#177568","#426bb2","#b25b24","#8a599c","#726624","#356e86")
-FOUND_COLOR = "#919da5"
+FOUND_COLOR = "#afb8be"
+COPY_LABEL = "⧉ To copy"
+FOUND_LABEL = "Already found"
 UNSUPPORTED_COLOR = "#c9bdad"
+STRIPE_SPACING = 14
+
+
+def draw_copy_stripes(canvas, left, top, right, bottom, color, tags):
+    """Keep diagonals aligned in canvas coordinates across adjoining surfaces."""
+    for phase in range(math.ceil((left+top)/STRIPE_SPACING)*STRIPE_SPACING,
+                       math.ceil(right+bottom), STRIPE_SPACING):
+        x1, x2 = max(left, phase-bottom), min(right, phase-top)
+        if x2 > x1:
+            canvas.create_line(x1, phase-x1, x2, phase-x2, width=2, fill=color, tags=tags)
 
 
 def muted_color(color):
@@ -234,10 +247,16 @@ class FolderFlowView(ttk.Frame):
         for folder in model.sources:
             total = len(model.rows.get(folder, ()))
             summary = "Outside scan" if folder in model.excluded else self.file_count(total)
+            if model.flows.get(folder):
+                summary = f"{COPY_LABEL} · {sum(model.flows[folder].values()):,}"
+            elif model.found[folder] and model.found[folder] == total:
+                summary = f"{FOUND_LABEL} · {total:,}"
             self.add_node("source", folder, str(folder if folder.parts else model.root), summary)
         for name in model.destinations:
             total = model.existing.get(name, 0) + model.incoming[name]
-            self.add_node("destination", name, name, self.file_count(total))
+            incoming = model.incoming[name]
+            summary = f"{COPY_LABEL} · {incoming:,}" if incoming else f"Existing · {total:,}"
+            self.add_node("destination", name, name, summary)
         self.canvas.yview_moveto(0)
         self.layout()
 
@@ -424,7 +443,14 @@ class FolderFlowView(ttk.Frame):
             return max(c-a, e-b)
 
         for route in sorted(self.edges, key=thickness, reverse=True):
-            self.canvas.tag_raise(self.edges[route])
+            edge = self.edges[route]
+            self.canvas.tag_raise(edge)
+            if route[2] == "copy":
+                a, b, c, e = self.curves[route]
+                tags = ("ink", f"slice-stripes-{edge}")
+                color = mix_color(m.colors[route[1]], "#ffffff", 1/3)
+                draw_copy_stripes(self.canvas, pad, a, left, c, color, tags)
+                draw_copy_stripes(self.canvas, right, b, width-pad, e, color, tags)
         self.highlight()
 
     def add_count(self, item, x, y, width, height, color="#ffffff"):
@@ -530,6 +556,8 @@ class FolderFlowView(ttk.Frame):
             color = FOUND_COLOR if kind == "found" else m.colors[dest]
             styles[edge] = dict(fill=color if active else muted_color(color),
                                 outline="#23404c" if selected else "#527582" if hovered else "")
+            if kind == "copy":
+                styles[f"slice-stripes-{edge}"] = dict(fill=mix_color(styles[edge]["fill"], "#ffffff", 1/3))
             for label in self.band_labels[src, dest, kind]:
                 if label is not None:
                     styles[label] = dict(fill="#ffffff" if active and kind == "copy" else "#182d32")
@@ -644,6 +672,8 @@ class FolderFlowView(ttk.Frame):
         factor = 4
         bitmap = Image.new("RGB", (width*factor, height*factor), "#f6f8f8")
         draw = ImageDraw.Draw(bitmap, "RGBA")
+        copy_area = Image.new("L", bitmap.size)
+        copy_draw = ImageDraw.Draw(copy_area)
         # Keep the nearest selected face at each pixel, independent of how
         # many other ribbons pass in front of it.
         if self.selected_routes:
@@ -679,6 +709,7 @@ class FolderFlowView(ttk.Frame):
             face = upper + lower
             color = self.target_styles[item]["fill"]
             draw.polygon(face, fill=color)
+            copy_draw.polygon(face, fill=255 if route[2] == "copy" else 0)
             if route in self.emphasized:
                 outline = self.target_styles[item]["outline"]
                 draw.line(upper, fill=outline, width=factor)
@@ -690,6 +721,13 @@ class FolderFlowView(ttk.Frame):
                 selected_draw.line(upper, fill=outline, width=factor)
                 selected_draw.line(lower, fill=outline, width=factor)
                 area_draw.polygon(face, fill=255)
+        # Clip the diagonal marks to the frontmost copy ribbon at each crossing.
+        stripes = Image.new("L", bitmap.size)
+        pattern = ImageDraw.Draw(stripes)
+        spacing = STRIPE_SPACING * factor
+        for x in range(-height * factor - ((left+top)*factor) % spacing, width * factor, spacing):
+            pattern.line((x, height * factor, x + height * factor, 0), fill=85, width=2 * factor)
+        bitmap.paste("white", mask=ImageChops.multiply(copy_area, stripes))
         if self.selected_routes:
             # During selection the pulse mask also identifies the exposed
             # selected faces. Reveal only their hidden portions.

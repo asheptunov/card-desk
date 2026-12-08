@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 from file_browser import IMAGE_TYPES, RAW_TYPES
 from shoot_thumbnails import ThumbnailCache
-from folder_map import FolderFlowView
+from folder_map import FOUND_LABEL, FolderFlowView, draw_copy_stripes, mix_color
 from review import Timeline, attach_hint
 from timeline_navigation import ruler, tick_interval
 
@@ -53,9 +53,9 @@ class CaptureTimeline(Timeline):
         self.hscroll.pack(side="left",fill="x",expand=True)
         self.legend=ttk.Frame(scroll_row)
         self.legend.pack(side="right")
-        for label,color in (("To copy","#116c64"),("Already found","#657780")):
-            ttk.Label(self.legend,text="■",foreground=color).pack(side="left",padx=(8,2))
-            ttk.Label(self.legend,text=label).pack(side="left")
+        self.copy_key = tk.StringVar(self,value="/// To copy")
+        ttk.Label(self.legend,textvariable=self.copy_key,foreground="#116c64").pack(side="left",padx=(8,2))
+        ttk.Label(self.legend,text=FOUND_LABEL,foreground="#52636a").pack(side="left",padx=(8,2))
         attach_hint(self.hscroll,"Shift + wheel to pan")
         self.hscroll.bind("<Shift-MouseWheel>",lambda e:self.xview("scroll",-e.delta/120,"units"))
         self.tick_bottom = 0
@@ -257,6 +257,7 @@ class CaptureTimeline(Timeline):
         self.draw()
 
     def draw(self):
+        self.copy_key.set("/// To copy" if self.layer.get() in self.shoot_views else "▲ To copy")
         self.boxes = []
         self.tiles = []
         self.tile_counts = {}
@@ -336,9 +337,11 @@ class CaptureTimeline(Timeline):
                 hot = cluster is self.hot or any(hover in (r,("source",r[0]),("destination",r[1])) for r in routes)
                 selected = cluster is self.selected or bool(self.highlighted and any(self.items[i].path in self.highlighted for _,i in points))
                 found = all(self.routes[i][2]=="found" for i in cluster)
-                fill = "#e1e7ea" if found else "#d6eae6"
+                fill = "#ebeff1" if found else "#d6eae6"
                 y1,y2 = top+2,top+row_size-4
                 c.create_rectangle(start,y1,end,y2,fill=fill,outline="",tags="shoot-body")
+                if not found:
+                    draw_copy_stripes(c,start,y1,end,y2,"#afcfc8","shoot-stripes")
                 on_screen = [(x,i) for x,i in points if left <= x <= right]
                 if photos:
                     bands = defaultdict(Counter)
@@ -348,7 +351,12 @@ class CaptureTimeline(Timeline):
                         palette = ("#a6cfc7","#80b9af","#579f93","#287d73","#116c64") if kinds["copy"] else (
                             "#c0cace","#a6b4ba","#899ca3","#70858c","#566d75")
                         shade = palette[min(4,int(math.log2(sum(kinds.values()))))]
-                        c.create_rectangle(max(start,x),y1,min(end,x+12),y2,fill=shade,outline="",tags="density")
+                        if not kinds["copy"]:
+                            shade = mix_color(shade,"#f6f8f8",.30)
+                        x1,x2 = max(start,x),min(end,x+12)
+                        c.create_rectangle(x1,y1,x2,y2,fill=shade,outline="",tags="density")
+                        if kinds["copy"]:
+                            draw_copy_stripes(c,x1,y1,x2,y2,mix_color(shade,"#ffffff",.55),"shoot-stripes")
                 if selected or hot:
                     style = dict(fill="#102f3e" if selected else "#507984",width=3 if selected else 2)
                     c.create_line(start,y1,end,y1,**style)
@@ -361,7 +369,7 @@ class CaptureTimeline(Timeline):
                 for (x,kind),n in bins.items():
                     h = min(12,3+2*math.log2(n))
                     base = top+row_size-6
-                    c.create_line(x,base,x,base-h,fill="#657780" if kind=="found" else "#116c64",width=2)
+                    c.create_line(x,base,x,base-h,fill="#8f9ea4" if kind=="found" else "#116c64",width=2)
                 if not photos and self.measure(detail)+6 <= end-start:
                     c.create_text((start+end)/2,top+13,text=detail,fill="#172a31",tags="group-label")
                 if not photos and self.width <= 3600:
@@ -415,11 +423,11 @@ class CaptureTimeline(Timeline):
             def priority(member):
                 x,index = member
                 item = self.items[index]
-                failed = self.images.cache.get((item.path,item.size,item.stamp)) is False
+                failed = self.images.cache.get((item.path,item.size,item.stamp,bool(item.match))) is False
                 return index!=self.current or self.selected is None,failed,abs(x-center)
             number,(_,i) = min(enumerate(members,1),key=lambda pair:priority(pair[1]))
             item = self.items[i]
-            image = self.images.get((item.path,item.size,item.stamp))
+            image = self.images.get((item.path,item.size,item.stamp,bool(item.match)))
             c = self.plot
             active = self.selected is not None and self.current==i
             if image:

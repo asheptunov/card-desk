@@ -60,6 +60,7 @@ if __name__ == "__main__":
         root.update()
         assert timeline.plot.winfo_height() >= 44
         assert len(timeline.plot.find_withtag("group-label")) == len(timeline.boxes)
+        assert not timeline.plot.find_withtag("shoot-status")
         assert timeline.legend.master == timeline.hscroll.master
         assert desk.browse_source_btn.master.master == timeline.action_bar
         assert all(timeline.axis.type(i)=="text" for i in timeline.axis.find_all())
@@ -112,6 +113,7 @@ if __name__ == "__main__":
         desk.folder_flow.layout()
         for route,edge in desk.folder_flow.edges.items():
             assert desk.folder_flow.canvas.itemcget(edge,"fill")==desk.folder_flow.target_styles[edge]["fill"]
+            assert bool(desk.folder_flow.canvas.find_withtag(f"slice-stripes-{edge}")) == (route[2]=="copy")
         timeline.set_offset(0)
         timeline.zoom(.0000001,0)
         assert timeline.width == 1 and timeline.plot.find_withtag("file-label")
@@ -120,8 +122,12 @@ if __name__ == "__main__":
         timeline.toggle_relative()
         assert any(timeline.axis.itemcget(t,"text").startswith("+") for t in timeline.axis.find_all()
                    if timeline.axis.type(t)=="text")
+        before_scroll = timeline.plot.yview()
         timeline.scroll(3)
-        assert timeline.plot.yview()[0] == 0
+        if timeline.rows_height <= timeline.plot.winfo_height()-4:
+            assert timeline.plot.yview() == before_scroll
+        else:
+            assert timeline.plot.yview()[0] >= before_scroll[0]
         timeline.fit()
         assert timeline.hscroll.get() == (0.,1.)
         import tempfile
@@ -147,6 +153,13 @@ if __name__ == "__main__":
             a,b,top,bottom,i=timeline.tiles[0]
             assert bottom-top==84 and timeline.tile_counts[i].endswith("of 4 in this interval")
             assert timeline.plot.find_withtag("density") and not timeline.plot.find_withtag("group-label")
+            def check_full_stripes():
+                body = timeline.plot.coords(timeline.plot.find_withtag("shoot-body")[0])
+                heights = [y for stripe in timeline.plot.find_withtag("shoot-stripes")
+                           for y in timeline.plot.coords(stripe)[1::2]]
+                assert (min(heights),max(heights)) == (body[1],body[3])
+                assert not timeline.plot.find_withtag("shoot-status")
+            check_full_stripes()
             timeline.pick(SimpleNamespace(x=(a+b)/2,y=(top+bottom)/2-timeline.plot.canvasy(0)))
             assert timeline.current==i
             timeline.zoom(.75,0)
@@ -161,6 +174,15 @@ if __name__ == "__main__":
             desk.prefs.shoot_thumbnails=False
             timeline.draw()
             assert not timeline.tiles and not timeline.images.wanted
+            check_full_stripes()
+            import queue
+            results = queue.SimpleQueue()
+            for matched in (False,True):
+                timeline.images.decode((photos[0].path,photos[0].size,photos[0].stamp,matched),results)
+            original = results.get()[1]
+            hazed = results.get()[1]
+            expected = Image.blend(original,Image.new("RGB",original.size,"#f6f8f8"),.30)
+            assert hazed.tobytes() == expected.tobytes() != original.tobytes()
         root.destroy()
     else:
         root.mainloop()
