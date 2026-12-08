@@ -36,14 +36,15 @@ class ViewMotion:
 
         def frame():
             self.timer = None
-            t = (time.monotonic()-started) / .16
+            frame_start = time.monotonic()
+            t = (frame_start-started) / .16
             if t >= 1:
                 self.target = None
                 apply(*end)
                 return
             weight = 1-(1-t)**3
             apply(*(a+(b-a)*weight for a,b in zip(start,end)))
-            self.timer = self.widget.after(16, frame)
+            self.timer = self.widget.after(max(1,round(16-1000*(time.monotonic()-frame_start))), frame)
 
         self.timer = self.widget.after(1, frame)
 
