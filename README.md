@@ -12,6 +12,8 @@ Download the [latest release](https://github.com/asheptunov/card-desk/releases/l
 2. Choose **Preview source**. Name each date group, reuse a staged folder, or split a day into shoots.
 3. Choose **Import to destination**. New files go under `Photos to cull`. Preview subsequent cards against the same library.
 
+Choose **Cancel preview** or **Cancel import** in the progress window, or press Esc. If you choose **Run in background**, the cancel button appears in the main window. After cancelling an import, choose **Preview source** again to see which files still need copying.
+
 Card Desk keeps the originals on the card. Its SQLite history on the library drive remembers confirmed imports, including files later culled. A history match means a file was imported previously. It does not verify the current health or existence of a backup. An interrupted import can be resumed by previewing again. A sudden shutdown may leave a hidden partial file in the staging folder.
 
 In **Settings**, choose which source subfolders to scan (or enter `.` for the whole source), the staging and optional archive folders relative to the destination, recognized media and sidecar extensions, and the free-space reserve. The defaults use common camera folders, `Photos to cull` for staging, `Photos` for the archive, and a 1 GiB reserve. An empty destination works too. Enable partial import to take captures that fit and defer the rest. Recognized companion files are planned together. Filename collisions preserve different contents, and date grouping uses file modification time when capture metadata is unavailable.

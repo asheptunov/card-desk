@@ -32,8 +32,17 @@ def fingerprint(stream, size):
     return h.digest()
 
 
+def full_digest(stream, check):
+    digest = hashlib.sha256()
+    for block in iter(lambda: stream.read(4 * 1024 * 1024), b""):
+        check()
+        digest.update(block)
+    return digest.hexdigest()
+
+
 class ComparisonCache:
-    def __init__(self, path=None):
+    def __init__(self, path=None, check=lambda: None):
+        self.check = check
         self.path = path if path is not None else cache_file()
         self.db = None
         self.lock = threading.Lock()
@@ -64,6 +73,7 @@ class ComparisonCache:
         self.close()
 
     def digest(self, path):
+        self.check()
         path_identity = signature(path.stat())
         with path.open("rb") as stream:
             before = os.fstat(stream.fileno())
@@ -84,7 +94,7 @@ class ComparisonCache:
                 sha = row[0]
             else:
                 stream.seek(0)
-                sha = hashlib.file_digest(stream, "sha256").hexdigest()
+                sha = full_digest(stream, self.check)
             if signature(os.fstat(stream.fileno())) != identity or signature(path.stat()) != path_identity:
                 raise OSError(f"File changed during comparison. Preview again: {path}")
             with self.lock:

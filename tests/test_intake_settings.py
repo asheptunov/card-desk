@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from concurrent.futures import CancelledError
 from pathlib import Path
 from unittest.mock import patch
 
@@ -8,6 +9,32 @@ from intake_settings import Layout, Preferences, device
 
 
 class IntakeTests(unittest.TestCase):
+    def test_cancel_import_during_verification_then_resume(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            card, library = root / "card", root / "library"
+            (card / "DCIM").mkdir(parents=True)
+            library.mkdir()
+            for name in ("first.jpg", "second.jpg"):
+                (card / "DCIM" / name).write_bytes(name.encode())
+            progress = lambda *args: None
+            layout = Layout(reserve_gib=0)
+            with patch("comparison_cache.cache_file", return_value=root / "cache.db"):
+                items, _ = scan(card, library, progress, layout)
+                items.sort(key=lambda item: item.path.name)
+                def cancel(label, done, total):
+                    if "second.jpg" in label and done == total:
+                        raise CancelledError()
+                with self.assertRaises(CancelledError):
+                    ingest(library, items, [("Shoot", items)], cancel, layout=layout)
+                shoot = library / layout.staging / "Shoot"
+                self.assertEqual(list(shoot.iterdir()), [shoot / "first.jpg"])
+                self.assertEqual((shoot / "first.jpg").read_bytes(), b"first.jpg")
+                items, _ = scan(card, library, progress, layout)
+                remaining = [item for item in items if not item.match]
+                self.assertEqual([item.path.name for item in remaining], ["second.jpg"])
+                self.assertEqual(ingest(library, items, [("Shoot", remaining)], progress, layout=layout), (1, 0))
+
     def test_preferences_and_disconnected_destination(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
