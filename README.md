@@ -22,9 +22,11 @@ After a preview, the **Timeline** shows capture density and the proposed shoot w
 
 Source and destination folders appear together above the timeline. Each outline encloses one folder. The flat ends of the bands show file counts. Hover anywhere along a band or over a section without a connection to see its count and status. Colored bands follow files to copy, and gray bands connect files already found in a shoot folder. Gray sections that end at a folder represent other existing files or source matches with no known shoot. Sand-colored sections show unsupported files. Hover over a folder heading to trace its bands, or over a band to see its endpoints. Click a heading or band to keep it selected and inspect its files. Click the map background or press Esc while the map has focus to clear the selection. With animations enabled, a pulse travels across the selected bands every five seconds. With the selection cleared, it follows all files to copy. Small bands have a minimum thickness so they remain easy to select. With a folder heading focused, use the up and down arrows to preview its bands and Enter to select. **Zoom to selection** fits those captures. **Clear selection** shows the full plan again.
 
-Right-click a shoot in the timeline or a destination folder heading to change its planned folder or browse its files. With the timeline focused and a shoot selected, or with a destination heading focused, use Shift + F10 to open the same menu. **Change folder** applies to incoming files.
+Right-click a capture to open **Shoot actions** for its shoot. **Split shoot** opens with that capture selected as the start of the second shoot. **Change folder** assigns incoming files to another folder. **Browse source files** shows the files on the card in the current selection. When the destination folder already exists, **Browse destination folder** shows the files on the library drive, including earlier imports.
 
-Use **Shoot actions → Change folder** to give the selected files a new folder or add them to another shoot. **Browse files** shows the source selection. **View contents** opens files already in an existing destination or the incoming files for a new one. Supported photos and embedded camera previews open inside Card Desk. **Open file** uses the usual app for that file type.
+In the folder map, right-click a heading, a ribbon, or a section inside a folder to act on those files. Choose **Zoom to selection** or use Ctrl + 9 (⌘ + 9 on macOS) to fit that part of the map vertically. Right-click the background in either pane for its zoom controls. Use Shift + F10 to open a menu from the keyboard. On a focused folder heading, use ↑ or ↓ to target a band first.
+
+Supported photos and embedded camera previews open inside Card Desk. **Open file** uses the usual app for that file type.
 
 ## Comparison cache
 
@@ -40,6 +42,8 @@ Failed previews, imports, and interface callbacks save a local report. Use **Set
 
 ## Development and releases
 
-Run `python card_desk.py` with Python 3.12 and Tk. Install Pillow for antialiased ribbons and image previews. Source checkouts leave updates to the developer. Run `python -m unittest discover -s tests` for the offline tests.
+From the checkout you want to test, run `python run_card_desk.py` with Python 3.12, Tk and Pillow. The launcher checks startup and renders a sample JPEG before opening the app. Run `python run_card_desk.py --check` for the timeline and folder map interaction checks, and `python -m unittest discover -s tests` for the offline unit tests.
+
+For a standalone prototype, install the packaging dependencies in the same interpreter with `python -m pip install PyInstaller==6.22.3 certifi Pillow`, then run `python run_card_desk.py --build`. The launcher builds in a fresh directory under `dist/`, smoke-tests the executable and prints its path.
 
 Set `VERSION` in `updates.py`, commit, tag the commit `vX.Y.Z`, and push the tag. The release workflow builds Windows x64, macOS arm64, and macOS x64, installs each package, smoke-tests the installed app, and publishes all three assets. Creating a new tag from the release page also triggers the tag push. To rebuild a previously tagged version with a newer packaging recipe, use Run workflow and enter its existing version tag. Branch pushes and pull requests do not run release CI.

@@ -25,9 +25,14 @@ def bind_context_menu(widget, callback, keyboard=True):
 class FilmstripFlow(FolderFlowView):
     def add_node(self, side, key, title, summary):
         super().add_node(side,key,title,summary)
-        if side=="destination":
-            button=self.nodes[side,key][0]
-            bind_context_menu(button,lambda event:self.timeline.desk.destination_menu(event,key))
+        button=self.nodes[side,key][0]
+        def menu(event):
+            target = side,key
+            if event.type == tk.EventType.KeyPress and self.hover and len(self.hover)==3:
+                if self.hover[0 if side=="source" else 1] == key:
+                    target = self.hover
+            return self.timeline.desk.map_menu(event,target)
+        bind_context_menu(button,menu)
 
     def set_hover(self, target):
         old = self.hover
@@ -181,6 +186,16 @@ class CaptureTimeline(Timeline):
         if self.visible:
             self.move_view(0,self.span)
         return "break"
+
+    def fit_selection(self):
+        if not self.selected:
+            return super().fit_selection()
+        start = self.items[self.selected[0]].when
+        end = self.items[self.selected[-1]].when
+        if self.day.get() != "All dates" and start.date() != end.date():
+            self.day.set("All dates")
+            self.fit()
+        self.show_interval(start,max(1,(end-start).total_seconds()))
 
     def xview(self,mode,value,unit=None):
         if self.visible:
