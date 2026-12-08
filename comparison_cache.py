@@ -44,6 +44,10 @@ class ComparisonCache:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.db = sqlite3.connect(self.path, timeout=0.25, isolation_level=None,
                                       check_same_thread=False)
+            # Each completed hash remains independently committed. The local cache
+            # can recompute recent entries lost to a power failure.
+            if self.db.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal":
+                self.db.execute("PRAGMA synchronous=NORMAL")
             self.db.execute("CREATE TABLE IF NOT EXISTS checksums "
                             "(path TEXT PRIMARY KEY, signature TEXT, probe BLOB, sha TEXT)")
         except (sqlite3.Error, OSError):

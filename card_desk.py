@@ -15,6 +15,7 @@ import time
 import tkinter as tk
 from collections import defaultdict, deque
 from concurrent.futures import Future, wait
+from itertools import islice
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -38,14 +39,30 @@ DB = ".card-desk.sqlite3"
 DEFAULT_LAYOUT = Layout()
 
 
-def digest(path, advance=None):
+def hash_stream(stream, advance=None, destination=None, submit=None):
     h = hashlib.sha256()
-    with path.open("rb") as f:
-        for block in iter(lambda: f.read(BLOCK), b""):
+    hashing = None
+    for block in iter(lambda: stream.read(BLOCK), b""):
+        if submit is None:
             h.update(block)
-            if advance:
-                advance(len(block))
+        else:
+            # Only one SHA update may be outstanding. The immutable block is
+            # safe to write while it is hashed, and the next read can overlap.
+            if hashing is not None:
+                hashing.result()
+            hashing = submit(h.update, block)
+        if destination is not None:
+            destination.write(block)
+        if advance:
+            advance(len(block))
+    if hashing is not None:
+        hashing.result()
     return h.hexdigest()
+
+
+def digest(path, advance=None, submit=None):
+    with path.open("rb") as f:
+        return hash_stream(f, advance, submit=submit)
 
 
 def sample(path):
@@ -107,13 +124,14 @@ def entries(folder):
 
 
 @contextmanager
-def background_reader():
+def background_reader(workers=1):
     # Executor pools join at interpreter exit, including on a stalled USB read.
     jobs=queue.SimpleQueue()
+    stopped=threading.Event()
     def work():
         while True:
             job=jobs.get()
-            if job is None:
+            if job is None or stopped.is_set():
                 return
             result,fn,args=job
             try:
@@ -124,11 +142,30 @@ def background_reader():
         result=Future()
         jobs.put((result,fn,args))
         return result
-    threading.Thread(target=work,daemon=True).start()
+    for _ in range(workers):
+        threading.Thread(target=work,daemon=True).start()
     try:
         yield submit
     finally:
-        jobs.put(None)
+        stopped.set()
+        for _ in range(workers):
+            jobs.put(None)
+
+
+def read_ahead(fn, paths):
+    """Keep a small window of reads in flight and consume results in input order."""
+    workers = min(8, os.cpu_count() or 1, len(paths))
+    if not workers:
+        return
+    remaining = iter(paths)
+    with background_reader(workers) as submit:
+        pending = deque(submit(fn, p) for p in islice(remaining, workers))
+        for path in paths:
+            result = pending.popleft().result()
+            following = next(remaining, None)
+            if following is not None:
+                pending.append(submit(fn, following))
+            yield path, result
 
 
 def roots(card, layout=DEFAULT_LAYOUT):
@@ -176,12 +213,14 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None):
         nonlocal card_status
         files=sorted(Path(e.path) for r in roots(card,layout) for e in entries(r))
         media_times={}
-        for i,p in enumerate(files,1):
-            card_status=(f"Reading dates {(i-1)*100//len(files)}% ({i-1:,} of {len(files):,} files)",i-1,len(files))
+        def read_date(p):
             if p.suffix.lower()[1:] in layout.media:
                 labels={}
-                media_times[p]=(*date_taken(p,labels),labels)
-                media_times[(p.parent,p.stem.lower())]=media_times[p]
+                return (*date_taken(p,labels),labels)
+        for i,(p,metadata) in enumerate(read_ahead(read_date,files),1):
+            card_status=(f"Reading dates {(i-1)*100//len(files)}% ({i-1:,} of {len(files):,} files)",i-1,len(files))
+            if metadata is not None:
+                media_times[p]=media_times[(p.parent,p.stem.lower())]=metadata
         card_status=("File dates read",len(files),len(files))
         return files,media_times
     metadata=submit(prepare_card)
@@ -245,13 +284,10 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None):
         if not item.sha:
             item.sha = cache.digest(item.path)
         return hashes[other] == item.sha
-    for i,p in enumerate(files,1):
-        scan_status=f"Scanning {(i-1)*100//len(files)}% ({i-1:,} of {len(files):,} files)"
-        progress(scan_status,i-1,len(files))
+    def prepare_item(p):
         ext = p.suffix.lower()[1:]
         if ext not in (*layout.media, *layout.sidecars):
-            ignored.append(str(p.relative_to(card)))
-            continue
+            return None
         key = p.stem.lower()
         time = media_times.get(p) or media_times.get((p.parent,key))
         if time is None and ext in layout.sidecars:
@@ -259,11 +295,18 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None):
         when,clock,labels = time or (*date_taken(p),{})
         stat = p.stat()
         item = Item(p,stat.st_size,stat.st_mtime_ns,when,clock,labels=labels)
+        if item.size in history or named.get((item.size,p.name.casefold())):
+            item.sha = cache.digest(p)
+        return item
+    for i,(p,item) in enumerate(read_ahead(prepare_item,files),1):
+        scan_status=f"Scanning {(i-1)*100//len(files)}% ({i-1:,} of {len(files):,} files)"
+        progress(scan_status,i-1,len(files))
+        if item is None:
+            ignored.append(str(p.relative_to(card)))
+            continue
         candidates = sizes.get(item.size, [])
         # Size narrows candidates. Only a full content digest establishes a match.
         if candidates or item.size in history:
-            if item.size in history:
-                item.sha = cache.digest(p)
             if item.sha and item.sha in history.get(item.size, ()):
                 item.match = "import history"
                 known = remembered_paths.get(item.sha)
@@ -308,7 +351,7 @@ def folder_name(name):
     return name
 
 
-def copy_verified(item, folder, advance=lambda n:None):
+def copy_verified(item, folder, advance=lambda n:None, submit=None):
     source = item.path
     current = source.stat()
     if (current.st_size,current.st_mtime_ns)!=(item.size,item.stamp):
@@ -317,18 +360,14 @@ def copy_verified(item, folder, advance=lambda n:None):
     fd, temporary = tempfile.mkstemp(prefix=".card-desk-", suffix=".partial",dir=folder)
     pending = Path(temporary)
     try:
-        h = hashlib.sha256()
+        hash_worker = submit if item.size >= BLOCK else None
         with os.fdopen(fd,"wb") as dest, source.open("rb") as src:
-            for block in iter(lambda:src.read(BLOCK),b""):
-                h.update(block)
-                dest.write(block)
-                advance(len(block))
+            expected = hash_stream(src, advance, dest, hash_worker)
             dest.flush()
             os.fsync(dest.fileno())
-        expected = h.hexdigest()
         after = source.stat()
         if ((after.st_size,after.st_mtime_ns)!=(item.size,item.stamp)
-                or (item.sha and item.sha != expected) or digest(pending,advance)!=expected):
+                or (item.sha and item.sha != expected) or digest(pending,advance,hash_worker)!=expected):
             raise IOError(f"Verification failed: {source}")
         os.utime(pending, ns=(current.st_atime_ns,item.stamp))
         return publish(pending,folder,source,expected,item.size)
@@ -446,7 +485,7 @@ def import_plan(brick,stage,plan,items,needed,partial,progress,layout):
     processed=0
     companions={item.path:unit for unit in families(items,layout) for item in unit}
     progress("Recording existing matches",0,None)
-    with closing(sqlite3.connect(brick/DB)) as db:
+    with closing(sqlite3.connect(brick/DB)) as db, background_reader() as submit:
         db.execute("pragma synchronous=FULL")
         db.execute("create table if not exists seen (sha text primary key,size integer,path text)")
         def remember(sha,item,location):
@@ -477,7 +516,7 @@ def import_plan(brick,stage,plan,items,needed,partial,progress,layout):
                         progress(f"Copying and verifying {count+1:,} of up to {total:,} · {item.path.name}",processed,2*needed)
                     advance(0)
                     try:
-                        sha,target = copy_verified(item,dest,advance)
+                        sha,target = copy_verified(item,dest,advance,submit)
                     except OSError as error:
                         if error.errno==errno.ENOSPC or getattr(error,"winerror",0) in (39,112):
                             raise IOError(f"Destination ran out of space. {count:,} files verified. Free space and preview again.") from error
