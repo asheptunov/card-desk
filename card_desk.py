@@ -622,11 +622,24 @@ class Desk:
         self.scope=tk.StringVar()
         headings=ttk.Frame(plan)
         headings.pack(fill="x")
-        ttk.Label(headings,text="Source folders").pack(side="left")
+        headings.columnconfigure((0,2),weight=1,uniform="folders")
+        ttk.Label(headings,text="Source folders").grid(row=0,column=0,sticky="w")
         self.folder_panel=ttk.Label(headings,text="Destination folders",anchor="e")
-        self.folder_panel.pack(side="right",expand=True,fill="x")
+        self.folder_panel.grid(row=0,column=2,sticky="e")
         self.folder_flow=self.flow_type(plan,self.choose_folder,self.choose_flow,self.reset_selection)
         self.folder_flow.smooth_scrolling = self.prefs.smooth_scrolling
+        map_zoom=ttk.Frame(headings)
+        map_zoom.grid(row=0,column=1)
+        self.map_zoom_buttons=[]
+        modifier="⌘" if sys.platform=="darwin" else "Ctrl"
+        for label,factor,key,hint in (("Zoom out",.5,"−","zoom out"),("Zoom in",2,"+","zoom in"),
+                                      ("Reset zoom",0,"0","reset vertical zoom")):
+            button=ttk.Button(map_zoom,text=label,width=len(label)+2,state="disabled",
+                              command=lambda f=factor:self.folder_flow.zoom(f))
+            button.pack(side="left",padx=1)
+            self.folder_flow.bind_zoom_keys(button)
+            attach_hint(button,f"{modifier} + {key} to {hint}\nCtrl + wheel to zoom vertically")
+            self.map_zoom_buttons.append(button)
         self.folder_flow.pack(fill="both",expand=True)
         self.timeline=self.timeline_type(workspace,self.browse_item,self.split_at,self.show_shoot)
         workspace.add(self.timeline,weight=2)
@@ -1073,6 +1086,8 @@ class Desk:
         m=self.map
         self.timeline.load(self.items,self.groups,root,reset=self.timeline.items is not self.items)
         self.folder_flow.load(m)
+        for button in self.map_zoom_buttons:
+            button.configure(state="normal" if self.folder_flow.nodes else "disabled")
         self.update_selection()
 
     def choose_flow(self,folder,name,kind):

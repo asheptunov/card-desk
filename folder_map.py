@@ -205,6 +205,8 @@ class FolderFlowView(ttk.Frame):
                                   highlightbackground="#87989c", highlightthickness=1,
                                   font=self.count_font, padx=6, pady=3, takefocus=False)
         self.scroll_motion = ViewMotion(self.canvas)
+        self.zoom_motion = ViewMotion(self.canvas)
+        self.zoom_scale = 1.0
         self.smooth_scrolling = True
         scroll = ttk.Scrollbar(self, command=self.yview)
         def scrolled(first, last):
@@ -230,12 +232,66 @@ class FolderFlowView(ttk.Frame):
     def bind_wheel(self, widget):
         for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             widget.bind(event, self.wheel)
+        for event in ("<Control-MouseWheel>", "<Control-Button-4>", "<Control-Button-5>"):
+            widget.bind(event, self.zoom_wheel)
+        self.bind_zoom_keys(widget)
+        if sys.platform == "win32":
+            from windows_pinch import bind_pinch
+            def pinch(factor,y):
+                self.zoom(1/factor,widget.winfo_pointerx()-self.canvas.winfo_rootx(),
+                          y+widget.winfo_rooty()-self.canvas.winfo_rooty())
+            bind_pinch(widget,pinch,axis="y")
+
+    def bind_zoom_keys(self, widget):
+        modifier = "Command" if sys.platform == "darwin" else "Control"
+        for key,factor in (("plus",2),("equal",2),("KP_Add",2),("minus",.5),("KP_Subtract",.5),("0",0)):
+            widget.bind(f"<{modifier}-{key}>",lambda _,f=factor:self.zoom(f))
+
+    def zoom_wheel(self, event):
+        return self.zoom(2**max(-4,min(4,-wheel_steps(event)/3)),
+                         event.x_root-self.canvas.winfo_rootx(),event.y_root-self.canvas.winfo_rooty())
+
+    def zoom(self, factor, x=None, y=None):
+        if not self.nodes:
+            return "break"
+        goal, = self.zoom_motion.target or (self.zoom_scale,)
+        goal = min(8,max(1,goal*factor)) if factor else 1
+        if x is None:
+            focus = self.focus_get()
+            if isinstance(focus,tk.Button) and focus.master is self.canvas:
+                x = focus.winfo_x()+focus.winfo_width()/2
+                y = focus.winfo_y()+focus.winfo_height()/2
+            else:
+                x = self.canvas.winfo_width()/2
+                y = self.canvas.winfo_height()/2
+        self.scroll_motion.cancel()
+        start = self.zoom_scale
+        canvas_y = self.canvas.canvasy(y)
+        # Only colored bands grow. Exclude heading heights and folder gaps
+        # when measuring the distance above the pointer in either column.
+        def band_distance(side):
+            return sum(max(0,min(canvas_y,bottom)-top)
+                       for top,bottom in self.band_extents[side])
+        left,right = self.body_edges
+        across = min(1,max(0,(x-left)/max(1,right-left)))
+        distance = (1-across)*band_distance("source")+across*band_distance("destination")
+
+        def display(scale):
+            if scale != self.zoom_scale:
+                self.zoom_scale = scale
+                self.layout()
+                top = canvas_y-y+distance*(scale/start-1)
+                self.canvas.yview_moveto(max(0,top)/self.height)
+
+        self.zoom_motion.move((start,), (goal,), display, self.smooth_scrolling and self.allow_motion)
+        return "break"
 
     def wheel(self, event):
         self.yview("scroll", 2 * wheel_steps(event), "units")
         return "break"
 
     def yview(self, mode, value, unit=None):
+        self.zoom_motion.cancel()
         if mode == "moveto":
             self.scroll_motion.cancel()
             self.canvas.yview_moveto(value)
@@ -244,6 +300,9 @@ class FolderFlowView(ttk.Frame):
                                              self.smooth_scrolling and self.allow_motion)
 
     def load(self, model):
+        self.zoom_motion.cancel()
+        if self.model is None or self.model.root != model.root or not model.sources:
+            self.zoom_scale = 1.0
         self.stop_pulse()
         self.cancel_leave()
         self.hover = None
@@ -330,6 +389,7 @@ class FolderFlowView(ttk.Frame):
         return "break"
 
     def reveal(self, side, key):
+        self.zoom_motion.cancel()
         self.scroll_motion.cancel()
         _, window = self.nodes[side, key]
         _, y = self.canvas.coords(window)
@@ -370,8 +430,8 @@ class FolderFlowView(ttk.Frame):
         self.folder_bounds = pad, right + body_width
         largest = max([1, *(len(rows) for rows in m.rows.values()),
                        *(m.incoming[d] + m.existing.get(d, 0) for d in m.destinations)])
-        scale = self.canvas.winfo_fpixels("54p") / largest
-        min_band = self.canvas.winfo_fpixels("5p")
+        scale = self.canvas.winfo_fpixels("54p") * self.zoom_scale / largest
+        min_band = self.canvas.winfo_fpixels("5p") * self.zoom_scale
 
         offsets = {}
         dest_order = {d: i for i, d in enumerate(m.destinations)}
@@ -395,6 +455,7 @@ class FolderFlowView(ttk.Frame):
             ends["destination", d] = [(m.existing.get(d, 0) - m.linked_existing[d], FOUND_COLOR, "unmatched")]
 
         self.height = 1
+        self.band_extents = {"source": [], "destination": []}
         for side, keys, x in (("source", m.sources, pad), ("destination", m.destinations, right)):
             y = pad
             for key in keys:
@@ -417,6 +478,7 @@ class FolderFlowView(ttk.Frame):
                         self.add_count(section, x, y, body_width, bottom-y, "#182d32")
                         y = bottom
                 self.node_bottom[node] = y
+                self.band_extents[side].append((offsets[node],y))
                 shadow = self.canvas.create_rectangle(
                     x+2, top+3, x+body_width+2, y+3, fill="#c4cecf", outline="", tags="ink")
                 self.canvas.tag_lower(shadow)

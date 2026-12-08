@@ -212,7 +212,35 @@ if __name__ == "__main__":
         assert flow.scroll_motion.target
         finish_motion(flow.scroll_motion)
         assert flow.canvas.yview()[0] > 0
+        flow.layout()
+        panes.sash_place(0,0,0)
+        root.update()
+        flow.yview("moveto",0)
+        route=next(iter(flow.edges))
+        a,b,c,e=flow.curves[route]
+        original_height=flow.height
+        original_width=timeline.width
+        pointer_y=min(round((a+c)/2),flow.canvas.winfo_height()-2)
+        flow.canvas.event_generate("<Control-MouseWheel>",delta=120,x=20,y=pointer_y)
+        assert flow.zoom_motion.target[0] > 1
+        finish_motion(flow.zoom_motion)
+        assert flow.height > original_height and timeline.width == original_width
+        top,_,bottom,_=flow.curves[route]
+        assert abs((bottom-top)/(c-a)-flow.zoom_scale)<.001
+        anchored_y=top+(pointer_y-a)*flow.zoom_scale
+        assert abs(anchored_y-flow.canvas.canvasy(pointer_y))<2
         flow.allow_motion = False
+        button=flow.nodes["source",route[0]][0]
+        button.focus_force()
+        root.update()
+        modifier="Command" if sys.platform=="darwin" else "Control"
+        button.event_generate(f"<{modifier}-plus>")
+        assert flow.zoom_scale > 2 and flow.zoom_motion.target is None
+        button.event_generate(f"<{modifier}-0>")
+        assert flow.zoom_scale == 1 and flow.height == original_height
+        desk.map_zoom_buttons[1].invoke()
+        assert flow.zoom_scale == 2 and flow.curves[route] == (a,b,a+2*(c-a),b+2*(e-b))
+        desk.map_zoom_buttons[2].invoke()
         timeline.fit_view()
         assert timeline.width == timeline.span and timeline.view_motion.target is None
         root.destroy()

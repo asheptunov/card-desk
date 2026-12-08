@@ -9,7 +9,7 @@ class Gesture(ct.Structure):
                 ("distance",ct.c_ulonglong),("extra",wt.UINT)]
 
 
-def bind_pinch(widget,zoom):
+def bind_pinch(widget,zoom,axis="x"):
     hwnd = widget.winfo_id()
     user = ct.windll.user32
     common = ct.windll.comctl32
@@ -32,7 +32,8 @@ def bind_pinch(widget,zoom):
                 user.CloseGestureInfoHandle(lparam)
                 distance = info.distance & 0xffffffff
                 if previous and distance and not info.flags & 1:
-                    widget.after_idle(zoom,previous/distance,info.x-widget.winfo_rootx())
+                    position = info.x-widget.winfo_rootx() if axis=="x" else info.y-widget.winfo_rooty()
+                    widget.after_idle(zoom,previous/distance,position)
                 previous = 0 if info.flags & 4 else distance
                 return 0
         return common.DefSubclassProc(window,message,wparam,lparam)
