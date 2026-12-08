@@ -13,7 +13,22 @@ from review import Timeline, attach_hint
 from timeline_navigation import ViewMotion, ruler, tick_interval, wheel_steps
 
 
+def bind_context_menu(widget, callback, keyboard=True):
+    widget.bind("<<ContextMenu>>",callback)
+    if widget.tk.call("tk","windowingsystem")=="aqua":
+        widget.bind("<Control-Button-1>",callback)
+    if keyboard:
+        widget.bind("<Shift-F10>",callback)
+        widget.bind("<Menu>",callback)
+
+
 class FilmstripFlow(FolderFlowView):
+    def add_node(self, side, key, title, summary):
+        super().add_node(side,key,title,summary)
+        if side=="destination":
+            button=self.nodes[side,key][0]
+            bind_context_menu(button,lambda event:self.timeline.desk.destination_menu(event,key))
+
     def set_hover(self, target):
         old = self.hover
         super().set_hover(target)

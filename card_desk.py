@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, font, messagebox, simpledialog, ttk
-from filmstrip import CaptureTimeline, FilmstripFlow
+from filmstrip import CaptureTimeline, FilmstripFlow, bind_context_menu
 from timeline_navigation import TimelinePanes
 from updates import Updates
 from intake_settings import Layout, Preferences, device, inside
@@ -1210,6 +1210,8 @@ class Desk:
                 else:
                     self.assign(i,new)
             win.destroy()
+            self.folder_flow.nodes["destination",new][0].focus_set()
+        win.bind("<Escape>",lambda _:win.destroy())
         field.bind("<Return>",save)
         def browse():
             viewer=FileBrowser(win,name,[(x.path,str(x.when)) for x in subset])
@@ -1302,6 +1304,11 @@ class CardDesk(Desk):
         self.timeline.desk = self
         self.timeline.flow = self.folder_flow
         self.folder_flow.timeline = self.timeline
+        self.shoot_menu=tk.Menu(root,tearoff=False)
+        self.shoot_menu.add_command(label="Change folder…",command=self.rename)
+        self.shoot_menu.add_command(label="Browse files…",command=self.browse_context)
+        bind_context_menu(self.timeline.plot,self.timeline_menu)
+        bind_context_menu(self.folder_flow.canvas,self.map_section_menu,keyboard=False)
         self.timeline.plan_button.configure(state="disabled")
         self.browse_source_btn.configure(command=self.browse_selection)
         self.edit_buttons[1].configure(command=self.split_selection)
@@ -1334,6 +1341,53 @@ class CardDesk(Desk):
         self.scope.trace_add("write",review_hint)
         review_hint()
         self.minimum_binding = self.timeline.master.bind("<Configure>",self.set_window_minimum,add=True)
+
+    def timeline_menu(self,event):
+        t=self.timeline
+        if self.busy or t.layer.get() not in t.shoot_views:
+            return "break"
+        if event.type == tk.EventType.KeyPress:
+            if not t.selected:
+                return "break"
+        else:
+            hit=t.hit(event)
+            if not hit:
+                return "break"
+            t.select_file(t.pointed_file(event,hit[1]))
+        return self.post_shoot_menu(event,t.plot)
+
+    def map_section_menu(self,event):
+        flow=self.folder_flow
+        target=flow.hit_targets.get(flow.hit_item(event))
+        if target and target[0]=="destination":
+            return self.destination_menu(event,target[1])
+        return "break"
+
+    def destination_menu(self,event,name):
+        if self.busy:
+            return "break"
+        self.map.source=self.map.band=None
+        self.map.destination=name
+        self.update_selection()
+        button=self.folder_flow.nodes["destination",name][0]
+        return self.post_shoot_menu(event,button)
+
+    def browse_context(self):
+        if self.timeline.selected:
+            self.browse_selection()
+        else:
+            self.browse_destination()
+
+    def post_shoot_menu(self,event,widget):
+        widget.focus_set()
+        editable=bool(self.map.incoming[self.map.destination])
+        self.shoot_menu.entryconfigure(0,state="normal" if editable else "disabled")
+        if event.type == tk.EventType.KeyPress:
+            x,y=widget.winfo_rootx()+8,widget.winfo_rooty()+8
+        else:
+            x,y=event.x_root,event.y_root
+        self.shoot_menu.tk_popup(x,y)
+        return "break"
 
     def set_window_minimum(self,event):
         # Reserve both panes' controls and two rows even at the smallest window size.
