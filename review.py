@@ -208,8 +208,11 @@ class Timeline(ttk.Frame):
             self.day.set("All dates")
             self.fit()
         self.current=selected[0]
-        self.view_start=self.items[self.current].when
-        self.width=max(1,(self.items[selected[-1]].when-self.view_start).total_seconds())
+        start=self.items[self.current].when
+        self.show_interval(start,max(1,(self.items[selected[-1]].when-start).total_seconds()))
+
+    def show_interval(self,start,width):
+        self.view_start,self.width=start,width
         self.draw()
 
     def fit(self):

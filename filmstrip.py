@@ -10,7 +10,7 @@ from file_browser import IMAGE_TYPES, RAW_TYPES
 from shoot_thumbnails import ThumbnailCache
 from folder_map import FOUND_LABEL, FolderFlowView, draw_copy_stripes, mix_color
 from review import Timeline, attach_hint
-from timeline_navigation import ruler, tick_interval
+from timeline_navigation import ViewMotion, ruler, tick_interval, wheel_steps
 
 
 class FilmstripFlow(FolderFlowView):
@@ -29,6 +29,8 @@ class CaptureTimeline(Timeline):
     def __init__(self, *args):
         super().__init__(*args)
         self.flow = None
+        self.view_motion = ViewMotion(self.plot)
+        self.row_motion = ViewMotion(self.plot)
         self.selected = self.hot = None
         self.boxes = []
         self.tiles = []
@@ -57,7 +59,8 @@ class CaptureTimeline(Timeline):
         ttk.Label(self.legend,textvariable=self.copy_key,foreground="#116c64").pack(side="left",padx=(8,2))
         ttk.Label(self.legend,text=FOUND_LABEL,foreground="#52636a").pack(side="left",padx=(8,2))
         attach_hint(self.hscroll,"Shift + wheel to pan")
-        self.hscroll.bind("<Shift-MouseWheel>",lambda e:self.xview("scroll",-e.delta/120,"units"))
+        self.hscroll.bind("<Shift-MouseWheel>",self.pan_wheel)
+        attach_hint(self.axis,"Wheel to pan after zooming in")
         self.tick_bottom = 0
         self.scrollbar_set = self.plot.cget("yscrollcommand")
         self.plot.configure(yscrollcommand=self.on_vertical_scroll)
@@ -67,14 +70,16 @@ class CaptureTimeline(Timeline):
         self.plot.bind("<Motion>", self.motion)
         self.plot.bind("<Leave>", lambda _: self.preview(None))
         self.plot.bind("<Escape>", lambda _: self.clear_selection())
-        self.plot.configure(yscrollincrement=12)
+        self.plot.configure(yscrollincrement=1)
         for widget in (self.axis, self.plot):
             widget.bind("<MouseWheel>", self.wheel)
-            widget.bind("<Shift-MouseWheel>",lambda e:self.xview("scroll",-e.delta/120,"units"))
+            widget.bind("<Shift-MouseWheel>",self.pan_wheel)
             widget.bind("<Control-MouseWheel>",self.zoom_wheel)
             widget.bind("<Control-Shift-MouseWheel>",self.zoom_wheel)
-            widget.bind("<Button-4>", lambda _: self.scroll(-3))
-            widget.bind("<Button-5>", lambda _: self.scroll(3))
+            for button in (4,5):
+                widget.bind(f"<Button-{button}>", self.wheel)
+                widget.bind(f"<Shift-Button-{button}>", self.pan_wheel)
+                widget.bind(f"<Control-Button-{button}>", self.zoom_wheel)
         for key, amount, unit in (("Up",-1,"units"),("Down",1,"units"),
                                   ("Prior",-1,"pages"),("Next",1,"pages")):
             self.plot.bind(f"<{key}>",lambda _, n=amount, u=unit: self.scroll(n,u))
@@ -86,9 +91,10 @@ class CaptureTimeline(Timeline):
         for widget in (self.plot,*self.zoom_buttons.values(),*self.file_steps):
             for key,factor in (("plus",.5),("equal",.5),("KP_Add",.5),("minus",2),("KP_Subtract",2)):
                 widget.bind(f"<{modifier}-{key}>",lambda _,f=factor:self.zoom(f))
-            widget.bind(f"<{modifier}-0>",lambda _:self.fit())
+            widget.bind(f"<{modifier}-0>",lambda _:self.fit_view())
             for key,direction in (("Left",-1),("Right",1)):
                 widget.bind(f"<Alt-{key}>",lambda _,d=direction:self.step(d))
+        self.zoom_buttons["Fit"].configure(command=self.fit_view)
         self.plot.bind("<Alt-e>",lambda _:self.toggle_relative())
         for key,direction in (("Left",-1),("Right",1)):
             self.plot.bind(f"<{key}>",lambda _,d=direction:self.arrow(d))
@@ -145,46 +151,66 @@ class CaptureTimeline(Timeline):
         self.preview(None)
         self.draw()
 
+    def viewport(self):
+        return (self.view_start-self.first).total_seconds(), self.width
+
+    def move_view(self,offset,width,smooth=True):
+        offset = min(max(0,offset),self.span-width)
+        def display(position,span):
+            self.width = span
+            self.set_offset(position)
+        self.view_motion.move(self.viewport(), (offset,width), display,
+                              smooth and self.flow.smooth_scrolling and self.flow.allow_motion)
+
+    def fit_view(self):
+        if self.visible:
+            self.move_view(0,self.span)
+        return "break"
+
     def xview(self,mode,value,unit=None):
         if self.visible:
             if mode == "moveto":
-                offset = float(value)*self.span
+                self.move_view(float(value)*self.span,self.width,False)
             else:
-                offset = (self.view_start-self.first).total_seconds()
-                offset += float(value)*self.width*(.85 if unit == "pages" else .08)
-            self.set_offset(offset)
+                offset,width = self.view_motion.target or self.viewport()
+                self.move_view(offset+float(value)*width*(.85 if unit == "pages" else .08),width)
         return "break"
+
+    def pan_wheel(self,event):
+        return self.xview("scroll",wheel_steps(event),"units")
 
     def zoom_wheel(self,event):
         left,right = getattr(self,"bounds",(0,1))
         anchor = min(1,max(0,(event.x-left)/max(1,right-left)))
-        return self.zoom(2**(-max(-4,min(4,event.delta/360))),anchor)
+        return self.zoom(2**max(-4,min(4,wheel_steps(event)/3)),anchor)
 
-    def fit_selection(self):
-        super().fit_selection()
-        if self.visible:
-            self.set_offset((self.view_start-self.first).total_seconds())
+    def show_interval(self,start,width):
+        self.move_view((start-self.first).total_seconds(),min(width,self.span))
 
     def zoom(self,factor,anchor=None):
         if self.visible:
+            offset,old = self.view_motion.target or self.viewport()
             if anchor is None:
-                point = (self.items[self.current].when-self.view_start).total_seconds()/self.width
+                point = ((self.items[self.current].when-self.first).total_seconds()-offset)/old
                 anchor = point if self.selected and 0 <= point <= 1 else .5
-            old = self.width
-            self.width = min(self.span,max(1,old*factor))
-            self.set_offset((self.view_start-self.first).total_seconds()+anchor*(old-self.width))
+            width = min(self.span,max(1,old*factor))
+            self.move_view(offset+anchor*(old-width),width)
         return "break"
 
     def scroll(self, amount, unit="units"):
         if self.rows_height <= self.plot.winfo_height()-4 or self.plot.yview() == (0.,1.):
             return "break"
         self.preview(None)
-        self.plot.yview_scroll(amount, unit)
+        distance = .9 if unit == "pages" else 12/max(1,self.plot.winfo_height()-4)
+        self.row_motion.scroll_canvas(self.plot, amount*distance,
+                                      self.flow.smooth_scrolling and self.flow.allow_motion)
         return "break"
 
     def wheel(self, event):
-        amount = max(1,round(abs(event.delta)/120*3))
-        return self.scroll(-amount if event.delta > 0 else amount)
+        if self.visible and (self.view_motion.target or self.viewport())[1] < self.span:
+            if event.widget is self.axis or self.rows_height <= self.plot.winfo_height()-4:
+                return self.pan_wheel(event)
+        return self.scroll(3*wheel_steps(event))
 
     def group_name(self, i):
         dest = self.routes[i][1]
@@ -202,6 +228,8 @@ class CaptureTimeline(Timeline):
                 str(item.path.relative_to(self.root_path)),context)
 
     def load(self, items, groups, root, reset=False):
+        self.view_motion.cancel()
+        self.row_motion.cancel()
         if reset:
             self.images.reset()
         self.selected = self.hot = None
@@ -234,6 +262,8 @@ class CaptureTimeline(Timeline):
             button.configure(state="normal" if enabled else "disabled")
 
     def change(self, var):
+        self.view_motion.cancel()
+        self.row_motion.cancel()
         self.preview(None)
         if var is self.day:
             self.clear_selection()
@@ -532,6 +562,8 @@ class CaptureTimeline(Timeline):
             self.clear_selection()
 
     def step(self, direction):
+        self.view_motion.cancel()
+        self.row_motion.cancel()
         if self.layer.get() not in self.shoot_views:
             super().step(direction)
             if self.visible:

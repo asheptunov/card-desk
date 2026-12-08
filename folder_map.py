@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 from pathlib import Path
 from tkinter import font, ttk
+from timeline_navigation import ViewMotion, wheel_steps
 
 try:
     from PIL import Image, ImageChops, ImageDraw, ImageTk
@@ -189,7 +190,8 @@ class FolderFlowView(ttk.Frame):
         self.timeline_selection = set()
         self.timeline_hover = set()
         self.emphasized = set()
-        self.animate = Image is not None and motion_enabled()
+        self.allow_motion = motion_enabled()
+        self.animate = Image is not None and self.allow_motion
         self.pulse_start = None
         self.pulse_timer = None
         self.pulse_surface = None
@@ -202,7 +204,9 @@ class FolderFlowView(ttk.Frame):
         self.count_tip = tk.Label(self.canvas, background="#fffef8", foreground="#203236",
                                   highlightbackground="#87989c", highlightthickness=1,
                                   font=self.count_font, padx=6, pady=3, takefocus=False)
-        scroll = ttk.Scrollbar(self, command=self.canvas.yview)
+        self.scroll_motion = ViewMotion(self.canvas)
+        self.smooth_scrolling = True
+        scroll = ttk.Scrollbar(self, command=self.yview)
         def scrolled(first, last):
             scroll.set(first, last)
             if first != self.scroll_position:
@@ -228,9 +232,16 @@ class FolderFlowView(ttk.Frame):
             widget.bind(event, self.wheel)
 
     def wheel(self, event):
-        up = event.num == 4 or event.delta > 0
-        self.canvas.yview_scroll(-2 if up else 2, "units")
+        self.yview("scroll", 2 * wheel_steps(event), "units")
         return "break"
+
+    def yview(self, mode, value, unit=None):
+        if mode == "moveto":
+            self.scroll_motion.cancel()
+            self.canvas.yview_moveto(value)
+        else:
+            self.scroll_motion.scroll_canvas(self.canvas, float(value)*(.9 if unit=="pages" else .1),
+                                             self.smooth_scrolling and self.allow_motion)
 
     def load(self, model):
         self.stop_pulse()
@@ -319,6 +330,7 @@ class FolderFlowView(ttk.Frame):
         return "break"
 
     def reveal(self, side, key):
+        self.scroll_motion.cancel()
         _, window = self.nodes[side, key]
         _, y = self.canvas.coords(window)
         top = self.canvas.canvasy(0)
@@ -329,6 +341,7 @@ class FolderFlowView(ttk.Frame):
             self.canvas.yview_moveto(max(0, offset) / self.height)
 
     def layout(self):
+        self.scroll_motion.cancel()
         self.stop_transition()
         self.display_bitmap = None
         self.display_styles.clear()

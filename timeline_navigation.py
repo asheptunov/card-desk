@@ -1,7 +1,59 @@
 """Time ruler and bounded divider for the native timeline prototype."""
 import math
+import time
+import sys
 import tkinter as tk
 from datetime import datetime, timedelta
+
+
+def wheel_steps(event):
+    button = getattr(event, "num", None)
+    if button in (4, 5):
+        return -1 if button == 4 else 1
+    return -event.delta / (1 if sys.platform == "darwin" else 120)
+
+
+class ViewMotion:
+    """Ease toward the accumulated input target, starting from the displayed view."""
+    def __init__(self, widget):
+        self.widget = widget
+        self.target = self.timer = None
+        widget.bind("<Unmap>", lambda _: self.cancel(), add="+")
+        widget.bind("<Destroy>", lambda _: self.cancel(), add="+")
+
+    def cancel(self):
+        if self.timer is not None:
+            self.widget.after_cancel(self.timer)
+        self.target = self.timer = None
+
+    def move(self, start, end, apply, smooth):
+        self.cancel()
+        if not smooth or start == end or not self.widget.winfo_ismapped():
+            apply(*end)
+            return
+        self.target = end
+        started = time.monotonic()
+
+        def frame():
+            self.timer = None
+            t = (time.monotonic()-started) / .16
+            if t >= 1:
+                self.target = None
+                apply(*end)
+                return
+            weight = 1-(1-t)**3
+            apply(*(a+(b-a)*weight for a,b in zip(start,end)))
+            self.timer = self.widget.after(16, frame)
+
+        self.timer = self.widget.after(1, frame)
+
+    def scroll_canvas(self, canvas, distance, smooth):
+        first, last = canvas.yview()
+        extent = last-first
+        if 0 < extent < 1:
+            origin = self.target[0] if self.target else first
+            target = min(1-extent,max(0,origin+distance*extent))
+            self.move((first,), (target,), canvas.yview_moveto, smooth)
 
 
 def tick_interval(seconds,pixels):

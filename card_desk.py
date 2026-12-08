@@ -626,6 +626,7 @@ class Desk:
         self.folder_panel=ttk.Label(headings,text="Destination folders",anchor="e")
         self.folder_panel.pack(side="right",expand=True,fill="x")
         self.folder_flow=self.flow_type(plan,self.choose_folder,self.choose_flow,self.reset_selection)
+        self.folder_flow.smooth_scrolling = self.prefs.smooth_scrolling
         self.folder_flow.pack(fill="both",expand=True)
         self.timeline=self.timeline_type(workspace,self.browse_item,self.split_at,self.show_shoot)
         workspace.add(self.timeline,weight=2)
@@ -821,6 +822,11 @@ class Desk:
             ttk.Checkbutton(form,text="Show photo thumbnails on shoots",variable=thumbnails).grid(
                 row=len(fields)*2+1,column=1,sticky="w",pady=(0,8))
 
+        smooth=tk.BooleanVar(win,value=self.prefs.smooth_scrolling)
+        smooth_button=ttk.Checkbutton(form,text="Smooth scrolling",variable=smooth,underline=0)
+        smooth_button.grid(row=len(fields)*2+2,column=1,sticky="w",pady=(0,8))
+        win.bind("<Alt-s>",lambda _:smooth_button.invoke())
+
         def save():
             values={k:w.get().strip() for k,w in widgets.items() if k!="source_dirs"}
             dirs=widgets["source_dirs"].get("1.0","end").splitlines()
@@ -832,13 +838,14 @@ class Desk:
             try:
                 values["reserve_gib"]=int(values["reserve_gib"])
                 candidate=replace(self.prefs,layout=Layout(**values),import_what_fits=partial.get(),
-                                  shoot_thumbnails=thumbnails.get())
+                                  shoot_thumbnails=thumbnails.get(),smooth_scrolling=smooth.get())
                 candidate.save()
             except (OSError,ValueError) as error:
                 messagebox.showerror("Settings",str(error),parent=win)
                 return
             rescan=candidate.layout != self.prefs.layout
             self.prefs=candidate
+            self.folder_flow.smooth_scrolling=candidate.smooth_scrolling
             if rescan:
                 self.clear()
                 self.status.set("Settings saved. Preview the source to apply them.")
@@ -847,7 +854,7 @@ class Desk:
                 self.timeline.draw()
             win.destroy()
         buttons=ttk.Frame(form)
-        buttons.grid(row=len(fields)*2+2,columnspan=2,sticky="ew")
+        buttons.grid(row=len(fields)*2+3,columnspan=2,sticky="ew")
         ttk.Button(buttons,text="Clear cache",command=self.forget_checksums).pack(side="left")
         ttk.Button(buttons,text="Error reports…",command=self.open_reports).pack(side="left",padx=4)
         ttk.Button(buttons,text="Save settings",command=save).pack(side="right")

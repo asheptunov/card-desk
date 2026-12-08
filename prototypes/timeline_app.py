@@ -12,6 +12,7 @@ if __name__ == "__main__":
     if "--smoke-test" in sys.argv:
         # Check the compact layout first, then enable photo previews in the fixture below.
         desk.prefs.shoot_thumbnails=False
+        desk.folder_flow.smooth_scrolling=False
         root.withdraw()
         source = Path.cwd().resolve()
         desk.card.set(str(source))
@@ -183,6 +184,37 @@ if __name__ == "__main__":
             hazed = results.get()[1]
             expected = Image.blend(original,Image.new("RGB",original.size,"#f6f8f8"),.30)
             assert hazed.tobytes() == expected.tobytes() != original.tobytes()
+        flow = desk.folder_flow
+        flow.smooth_scrolling = flow.allow_motion = True
+        def finish_motion(motion):
+            until = time.monotonic()+2
+            while motion.target is not None and time.monotonic()<until:
+                root.update()
+                time.sleep(.01)
+            assert motion.target is None
+
+        timeline.fit()
+        timeline.zoom(.5,0)
+        timeline.zoom(.5,0)
+        assert timeline.view_motion.target == (0,timeline.span/4)
+        finish_motion(timeline.view_motion)
+        assert timeline.width == timeline.span/4
+        timeline.axis.event_generate("<MouseWheel>",delta=-120)
+        finish_motion(timeline.view_motion)
+        assert timeline.view_start > timeline.first
+        timeline.plot.focus_force()
+        timeline.plot.event_generate("<Right>")
+        assert timeline.view_motion.target
+        timeline.xview("moveto",0)
+        assert timeline.view_start == timeline.first and timeline.view_motion.target is None
+        flow.canvas.configure(scrollregion=(0,0,500,3000))
+        flow.canvas.event_generate("<MouseWheel>",delta=-120)
+        assert flow.scroll_motion.target
+        finish_motion(flow.scroll_motion)
+        assert flow.canvas.yview()[0] > 0
+        flow.allow_motion = False
+        timeline.fit_view()
+        assert timeline.width == timeline.span and timeline.view_motion.target is None
         root.destroy()
     else:
         root.mainloop()
