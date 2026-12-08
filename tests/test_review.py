@@ -4,10 +4,19 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from review import exif_labels, folder_list, merge_groups, outside_scan
+from review import combine_shoots, exif_labels, folder_list, merge_groups, outside_scan
 
 
 class ReviewTests(unittest.TestCase):
+    def test_merge_nonadjacent_shoots_into_selected_folder(self):
+        def item(name,time):
+            return SimpleNamespace(when=time,path=Path(name))
+        a,b,c,d = item("a",3),item("b",1),item("c",3),item("d",2)
+        groups = [("First",[a]),("Skip",[b]),("Keep",[c]),("Last",[d])]
+        target = combine_shoots(groups,2,{0,3})
+        self.assertEqual(target,1)
+        self.assertEqual(groups,[("Skip",[b]),("Keep",[d,a,c])])
+
     def test_merge_is_chronological_without_dropping_files(self):
         def item(i):
             return SimpleNamespace(when=i,path=Path(str(i)))

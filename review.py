@@ -63,13 +63,21 @@ def folder_list(stage):
                    and not p.is_symlink() and p.is_dir() and p.resolve().parent==stage.resolve()),key=str.casefold)
 
 
+def combine_shoots(groups,target,sources):
+    """Keep the target folder and return its index in the updated plan."""
+    name,items = groups[target]
+    combined = items + [item for i in sorted(sources) for item in groups[i][1]]
+    groups[target] = (name,sorted(combined,key=lambda x:(x.when,str(x.path))))
+    groups[:] = [group for i,group in enumerate(groups) if i not in sources]
+    return target - sum(i < target for i in sources)
+
+
 def merge_groups(groups,index,name):
     """Assign a shoot to a folder, combining its time window with any existing assignment."""
     moved = groups[index][1]
-    for i,(other,items) in enumerate(groups):
+    for i,(other,_) in enumerate(groups):
         if i != index and other == name:
-            groups[i] = (name,sorted(items+moved,key=lambda x:(x.when,str(x.path))))
-            del groups[index]
+            combine_shoots(groups,i,{index})
             return
     groups[index] = (name,moved)
 
