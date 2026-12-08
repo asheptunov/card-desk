@@ -178,13 +178,13 @@ class Timeline(ttk.Frame):
         self.items=items
         self.groups={x.path:name for name,group in groups for x in group}
         self.root_path=root
-        dates=sorted({x.when.date().isoformat() for x in items})
-        self.days.configure(values=["All dates",*dates])
+        self.capture_dates={x.when.date().isoformat() for x in items}
+        self.days.configure(values=["All dates",*sorted(self.capture_dates)])
         keys=sorted({key for x in items for key in (x.labels or {})})
         layers=[*self.shoot_views,"Source folder","File type",*keys]
         self.layers.configure(values=layers)
         if self.layer.get() not in layers: self.layer.set(self.shoot_views[0])
-        if reset or self.day.get() not in dates: self.day.set("All dates")
+        if reset or self.day.get() not in self.capture_dates: self.day.set("All dates")
         self.current=next((i for i,x in enumerate(items) if x.path==old),0)
         if reset or self.view_start is None: self.fit()
         else: self.draw()

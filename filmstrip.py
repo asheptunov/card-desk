@@ -63,7 +63,8 @@ class CaptureTimeline(Timeline):
         ttk.Label(self.legend,text=FOUND_LABEL,foreground="#52636a").pack(side="left",padx=(8,2))
         attach_hint(self.hscroll,"Shift + wheel to pan")
         self.hscroll.bind("<Shift-MouseWheel>",self.pan_wheel)
-        attach_hint(self.axis,"Wheel to pan after zooming in")
+        attach_hint(self.axis,"Click a date to show its captures. Wheel to pan after zooming in.")
+        self.axis.tag_bind("capture-date","<Button-1>",self.pick_date)
         self.tick_bottom = 0
         self.scrollbar_set = self.plot.cget("yscrollcommand")
         self.plot.configure(yscrollcommand=self.on_vertical_scroll)
@@ -527,18 +528,28 @@ class CaptureTimeline(Timeline):
             index = bisect_left(points,(points[index-1][0],))
         return points[index][1]
 
+    def pick_date(self,event):
+        day = self.axis.gettags("current")[1]
+        self.day.set(day)
+        self.change(self.day)
+        self.days.focus_set()
+
     def draw_ruler(self):
         self.axis.delete("all")
         self.tick_bottom = self.plot.canvasy(self.plot.winfo_height()-3)
         left,right = self.bounds
         last_day = None
-        for frac,label in ruler(self.view_start,self.width,right-left,self.first,self.relative.get()):
+        relative = self.relative.get()
+        for frac,label,when in ruler(self.view_start,self.width,right-left,self.first,relative):
             x = left+(right-left)*frac
             if "\n" in label:
                 day,time = label.split("\n")
                 label = ("\n" if day==last_day else day+"\n")+time
                 last_day = day
             text = self.axis.create_text(x,self.axis.winfo_reqheight()/2,text=label,justify="center")
+            day_key = when.date().isoformat()
+            if not relative and not label.startswith("\n") and day_key in self.capture_dates:
+                self.axis.itemconfigure(text,tags=("capture-date",day_key),fill="#096779",activefill="#103e49")
             a,_,b,_ = self.axis.bbox(text)
             self.axis.move(text,max(0,left-a)+min(0,right-b),0)
         major = tick_interval(self.width,right-left)

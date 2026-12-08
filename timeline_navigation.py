@@ -86,7 +86,7 @@ def ruler(start, seconds, pixels, first, elapsed):
             label = when.strftime("%a %b %d" if seconds < 366*day else "%b %d %Y")
         else:
             label = when.strftime("%a %b %d\n%H:%M:%S" if interval < 60 else "%a %b %d\n%H:%M")
-        yield delta / seconds, label
+        yield delta / seconds, label, when
         offset += interval
 
 
