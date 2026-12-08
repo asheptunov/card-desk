@@ -16,6 +16,14 @@ Card Desk keeps the originals on the card. Its SQLite history on the library dri
 
 In **Settings**, choose which source subfolders to scan (or enter `.` for the whole source), the staging and optional archive folders relative to the destination, recognized media and sidecar extensions, and the free-space reserve. The defaults use common camera folders, `Photos to cull` for staging, `Photos` for the archive, and a 1 GiB reserve. An empty destination works too. Enable partial import to take captures that fit and defer the rest. Recognized companion files are planned together. Filename collisions preserve different contents, and date grouping uses file modification time when capture metadata is unavailable.
 
+### Search progress during preview
+
+“Searching Photos” counts files as Card Desk lists the destination archive. The count starts again for the staging folder. The number of files in each tree becomes known only when the search finishes. For example, in a test with 1 MiB of photo data, one archive held a single file and another held 256 files. The second search reported 100 and 200 files found while the first finished before the first count update.
+
+Drive fullness includes files outside those folders. Even within one folder, listing a large video takes one directory entry, just like listing a small photo. Dividing file sizes by used drive space therefore cannot tell how much search work remains. A previous preview's count could give a rough estimate for a stable library, but adding or removing a shoot can invalidate it. Counting first would require a second walk and leave the first walk with the same unknown total.
+
+For a single-pass preview, the files-found count is the available measure during search. Once the source inventory is ready, Card Desk can show progress against a known file count and estimate time from the recent processing rate. Source preparation also overlaps the destination search, and the amount of duplicate checking depends on the matches found. Averaging the stage percentages would therefore give an unreliable estimate of time remaining for the whole preview.
+
 ## Review shoots
 
 After a preview, the **Timeline** shows capture density and the proposed shoot windows. Pick a date, select a capture and zoom in to inspect a crowded stretch. Use Alt + ← / → to browse files. Turn on **Show photo thumbnails on shoots** in **Settings** for a representative photo per shoot. Zoom in to reveal more photos, then select a photo and choose **Split shoot** to start a new shoot at that file. Darker intervals contain more captures. The **Show** menu includes source folder and file type, plus camera, lens and approximate coordinates when available in the photo header. Locations are rounded to two decimal places and processed locally.
