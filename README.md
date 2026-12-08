@@ -18,15 +18,15 @@ In **Settings**, choose which source subfolders to scan (or enter `.` for the wh
 
 ## Review shoots
 
-After a preview, the **Timeline** shows capture density and the proposed shoot windows. Pick a date, select a capture and zoom in to inspect a crowded stretch. Use the arrow keys on the chart to move one file at a time. The **Show** menu includes source folder and file type, plus camera, lens and approximate coordinates when available in the photo header. Locations are rounded to two decimal places and processed locally.
+After a preview, the **Timeline** shows capture density and the proposed shoot windows. Pick a date, select a capture and zoom in to inspect a crowded stretch. Use Alt + ← / → to browse files. Turn on **Show photo thumbnails on shoots** in **Settings** for a representative photo per shoot. Zoom in to reveal more photos, then select a photo and choose **Split shoot** to start a new shoot at that file. Darker intervals contain more captures. The **Show** menu includes source folder and file type, plus camera, lens and approximate coordinates when available in the photo header. Locations are rounded to two decimal places and processed locally.
 
 Source and destination folders appear together above the timeline. Each outline encloses one folder. The flat ends of the bands show file counts. Hover anywhere along a band or over a section without a connection to see its count and status. Colored bands follow files to copy, and gray bands connect files already found in a shoot folder. Gray sections that end at a folder represent other existing files or source matches with no known shoot. Sand-colored sections show unsupported files. Hover over a folder heading to trace its bands, or over a band to see its endpoints. Click a heading or band to keep it selected and inspect its files. Click the map background or press Esc while the map has focus to clear the selection. With animations enabled, a pulse travels across the selected bands every five seconds. With the selection cleared, it follows all files to copy. Small bands have a minimum thickness so they remain easy to select. With a folder heading focused, use the up and down arrows to preview its bands and Enter to select. **Zoom to selection** fits those captures. **Clear selection** shows the full plan again.
 
-Use **Change folder** to give the selected files a new folder or add them to another shoot. **Browse files** shows the source selection. **View contents** opens files already in an existing destination or the incoming files for a new one. Supported photos and embedded camera previews open inside Card Desk. **Open file** uses the usual app for that file type.
+Use **Shoot actions → Change folder** to give the selected files a new folder or add them to another shoot. **Browse files** shows the source selection. **View contents** opens files already in an existing destination or the incoming files for a new one. Supported photos and embedded camera previews open inside Card Desk. **Open file** uses the usual app for that file type.
 
 ## Comparison cache
 
-Previews reuse completed SHA-256 checksums from a local cache on this computer, including checksums from an interrupted preview. Each scan inventories both drives again. A cache hit requires matching file identity, size, timestamps, and short samples from the beginning, middle, and end. An edit that preserves all of these can evade cache invalidation. Choose **Clear cache**, then **Preview source**, to force fresh hashes. Clearing the cache preserves your photos and the destination’s confirmed import history. New copies still receive full read-back verification.
+Previews reuse completed SHA-256 checksums from a local cache on this computer, including checksums from an interrupted preview. Each scan inventories both drives again. A cache hit requires matching file identity, size, timestamps, and short samples from the beginning, middle, and end. An edit that preserves all of these can evade cache invalidation. Choose **Settings → Clear cache**, then **Preview source**, to force fresh hashes. Clearing the cache preserves your photos and the destination’s confirmed import history. New copies still receive full read-back verification.
 
 ## Updates
 
@@ -34,7 +34,7 @@ Installed copies check the latest stable release on startup if a day has passed 
 
 ## Error reports
 
-Failed previews, imports, and interface callbacks save a local report. Use **Error reports…** to find the ten most recent reports, or open the new report from the error dialog. Reports include the traceback, selected paths, and available file and progress context. They stay on your computer unless you choose to share one.
+Failed previews, imports, and interface callbacks save a local report. Use **Settings → Error reports…** to find the ten most recent reports, or open the new report from the error dialog. Reports include the traceback, selected paths, and available file and progress context. They stay on your computer unless you choose to share one.
 
 ## Development and releases
 

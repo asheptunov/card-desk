@@ -52,7 +52,7 @@ class ThumbnailCache:
         try:
             image = thumbnail(key[0])
             if image is not None:
-                image.thumbnail((84,56))
+                image.thumbnail((120,84))
         except Exception:
             image = None
         results.put((key,image))

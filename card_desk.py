@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, font, messagebox, simpledialog, ttk
+from filmstrip import CaptureTimeline, FilmstripFlow
+from timeline_navigation import TimelinePanes
 from updates import Updates
 from intake_settings import Layout, Preferences, device, inside
 from review import attach_hint, Timeline, folder_list, merge_groups, exif_labels, outside_scan
@@ -549,18 +551,15 @@ class Desk:
         root.geometry(f"{min(px(1100),root.winfo_screenwidth())}x{min(px(900),root.winfo_screenheight()-px(80))}")
         frame=ttk.Frame(root,padding=px(20))
         frame.pack(fill="both",expand=True)
-        heading=ttk.Frame(frame)
-        heading.pack(fill="x",pady=(0,10))
-        ttk.Label(heading,text="Import photos and videos",font=("TkDefaultFont",22,"bold")).pack(side="left")
-        ttk.Button(heading,text="Settings…",command=self.edit_settings).pack(side="right")
         self.prefs=Preferences.load()
         locations=ttk.Frame(frame)
         locations.pack(fill="x",pady=3)
         locations.columnconfigure((0,1),weight=1,uniform="locations")
         self.card=self.location(locations,"source","Source","Photos and videos are scanned from this card or folder.")
         self.brick=self.location(locations,"destination","Destination","New shoots are copied here. The import and archive folders are checked for duplicates.")
+        ttk.Button(locations,text="Settings…",command=self.edit_settings).grid(row=0,column=2,padx=(8,0))
         self.restart_requested = False
-        self.updates = Updates(root, heading, self.restart_to_update, lambda: self.busy) if self.enable_updates and getattr(sys, "frozen", False) else None
+        self.updates = None
         self.status=tk.StringVar(value="Choose a source and destination, then preview.")
         self.space=tk.StringVar()
         summary=ttk.Frame(frame)
@@ -570,12 +569,8 @@ class Desk:
         status_label=ttk.Label(summary,textvariable=self.status,width=1)
         status_label.pack(side="left",fill="x",expand=True)
         status_label.bind("<Configure>",lambda e:status_label.configure(wraplength=max(1,e.width-4)))
-        meter_row=ttk.Frame(frame)
-        meter_row.pack(fill="x",pady=(0,8))
-        self.meter=ttk.Progressbar(meter_row,maximum=100)
-        self.meter.pack(side="left",fill="x",expand=True)
+        self.progress_window=None
         self.eta_text=tk.StringVar()
-        ttk.Label(meter_row,textvariable=self.eta_text).pack(side="right",padx=(8,0))
         self.destinations={}
         self.excluded=[]
         self.map=None
@@ -626,7 +621,10 @@ class Desk:
         self.importer.pack(side="right")
         ttk.Button(bar,text="Scan details…",command=self.details).pack(side="left",padx=6)
         ttk.Button(bar,text="Clear selection",command=self.reset_selection).pack(side="right",padx=6)
-        ttk.Label(bar,textvariable=self.scope,width=1,anchor="w").pack(side="left",expand=True,fill="x")
+        self.bottom_hint=ttk.Label(bar,textvariable=self.scope,width=1,anchor="center")
+        self.bottom_hint.pack(side="left",expand=True,fill="x")
+        if self.enable_updates and getattr(sys,"frozen",False):
+            self.updates=Updates(root,bar,self.restart_to_update,lambda:self.busy)
         self.ignored=[]
         root.after(100,self.poll)
         root.protocol("WM_DELETE_WINDOW",self.close)
@@ -827,6 +825,31 @@ class Desk:
         self.importing=importing
         self.preview.config(state="disabled")
         self.importer.config(state="disabled")
+        win=self.progress_window=tk.Toplevel(self.root)
+        win.title("Import to destination" if importing else "Preview source")
+        win.transient(self.root)
+        panel=ttk.Frame(win,padding=16)
+        panel.pack(fill="both",expand=True)
+        self.status.set("Starting import…" if importing else "Scanning source…")
+        self.eta_text.set("")
+        ttk.Label(panel,textvariable=self.status,wraplength=420).pack(anchor="w")
+        self.meter=ttk.Progressbar(panel,maximum=100,length=420,mode="indeterminate")
+        self.meter.pack(fill="x",pady=8)
+        self.meter.start(24)
+        ttk.Label(panel,textvariable=self.eta_text).pack(side="left")
+        def background(*_):
+            win.grab_release()
+            win.withdraw()
+            self.root.focus_set()
+        hide=ttk.Button(panel,text="Run in background",command=background)
+        hide.pack(side="right")
+        win.protocol("WM_DELETE_WINDOW",background)
+        win.bind("<Escape>",background)
+        win.update_idletasks()
+        win.geometry(f"+{max(0,self.root.winfo_rootx()+(self.root.winfo_width()-win.winfo_width())//2)}"
+                     f"+{max(0,self.root.winfo_rooty()+(self.root.winfo_height()-win.winfo_height())//2)}")
+        win.grab_set()
+        hide.focus_set()
         def worker():
             last=0
             previous=None
@@ -875,7 +898,8 @@ class Desk:
                 self.busy=False
                 self.importing=False
                 self.meter.stop()
-                self.meter.config(mode="determinate",value=0 if kind=="error" else 100)
+                self.progress_window.destroy()
+                self.progress_window=None
                 self.preview.config(state="normal")
                 if kind=="error":
                     self.clear()
@@ -1148,6 +1172,121 @@ class Desk:
             self.status.set(f"{count:,} files verified. Insert the next card and choose Preview source.")
 
 
+class CardDesk(Desk):
+    workspace_type = TimelinePanes
+    timeline_type = CaptureTimeline
+    flow_type = FilmstripFlow
+
+    def __init__(self, root):
+        super().__init__(root)
+        self.timeline.desk = self
+        self.timeline.flow = self.folder_flow
+        self.folder_flow.timeline = self.timeline
+        self.timeline.plan_button.configure(state="disabled")
+        self.browse_source_btn.configure(command=self.browse_selection)
+        self.edit_buttons[1].configure(command=self.split_selection)
+        t=self.timeline
+        t.action_bar.pack_forget()
+        for button,label in ((t.zoom_buttons["Zoom in"],"+"),(t.zoom_buttons["Zoom out"],"−"),
+                             (t.file_steps[0],"‹"),(t.file_steps[1],"›")):
+            button.configure(text=label,width=3)
+        t.zoom_selection.pack_forget()
+        menu_button=ttk.Menubutton(t.toolbar,text="Shoot actions")
+        menu_button.pack(side="right",padx=3)
+        self.action_menu=tk.Menu(menu_button,tearoff=False)
+        menu_button.configure(menu=self.action_menu)
+        self.quick_actions=[]
+        for original in (self.edit_buttons[1],self.browse_source_btn):
+            button=ttk.Button(t.toolbar,text=original.cget("text"),command=original.invoke,state="disabled")
+            button.pack(side="right",padx=2)
+            self.quick_actions.append((button,original))
+        more_actions=(self.edit_buttons[0],self.edit_buttons[2],t.plan_button,t.zoom_selection)
+        for button in more_actions:
+            self.action_menu.add_command(label=button.cget("text"),command=button.invoke)
+        def sync_menu():
+            for n,button in enumerate(more_actions):
+                self.action_menu.entryconfigure(n,state="disabled" if button.instate(["disabled"]) else "normal")
+        self.action_menu.configure(postcommand=sync_menu)
+        def review_hint(*_):
+            value=t.caption if t.selected or t.hot or not self.scope.get() else self.scope
+            self.bottom_hint.configure(textvariable=value)
+        t.caption.trace_add("write",review_hint)
+        self.scope.trace_add("write",review_hint)
+        review_hint()
+        self.minimum_binding = self.timeline.master.bind("<Configure>",self.set_window_minimum,add=True)
+
+    def set_window_minimum(self,event):
+        # Reserve both panes' controls and two rows even at the smallest window size.
+        t = self.timeline
+        panes = t.master
+        plan = self.folder_flow.master
+        if event.height < 100 or self.root.winfo_height() < event.height:
+            return
+        panes.unbind("<Configure>",self.minimum_binding)
+        outside = self.root.winfo_height()-event.height
+        chrome = t.winfo_reqheight()-t.plot.winfo_reqheight()
+        plan_min = plan.winfo_reqheight()-self.folder_flow.winfo_reqheight()+54
+        self.root.minsize(min(self.root.winfo_screenwidth(),t.toolbar.winfo_reqwidth()+60),
+                          outside+chrome+plan_min+88)
+
+    def update_selection(self):
+        self.timeline.selected = None
+        self.folder_flow.timeline_selection.clear()
+        super().update_selection()
+        self.update_review_actions()
+        self.timeline.update_navigation()
+
+    def update_review_actions(self):
+        t = self.timeline
+        paths = self.map.paths()
+        can_browse = bool(t.selected or self.map.source in self.map.rows or paths)
+        self.browse_source_btn.configure(state="normal" if can_browse else "disabled")
+        self.timeline.plan_button.configure(state="normal" if t.selected else "disabled")
+        for button,original in self.quick_actions:
+            button.configure(state="disabled" if original.instate(["disabled"]) else "normal")
+
+    def browse_selection(self):
+        if self.busy:
+            return
+        if self.timeline.selected:
+            self.browse_item(self.items[self.timeline.current])
+        elif self.map.source is not None:
+            self.browse_source()
+        elif self.map.destination:
+            paths = self.map.paths()
+            rows = [(x.path,x.match or str(x.when)) for x in self.items if x.path in paths]
+            FileBrowser(self.root,self.map.destination,rows)
+
+    def split_selection(self):
+        if self.busy:
+            return
+        t = self.timeline
+        if t.selected and not self.items[t.current].match:
+            self.split_at(self.items[t.current])
+        else:
+            self.split()
+
+    def browse_item(self, item):
+        timeline = self.timeline
+        if self.busy:
+            return
+        i = timeline.current
+        group = timeline.membership[i]
+        rows = [(self.items[j].path, self.items[j].match or str(self.items[j].when)) for j in group]
+        FileBrowser(self.root,f"{timeline.group_name(i)} · {len(rows):,} files",rows,selected=item.path)
+
+    def show_shoot(self, item):
+        if self.busy:
+            return
+        i = self.timeline.current
+        src,dest,_ = self.timeline.routes[i]
+        self.timeline.select_file(i)
+        node = ("destination",dest) if dest is not None else ("source",src)
+        self.folder_flow.reveal(*node)
+        self.folder_flow.nodes[node][0].focus_set()
+        self.scope.set(" · ".join(self.timeline.group_details(self.timeline.selected,i)))
+
+
 if __name__=="__main__":
     if sys.platform=="win32" and not getattr(sys,"frozen",False):
         # Installed builds receive this context from the executable manifest.
@@ -1155,7 +1294,7 @@ if __name__=="__main__":
     root=tk.Tk()
     if "--smoke-test" in sys.argv:
         root.withdraw()
-        Desk(root)
+        CardDesk(root)
         if getattr(sys,"frozen",False):
             from PIL import Image, ImageTk
             from file_browser import thumbnail
@@ -1171,7 +1310,7 @@ if __name__=="__main__":
             assert user32.AreDpiAwarenessContextsEqual(ctypes.c_void_p(context),ctypes.c_void_p(-4)), "Expected per-monitor DPI awareness V2"
         root.destroy()
     else:
-        desk=Desk(root)
+        desk=CardDesk(root)
         root.mainloop()
         if desk.updates and not (desk.busy and desk.worker.is_alive()):
             try:
