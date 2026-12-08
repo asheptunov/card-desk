@@ -354,6 +354,7 @@ class FolderFlowView(ttk.Frame):
         left = pad + body_width
         right = width - left
         self.body_edges = left, right
+        self.folder_bounds = pad, right + body_width
         largest = max([1, *(len(rows) for rows in m.rows.values()),
                        *(m.incoming[d] + m.existing.get(d, 0) for d in m.destinations)])
         scale = self.canvas.winfo_fpixels("54p") / largest
@@ -634,19 +635,17 @@ class FolderFlowView(ttk.Frame):
             self.pulse_timer = self.after(max(1, round(1000*(5.0-elapsed))), self.pulse_frame)
             return
         progress = elapsed / 2.5
-        bitmap, mask, left, top = self.pulse_surface
-        width, height = bitmap.size
+        mask, left, top = self.pulse_surface
+        width, height = mask.size
         radius = max(12, width // 4)
         center = round(progress * (width + 2*radius)) - radius
         x1, x2 = max(0, center-radius), min(width, center+radius)
         if x2 > x1:
             box = (x1, 0, x2, height)
-            stripe = bitmap.crop(box)
             gradient = Image.new("L", (x2-x1, 1))
             gradient.putdata([round(105*(1-abs(x-center)/radius)**2) for x in range(x1, x2)])
-            shine = Image.composite(Image.new("RGB", stripe.size, "white"), stripe,
-                                    gradient.resize(stripe.size))
-            stripe.paste(shine, mask=mask.crop(box))
+            stripe = Image.new("RGBA", (x2-x1, height), "white")
+            stripe.putalpha(ImageChops.multiply(gradient.resize(stripe.size), mask.crop(box)))
             image = ImageTk.PhotoImage(stripe, master=self.canvas)
             layer = self.canvas.find_withtag("pulse")
             if layer:
@@ -655,6 +654,7 @@ class FolderFlowView(ttk.Frame):
             else:
                 self.canvas.create_image(left+x1, top, image=image, anchor="nw", tags="pulse")
             self.pulse_image = image
+            self.canvas.tag_raise("pulse")
             self.canvas.tag_raise("decoration")
         self.pulse_timer = self.after(30, self.pulse_frame)
 
@@ -736,7 +736,14 @@ class FolderFlowView(ttk.Frame):
             mask = ImageChops.lighter(mask, reveal)
         bitmap = bitmap.resize((width, height), Image.Resampling.LANCZOS)
         if mask is not None:
-            mask = mask.resize(bitmap.size, Image.Resampling.LANCZOS)
+            gutter_mask = mask.resize(bitmap.size, Image.Resampling.LANCZOS)
+            start, end = self.folder_bounds
+            mask = Image.new("L", (end-start, height))
+            for route in self.pulse_routes:
+                a, b, c, e = self.curves[route]
+                mask.paste(255, (0, round(a-top), left-start, round(c-top)))
+                mask.paste(255, (right-start, round(b-top), end-start, round(e-top)))
+            mask.paste(gutter_mask, (left-start, 0))
         duration = self.transition_duration
         self.stop_transition()
         origin = left, top
@@ -796,7 +803,7 @@ class FolderFlowView(ttk.Frame):
         self.canvas.tag_raise("smooth")
         self.canvas.tag_raise("decoration")
         if self.pulse_start is not None and mask is not None:
-            self.pulse_surface = bitmap, mask, left, top
+            self.pulse_surface = mask, self.folder_bounds[0], top
             if self.pulse_timer is not None:
                 self.after_cancel(self.pulse_timer)
             self.pulse_frame()
