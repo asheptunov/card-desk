@@ -2,12 +2,14 @@
 from collections import Counter, defaultdict
 
 from filmstrip import capture_clusters
-from folder_map import FOUND_COLOR, folder_bands
+from folder_map import FOUND_COLOR, folder_bands, section_identity
 
 
 class WebReview:
     def __init__(self, model, full_height=72, min_band=20/3):
         self.items = model.items
+        self.model = model
+        self.extra_paths = defaultdict(list)
         self.members = defaultdict(list)
         self.identities = {}
         self.keys = {}
@@ -22,8 +24,11 @@ class WebReview:
                 node = side, name
                 self._register(f"{side}-{i}", node)
                 height = heights[node]
-                for _, color, _, h in endings[node]:
-                    ends.append(dict(side=side, node=i, y=height, h=h, color=color))
+                for count, color, label, h in endings[node]:
+                    key = f"end-{len(ends)}"
+                    self._register(key,section_identity(side,name,color))
+                    ends.append(dict(side=side, node=i, y=height, h=h, color=color,
+                                     key=key, label=f"{count:,} {label}"))
                     height += h
                 title = str(name) if str(name) != "." else model.root.name or "Source"
                 folders[side].append(dict(name=title, summary=model.summary(side, name), height=height))
@@ -70,6 +75,13 @@ class WebReview:
                 self.members[self.keys["destination", dest]].append(i)
             if route in route_ids:
                 self.members[self.keys[route]].append(i)
+            elif dest is None:
+                self.members[self.keys[source,None,"unlinked"]].append(i)
+        for source,rows in model.rows.items():
+            for path,status in rows:
+                if status == "Unsupported file type":
+                    self.extra_paths[self.keys["source",source]].append(path)
+                    self.extra_paths[self.keys[source,None,"unsupported"]].append(path)
         self.scene = dict(folders=folders, routes=[r for _, r in routes], ends=ends, shoots=shoots,
                           start=first.isoformat() + "Z" if first else None,
                           seconds=max(1, (self.items[-1].when - first).total_seconds()) if first else 1,
