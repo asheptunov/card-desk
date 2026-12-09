@@ -14,7 +14,7 @@ import tempfile
 import time
 import tkinter as tk
 from collections import defaultdict, deque
-from concurrent.futures import Future, wait
+from concurrent.futures import CancelledError, Future, wait
 from itertools import islice
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -111,11 +111,12 @@ def date_taken(path, labels=None):
     return datetime.fromtimestamp(path.stat().st_mtime), "file time"
 
 
-def entries(folder):
+def entries(folder, check=lambda:None):
     pending=[folder]
     while pending:
         with os.scandir(pending.pop()) as listing:
             for entry in listing:
+                check()
                 if entry.name.startswith(".") or entry.is_symlink():
                     continue
                 if entry.is_dir(follow_symlinks=False):
@@ -143,14 +144,17 @@ def background_reader(workers=1):
         result=Future()
         jobs.put((result,fn,args))
         return result
-    for _ in range(workers):
-        threading.Thread(target=work,daemon=True).start()
+    threads=[threading.Thread(target=work,daemon=True) for _ in range(workers)]
+    for thread in threads:
+        thread.start()
     try:
         yield submit
     finally:
         stopped.set()
         for _ in range(workers):
             jobs.put(None)
+        for thread in threads:
+            thread.join()
 
 
 def read_ahead(fn, paths):
@@ -198,23 +202,24 @@ class Item:
     labels: dict = None
 
 
-def scan(card, brick, progress, layout=DEFAULT_LAYOUT, existing_counts=None, first_captures=None):
+def scan(card, brick, progress, layout=DEFAULT_LAYOUT, existing_counts=None, first_captures=None, check=lambda:None):
     card, brick = card.resolve(), brick.resolve()
     if card == brick or card in brick.parents or brick in card.parents:
         raise ValueError("Choose separate source and destination folders that do not contain one another.")
     if not card.is_dir() or not brick.is_dir():
         raise ValueError("Reconnect or choose both source and destination folders.")
-    with ComparisonCache() as cache, background_reader() as submit:
-        return scan_drives(card,brick,progress,submit,cache,layout,existing_counts,first_captures)
+    with ComparisonCache(check=check) as cache, background_reader() as submit:
+        return scan_drives(card,brick,progress,submit,cache,layout,existing_counts,first_captures,check)
 
 
-def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,first_captures=None):
+def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,first_captures=None, check=lambda:None):
     card_status=("Finding files",0,None)
     def prepare_card():
         nonlocal card_status
-        files=sorted(Path(e.path) for r in roots(card,layout) for e in entries(r))
+        files=sorted(Path(e.path) for r in roots(card,layout) for e in entries(r,check))
         media_times={}
         def read_date(p):
+            check()
             if p.suffix.lower()[1:] in layout.media:
                 labels={}
                 return (*date_taken(p,labels),labels)
@@ -238,7 +243,7 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
         name = root.relative_to(brick)
         progress(f"Searching {name}",0,None)
         if root.is_dir():
-            for i,entry in enumerate(entries(root),1):
+            for i,entry in enumerate(entries(root,check),1):
                 if i % 100 == 0:
                     progress(f"Searching {name} ({i:,} files found)",i,None)
                 p=Path(entry.path)
@@ -260,6 +265,7 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
                 columns = {row[1] for row in db.execute("pragma table_info(seen)")}
                 location = "path" if "path" in columns else "NULL"
                 for size, sha, path in db.execute(f"select size,sha,{location} from seen"):
+                    check()
                     history[size].add(sha)
                     if path and staged_sizes.get(brick/path) == size:
                         remembered_paths[sha] = brick/path
@@ -274,8 +280,10 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
         # Prefer a verified staging match so the preview can link its shoot.
         paths.sort(key=lambda candidate: candidate not in staged_sizes)
         for other in paths:
+            check()
             named[size, other.name.casefold()].append(other)
     def matches(item, other):
+        check()
         if not item.sha and other not in hashes:
             brick_hash=submit(cache.digest,other)
             item.sha=cache.digest(item.path)
@@ -286,6 +294,7 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
             item.sha = cache.digest(item.path)
         return hashes[other] == item.sha
     def prepare_item(p):
+        check()
         ext = p.suffix.lower()[1:]
         if ext not in (*layout.media, *layout.sidecars):
             return None
@@ -327,6 +336,7 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
                     if item.size not in samples:
                         by_prefix = defaultdict(list)
                         for j,other in enumerate(candidates,1):
+                            check()
                             if j % 100 == 0:
                                 progress(scan_status,i-1,len(files))
                             by_prefix[sample(other)].append(other)
@@ -372,7 +382,7 @@ def folder_name(name):
     return name
 
 
-def copy_verified(item, folder, advance=lambda n:None, submit=None):
+def copy_verified(item, folder, advance=lambda n:None, submit=None, check=lambda:None):
     source = item.path
     current = source.stat()
     if (current.st_size,current.st_mtime_ns)!=(item.size,item.stamp):
@@ -391,14 +401,15 @@ def copy_verified(item, folder, advance=lambda n:None, submit=None):
                 or (item.sha and item.sha != expected) or digest(pending,advance,hash_worker)!=expected):
             raise IOError(f"Verification failed: {source}")
         os.utime(pending, ns=(current.st_atime_ns,item.stamp))
-        return publish(pending,folder,source,expected,item.size)
+        return publish(pending,folder,source,expected,item.size,check)
     finally:
         pending.unlink(missing_ok=True)
 
 
-def publish(pending,folder,source,expected,size):
+def publish(pending,folder,source,expected,size,check=lambda:None):
     n = 1
     while True:
+        check()
         name = source.name if n==1 else f"{source.stem}-{n}{source.suffix}"
         target = folder/name
         try:
@@ -422,7 +433,7 @@ def publish(pending,folder,source,expected,size):
                     os.close(fd)
             return expected,target
         except FileExistsError:
-            if target.is_file() and target.stat().st_size==size and digest(target)==expected:
+            if target.is_file() and target.stat().st_size==size and digest(target,lambda _:check())==expected:
                 return expected,target
             n += 1
 
@@ -447,20 +458,21 @@ def families(group, layout=DEFAULT_LAYOUT):
     return result.values()
 
 
-def family_folder(folder,unit):
+def family_folder(folder,unit,check=lambda:None):
     if len(unit)==1:
         return folder
     # Preserve exact companion filenames when a camera reuses a clip/RAW number.
     candidate=folder
     number=1
     while True:
+        check()
         for item in unit:
             existing=candidate/item.path.name
             if existing.exists():
                 if not existing.is_file() or existing.stat().st_size!=item.size:
                     break
-                item.sha=item.sha or digest(item.path)
-                if digest(existing)!=item.sha:
+                item.sha=item.sha or digest(item.path,lambda _:check())
+                if digest(existing,lambda _:check())!=item.sha:
                     break
         else:
             candidate.mkdir(exist_ok=True)
@@ -488,17 +500,17 @@ def import_lock(brick):
         yield
 
 
-def ingest(brick,items,groups,progress,partial=False,layout=DEFAULT_LAYOUT):
+def ingest(brick,items,groups,progress,partial=False,layout=DEFAULT_LAYOUT,check=lambda:None):
     stage = inside(brick,layout.staging)
     plan = [(folder_name(name), group) for name,group in groups]
     needed = sum(item.size for _,group in plan for item in group)
     if needed and needed > available(brick,layout) and not partial:
         raise IOError("There isn’t enough space for every file. Free up space or choose “Import what fits”.")
     with import_lock(brick):
-        return import_plan(brick,stage,plan,items,needed,partial,progress,layout)
+        return import_plan(brick,stage,plan,items,needed,partial,progress,layout,check)
 
 
-def import_plan(brick,stage,plan,items,needed,partial,progress,layout):
+def import_plan(brick,stage,plan,items,needed,partial,progress,layout,check=lambda:None):
     stage.mkdir(parents=True,exist_ok=True)
     count = 0
     skipped = 0
@@ -512,6 +524,7 @@ def import_plan(brick,stage,plan,items,needed,partial,progress,layout):
         def remember(sha,item,location):
             db.execute("insert or ignore into seen values (?,?,?)",(sha,item.size,str(location)))
         for item in items:
+            check()
             if item.match:
                 remember(item.sha,item,item.match)
         db.commit()
@@ -529,7 +542,7 @@ def import_plan(brick,stage,plan,items,needed,partial,progress,layout):
                     progress(f"Copying and verifying · {skipped:,} deferred for space",processed,2*needed)
                     continue
                 folder.mkdir(exist_ok=True)
-                dest=family_folder(folder,companions.get(unit[0].path,unit))
+                dest=family_folder(folder,companions.get(unit[0].path,unit),check)
                 for item in unit:
                     def advance(n):
                         nonlocal processed
@@ -537,7 +550,7 @@ def import_plan(brick,stage,plan,items,needed,partial,progress,layout):
                         progress(f"Copying and verifying {count+1:,} of up to {total:,} · {item.path.name}",processed,2*needed)
                     advance(0)
                     try:
-                        sha,target = copy_verified(item,dest,advance,submit)
+                        sha,target = copy_verified(item,dest,advance,submit,check)
                     except OSError as error:
                         if error.errno==errno.ENOSPC or getattr(error,"winerror",0) in (39,112):
                             raise IOError(f"Destination ran out of space. {count:,} files verified. Free space and preview again.") from error
@@ -737,6 +750,8 @@ class Desk:
             finally:
                 self.confirming_close=False
         self.stopping.set()
+        if self.progress_window is not None:
+            self.cancel_requested.set()
         self.root.withdraw()
         if self.busy:
             # Give the worker a brief chance to unwind its file and database handles.
@@ -969,14 +984,29 @@ class Desk:
         self.meter.pack(fill="x",pady=8)
         self.meter.start(24)
         ttk.Label(panel,textvariable=self.eta_text).pack(side="left")
+        cancel_requested=self.cancel_requested=threading.Event()
+        action="import" if importing else "preview"
+        def cancel(*_):
+            cancel_requested.set()
+            self.status.set(f"Cancelling {action}…")
+            cancel_button.state(["disabled"])
+            self.background_cancel.state(["disabled"])
+            return "break"
+        self.background_cancel=ttk.Button(self.preview.master,text=f"Cancel {action}",command=cancel)
+        attach_hint(self.background_cancel,f"Esc to cancel {action}")
+        self.background_cancel.bind("<Escape>",cancel,add=True)
         def background(*_):
             win.grab_release()
             win.withdraw()
-            self.root.focus_set()
+            self.background_cancel.pack(side="left",before=self.preview)
+            self.background_cancel.focus_set()
         hide=ttk.Button(panel,text="Run in background",command=background)
         hide.pack(side="right")
+        cancel_button=ttk.Button(panel,text=f"Cancel {action}",command=cancel)
+        cancel_button.pack(side="right",padx=4)
+        attach_hint(cancel_button,f"Esc to cancel {action}")
         win.protocol("WM_DELETE_WINDOW",background)
-        win.bind("<Escape>",background)
+        win.bind("<Escape>",cancel)
         win.update_idletasks()
         win.geometry(f"+{max(0,self.root.winfo_rootx()+(self.root.winfo_width()-win.winfo_width())//2)}"
                      f"+{max(0,self.root.winfo_rooty()+(self.root.winfo_height()-win.winfo_height())//2)}")
@@ -986,19 +1016,24 @@ class Desk:
             last=0
             previous=None
             latest=""
+            def check():
+                if cancel_requested.is_set():
+                    raise CancelledError()
             def report(label,completed,total):
                 nonlocal last,previous,latest
                 latest=label
-                if self.stopping.is_set():
-                    raise InterruptedError("Closing Card Desk")
+                check()
                 now=time.monotonic()
                 phase=label.split(" · ")[0] if total is None else label.split(" ")[0]
                 if phase!=previous or now-last>=0.1:
                     self.events.put(("progress",(label,completed,total,phase,now)))
                     previous,last=phase,now
             try:
-                result=fn(report)
+                check()
+                result=fn(report,check)
                 self.events.put(("done",(done,result)))
+            except CancelledError:
+                self.events.put(("cancelled",action))
             except Exception as error:
                 if not self.stopping.is_set():
                     details=record_error(error,"Import" if importing else "Preview",
@@ -1016,6 +1051,8 @@ class Desk:
         while not self.events.empty():
             kind,data=self.events.get()
             if kind=="progress":
+                if self.cancel_requested.is_set():
+                    continue
                 label,n,total,phase,observed=data
                 self.eta.observe(phase,n,total,observed)
                 self.status.set(label)
@@ -1049,8 +1086,14 @@ class Desk:
                 self.meter.stop()
                 self.progress_window.destroy()
                 self.progress_window=None
+                self.background_cancel.destroy()
                 self.preview.config(state="normal")
-                if kind=="error":
+                if kind=="cancelled":
+                    self.clear()
+                    self.status.set("Import cancelled. Preview again to resume from verified files."
+                                    if data=="import" else "Preview cancelled.")
+                    self.preview.focus_set()
+                elif kind=="error":
                     self.clear()
                     self.status.set("Stopped. Preview again to resume from verified files.")
                     self.show_report(data)
@@ -1067,12 +1110,13 @@ class Desk:
         self.clear()
         card,brick=Path(self.card.get()),Path(self.brick.get())
         layout=self.prefs.layout
-        def preview(update):
+        def preview(update,check):
             counts={}
-            items,ignored=scan(card,brick,update,layout,counts)
+            items,ignored=scan(card,brick,update,layout,counts,check=check)
             root=card.resolve()
             excluded=outside_scan(root,roots(root,layout))
             destinations={n:counts.get(n,0) for n in folder_list(inside(brick,layout.staging))}
+            check()
             return items,ignored,excluded,destinations
         self.run(preview,self.scanned)
 
@@ -1311,7 +1355,7 @@ class Desk:
         if self.busy or not self.locations_available(): return
         brick=Path(self.brick.get())
         partial=self.prefs.import_what_fits
-        self.run(lambda update:ingest(brick,self.items,self.groups,update,partial,self.prefs.layout),self.finished,importing=True)
+        self.run(lambda update,check:ingest(brick,self.items,self.groups,update,partial,self.prefs.layout,check),self.finished,importing=True)
 
     def finished(self,result):
         count,skipped=result

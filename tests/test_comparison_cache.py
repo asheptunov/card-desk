@@ -1,13 +1,15 @@
 import hashlib
 import sqlite3
 import tempfile
+import threading
 import unittest
+from concurrent.futures import CancelledError
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
 from card_desk import scan
-from comparison_cache import ComparisonCache, clear_cache
+from comparison_cache import ComparisonCache, clear_cache, full_digest
 
 
 class CacheTests(unittest.TestCase):
@@ -17,6 +19,27 @@ class CacheTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.db = self.root / "cache.sqlite3"
 
+    def test_cancel_preview_during_full_read_then_retry(self):
+        card, library = self.root / "card", self.root / "library"
+        photo, copy = card / "DCIM/large.jpg", library / "Photos/large.jpg"
+        for path in (photo, copy):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"x" * (5 * 1024 * 1024))
+        cancelled = threading.Event()
+        def check():
+            if cancelled.is_set():
+                raise CancelledError()
+        def interrupt(stream, checkpoint):
+            cancelled.set()
+            return full_digest(stream, checkpoint)
+        with patch("comparison_cache.cache_file", return_value=self.db):
+            with patch("comparison_cache.full_digest", side_effect=interrupt), self.assertRaises(CancelledError):
+                scan(card, library, lambda *args: None, check=check)
+            with closing(sqlite3.connect(self.db)) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM checksums").fetchone(), (0,))
+            items, _ = scan(card, library, lambda *args: None)
+            self.assertEqual(items[0].match, str(copy.relative_to(library)))
+
     def test_completed_hash_survives_interrupted_scan(self):
         photo = self.root / "photo.arw"
         photo.write_bytes(b"file" * 10000)
@@ -24,7 +47,7 @@ class CacheTests(unittest.TestCase):
             original = cache.digest(photo)
             raise InterruptedError()
         with ComparisonCache(self.db) as cache:
-            with patch("hashlib.file_digest", side_effect=AssertionError("unexpected full read")):
+            with patch("comparison_cache.full_digest", side_effect=AssertionError("unexpected full read")):
                 self.assertEqual(cache.digest(photo), original)
             self.assertEqual(cache.hits, 1)
         # Even if filesystem metadata is identical, changed sampled bytes invalidate the entry.
@@ -46,7 +69,7 @@ class CacheTests(unittest.TestCase):
             with patch("comparison_cache.cache_file", return_value=self.db):
                 return scan(card, brick, lambda *args: None)[0][0]
         self.assertTrue(preview().match)
-        with patch("hashlib.file_digest", side_effect=AssertionError("unexpected full read")):
+        with patch("comparison_cache.full_digest", side_effect=AssertionError("unexpected full read")):
             self.assertTrue(preview().match)
         saved.unlink()
         self.assertFalse(preview().match)
@@ -55,7 +78,7 @@ class CacheTests(unittest.TestCase):
             db.execute("INSERT INTO seen VALUES (?,?)",
                        (photo.stat().st_size, hashlib.sha256(photo.read_bytes()).hexdigest()))
         clear_cache(self.db)
-        with patch("hashlib.file_digest", wraps=hashlib.file_digest) as read:
+        with patch("comparison_cache.full_digest", wraps=full_digest) as read:
             self.assertEqual(preview().match, "import history")
             read.assert_called_once()
 

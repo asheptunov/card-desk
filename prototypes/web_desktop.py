@@ -3,6 +3,7 @@ import base64
 import io
 import sys
 import threading
+from concurrent.futures import CancelledError
 from functools import lru_cache
 from pathlib import Path
 
@@ -38,6 +39,7 @@ class ReviewAPI:
         self._lock = threading.Lock()
         self._decoders = threading.BoundedSemaphore(2)
         self._closed = threading.Event()
+        self._cancel = threading.Event()
         self._window = None
         self._review = None
         self._version = 0
@@ -74,7 +76,7 @@ class ReviewAPI:
 
     def state(self, seen):
         with self._lock:
-            result = dict(locations=self._locations.copy(), busy=self._busy, message=self._message,
+            result = dict(locations=self._locations.copy(), busy=self._busy, cancelling=self._cancel.is_set(), message=self._message,
                           version=self._version, switchable=self._switch is not None)
             if seen != self._version:
                 result.update(scene=self._review.scene if self._review else None, remap=self._remap)
@@ -92,28 +94,40 @@ class ReviewAPI:
             if self._busy or not all(self._locations.values()):
                 return
             self._busy = True
+            self._cancel.clear()
             self._message = "Finding files…"
             source, destination = (Path(self._locations[k]) for k in ("source", "destination"))
             self._reset()
             self._thumbnails = lru_cache(maxsize=128)(_jpeg)
         threading.Thread(target=self._scan, args=(source, destination), daemon=True).start()
 
+    def cancel_scan(self):
+        with self._lock:
+            if self._busy:
+                self._cancel.set()
+                self._message = "Cancelling scan…"
+
     def _scan(self, source, destination):
+        def check():
+            if self._closed.is_set() or self._cancel.is_set():
+                raise CancelledError()
+
         def progress(message, done, total):
-            if self._closed.is_set():
-                raise InterruptedError()
             with self._lock:
+                check()
                 self._message = message
 
         counts = {}
 
         def publish(items, ignored, excluded, names):
+            check()
             existing = {name: counts.get(name, 0) for name in names}
             groups = shoot_groups(items, existing)
             model = FolderMap(source, items, groups, ignored, excluded,
                               existing, self._layout.staging)
             review = WebReview(model)
             with self._lock:
+                check()
                 self._remap = review.remap(self._review) if self._review else {}
                 self._review = review
                 self._groups = groups
@@ -126,7 +140,7 @@ class ReviewAPI:
             # The scanner inventories the destination before delivering its first captures.
             def first(items):
                 publish(items, [], [], counts)
-            items, ignored = scan(source, destination, progress, self._layout, counts, first)
+            items, ignored = scan(source, destination, progress, self._layout, counts, first, check=check)
             excluded = outside_scan(source, roots(source, self._layout))
             names = folder_list(inside(destination, self._layout.staging))
             publish(items, ignored, excluded, names)
@@ -135,12 +149,19 @@ class ReviewAPI:
                        if items else "No supported captures found in the configured source folders.")
             if ignored:
                 message += f" · {len(ignored):,} unsupported"
+        except CancelledError:
+            message = "Scan cancelled."
         except Exception as error:
             with self._lock:
                 self._reset()
             message = f"Scan stopped. {error}"
         finally:
             with self._lock:
+                if self._cancel.is_set():
+                    self._reset()
+                    self._inventory = None
+                    self._cancel.clear()
+                    message = "Scan cancelled."
                 self._busy = False
                 self._message = message
 
@@ -300,7 +321,7 @@ def create_window(api):
     window = webview.create_window("Card Desk · WebGL trial", html=desktop_page(),
                                    width=1280, height=880, min_size=(640, 480),
                                    background_color="#f6f8f8", text_select=True)
-    window.expose(api.choose, api.state, api.start_scan, api.files, api.photo, api.open_classic,
+    window.expose(api.choose, api.state, api.start_scan, api.cancel_scan, api.files, api.photo, api.open_classic,
                   api.actions, api.dialog, api.dialog_photo, api.edit)
     api._window = window
     window.events.closed += api._closed.set
