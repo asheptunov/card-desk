@@ -15,7 +15,45 @@ from review import Timeline, attach_hint
 from timeline_navigation import ViewMotion, ruler, tick_interval, wheel_steps
 
 
+def bind_context_menu(widget, callback, keyboard=True):
+    widget.bind("<<ContextMenu>>",callback)
+    if widget.tk.call("tk","windowingsystem")=="aqua":
+        widget.bind("<Control-Button-1>",callback)
+    if keyboard:
+        widget.bind("<Shift-F10>",callback)
+        widget.bind("<Menu>",callback)
+
+def capture_clusters(model):
+    clusters = []
+    routes = []
+    latest = {}
+    for i, item in enumerate(model.items):
+        dest = model.target.get(item.path) or model.matched_target.get(item.path)
+        kind = "found" if item.match else "copy"
+        route = (item.path.parent.relative_to(model.root), dest, kind)
+        routes.append(route)
+        key = dest, item.match == "import history"
+        cluster = latest.get(key)
+        if cluster is None or (dest is None and item.when - model.items[cluster[-1]].when > timedelta(minutes=60)):
+            cluster = []
+            clusters.append(cluster)
+            latest[key] = cluster
+        cluster.append(i)
+    return routes, clusters
+
+
 class FilmstripFlow(FolderFlowView):
+    def add_node(self, side, key, title, summary):
+        super().add_node(side,key,title,summary)
+        button=self.nodes[side,key][0]
+        def menu(event):
+            target = side,key
+            if event.type == tk.EventType.KeyPress and self.hover and len(self.hover)==3:
+                if self.hover[0 if side=="source" else 1] == key:
+                    target = self.hover
+            return self.timeline.desk.map_menu(event,target)
+        bind_context_menu(button,menu)
+
     def set_hover(self, target):
         old = self.hover
         super().set_hover(target)
@@ -172,6 +210,16 @@ class CaptureTimeline(Timeline):
             self.move_view(0,self.span)
         return "break"
 
+    def fit_selection(self):
+        if not self.selected:
+            return super().fit_selection()
+        start = self.items[self.selected[0]].when
+        end = self.items[self.selected[-1]].when
+        if self.day.get() != "All dates" and start.date() != end.date():
+            self.day.set("All dates")
+            self.fit()
+        self.show_interval(start,max(1,(end-start).total_seconds()))
+
     def xview(self,mode,value,unit=None):
         if self.visible:
             if mode == "moveto":
@@ -241,23 +289,8 @@ class CaptureTimeline(Timeline):
         self.flow.timeline_selection.clear()
         self.flow.timeline_hover.clear()
         model = self.desk.map
-        self.clusters = []
-        self.membership = {}
-        self.routes = []
-        latest = {}
-        for i, item in enumerate(items):
-            dest = model.target.get(item.path) or model.matched_target.get(item.path)
-            kind = "found" if item.match else "copy"
-            route = (item.path.parent.relative_to(root), dest, kind)
-            self.routes.append(route)
-            key = dest, item.match == "import history"
-            cluster = latest.get(key)
-            if cluster is None or (dest is None and item.when - items[cluster[-1]].when > timedelta(minutes=60)):
-                cluster = []
-                self.clusters.append(cluster)
-                latest[key] = cluster
-            cluster.append(i)
-            self.membership[i] = cluster
+        self.routes, self.clusters = capture_clusters(model)
+        self.membership = {i: cluster for cluster in self.clusters for i in cluster}
         self.capture_seconds = [(item.when-items[0].when).total_seconds() for item in items]
         self.cluster_found = {cluster[0]:all(self.routes[i][2]=="found" for i in cluster)
                               for cluster in self.clusters}

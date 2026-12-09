@@ -18,11 +18,7 @@ In **Settings**, choose which source subfolders to scan (or enter `.` for the wh
 
 ### Search progress during preview
 
-“Searching Photos” counts files as Card Desk lists the destination archive. The count starts again for the staging folder. The number of files in each tree becomes known only when the search finishes. For example, in a test with 1 MiB of photo data, one archive held a single file and another held 256 files. The second search reported 100 and 200 files found while the first finished before the first count update.
-
-Drive fullness includes files outside those folders. Even within one folder, listing a large video takes one directory entry, just like listing a small photo. Dividing file sizes by used drive space therefore cannot tell how much search work remains. A previous preview's count could give a rough estimate for a stable library, but adding or removing a shoot can invalidate it. Counting first would require a second walk and leave the first walk with the same unknown total.
-
-For a single-pass preview, the files-found count is the available measure during search. Once the source inventory is ready, Card Desk can show progress against a known file count and estimate time from the recent processing rate. Source preparation also overlaps the destination search, and the amount of duplicate checking depends on the matches found. Averaging the stage percentages would therefore give an unreliable estimate of time remaining for the whole preview.
+Card Desk searches the source and destination at the same time. Each search estimates time left from the space used on that drive and the recent rate of finding file bytes. The source counts files in the configured camera folders. The destination counts media and sidecar bytes across the archive and staging folders. One countdown below the progress bar shows the longer remaining search time. When one search finishes, it follows the remaining drive. Unrelated files on a drive can make its estimate too long, especially when you select a folder on a larger disk. If drive usage is unavailable, the file count still updates.
 
 ## Review shoots
 
@@ -30,7 +26,11 @@ After a preview, the **Timeline** shows capture density and the proposed shoot w
 
 Source and destination folders appear together above the timeline. Each outline encloses one folder. The flat ends of the bands show file counts. Hover anywhere along a band or over a section without a connection to see its count and status. Colored bands follow files to copy, and gray bands connect files already found in a shoot folder. Gray sections that end at a folder represent other existing files or source matches with no known shoot. Sand-colored sections show unsupported files. Hover over a folder heading to trace its bands, or over a band to see its endpoints. Click a heading or band to keep it selected and inspect its files. Click the map background or press Esc while the map has focus to clear the selection. With animations enabled, a pulse travels across the selected bands every five seconds. With the selection cleared, it follows all files to copy. Small bands have a minimum thickness so they remain easy to select. With a folder heading focused, use the up and down arrows to preview its bands and Enter to select. **Zoom to selection** fits those captures. **Clear selection** shows the full plan again.
 
-Use **Shoot actions → Change folder** to give the selected files a new folder or add them to another shoot. **Browse files** shows the source selection. **View contents** opens files already in an existing destination or the incoming files for a new one. Supported photos and embedded camera previews open inside Card Desk. **Open file** uses the usual app for that file type.
+Right-click a capture to open **Shoot actions** for its shoot. **Split shoot** opens with that capture selected as the start of the second shoot. **Change folder** assigns incoming files to another folder. **Browse source files** shows the files on the card in the current selection. When the destination folder already exists, **Browse destination folder** shows the files on the library drive, including earlier imports.
+
+In the folder map, right-click a heading, a ribbon, or a section inside a folder to act on those files. Choose **Zoom to selection** or use Ctrl + 9 (⌘ + 9 on macOS) to fit that part of the map vertically. Right-click the background in either pane for its zoom controls. Use Shift + F10 to open a menu from the keyboard. On a focused folder heading, use ↑ or ↓ to target a band first.
+
+Supported photos and embedded camera previews open inside Card Desk. **Open file** uses the usual app for that file type.
 
 ## Comparison cache
 
@@ -46,10 +46,26 @@ Failed previews, imports, and interface callbacks save a local report. Use **Set
 
 ## Development and releases
 
-Run `python card_desk.py` with Python 3.12 and Tk. Install Pillow for antialiased ribbons and image previews. Source checkouts leave updates to the developer. Run `python -m unittest discover -s tests` for the offline tests.
+From the checkout you want to test, run `python run_card_desk.py` with Python 3.12, Tk and Pillow. The launcher checks startup and renders a sample JPEG before opening the app. Run `python run_card_desk.py --check` for the timeline and folder map interaction checks, and `python -m unittest discover -s tests` for the offline unit tests.
+
+For a standalone prototype, install the packaging dependencies in the same interpreter with `python -m pip install PyInstaller==6.22.3 certifi Pillow`, then run `python run_card_desk.py --build`. The launcher builds in a fresh directory under `dist/`, smoke-tests the executable and prints its path.
+
+Track differences between Classic and WebGL in the [renderer parity checklist](RENDERER_PARITY.md). Update it with every renderer change as described in the [repository guidance](AGENTS.md).
 
 To test hover performance with 6,000 sample captures and 144 ribbons, run `python -m prototypes.hover_benchmark`. Add `--interactive` to explore the same sample in Card Desk. Open [the WebGL prototype](prototypes/gpu_preview.html) locally in a browser to compare the linked charts. **Measure hover** times input handling, GPU drawing and the interval between animation callbacks. A separate pass waits for a rendered pixel to come back from the GPU.
 
 To compare a real card, run `python -m prototypes.gpu_preview`, preview the source, then choose **Open GPU preview**. This opens a read-only snapshot of the chart in your browser. Folder names, counts and capture times go into a local temporary file that Card Desk removes when the prototype launcher closes.
+
+The **standalone Windows trial** embeds these charts in WebView2. Install `pywebview==6.2.1` and Pillow, then run `python -m prototypes.web_desktop`. Choose **Source**, **Destination**, and **Scan folders**. Connected folders and scan settings from Card Desk are used as defaults. Select a folder, ribbon, or shoot to browse its source files and photo thumbnails. On longer scans, an initial group of checked captures becomes available while the scan continues.
+
+Right-click a shoot, folder, ribbon or section to browse files or edit the WebGL preview. Use **Shoot actions** for the same timeline commands. Each window owns its plan. To import, choose **Open classic view** and review the assignments in that window. Choose **Open WebGL view** to return. Use **Alt + V** to switch from either window. A newly opened view starts with the same folder choices and its own preview. Returning to an open view preserves its scan, selections, zoom and edits. You can close either window independently. From a Windows checkout with the trial dependencies installed, `python card_desk.py` starts in Classic. The bundled trial starts in WebGL by default, or in Classic with `--classic`.
+
+Use `python run_card_desk.py --webgl --check` for both renderer interaction checks. Use `python run_card_desk.py --webgl --build` for a smoke-tested standalone Windows trial.
+
+To bundle the trial directly on Windows with PyInstaller installed, run the following from the checkout. Keep the generated executable and its `_internal` folder together. The machine running it needs the Microsoft Edge WebView2 Runtime. Pass `--smoke-test` to exercise the embedded charts, scan a temporary card, and check thumbnail loading and keyboard selection.
+
+```powershell
+python -m PyInstaller --windowed --onedir --paths . --name "Card Desk WebGL Trial" --manifest packaging/windows.manifest --add-data "prototypes/gpu_preview.html:prototypes" --add-data "prototypes/web_desktop.html:prototypes" prototypes/web_desktop.py
+```
 
 Set `VERSION` in `updates.py`, commit, tag the commit `vX.Y.Z`, and push the tag. The release workflow builds Windows x64, macOS arm64, and macOS x64, installs each package, smoke-tests the installed app, and publishes all three assets. Creating a new tag from the release page also triggers the tag push. To rebuild a previously tagged version with a newer packaging recipe, use Run workflow and enter its existing version tag. Branch pushes and pull requests do not run release CI.

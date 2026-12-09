@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, font, messagebox, simpledialog, ttk
-from filmstrip import CaptureTimeline, FilmstripFlow
+from filmstrip import CaptureTimeline, FilmstripFlow, bind_context_menu
 from timeline_navigation import TimelinePanes
 from updates import Updates
 from intake_settings import Layout, Preferences, device, inside
@@ -32,6 +32,7 @@ from dataclasses import replace
 from comparison_cache import ComparisonCache, clear_cache
 from diagnostics import open_local, record_error, report_folder
 from safe_eject import eject_drive
+from renderer_switch import ViewSwitch
 
 
 BLOCK = 4 * 1024 * 1024
@@ -181,7 +182,7 @@ def roots(card, layout=DEFAULT_LAYOUT):
         if p is not None:
             result.append(p)
     if not result:
-        raise ValueError("No configured source folders found. Choose another source or open Settings.")
+        raise ValueError("No configured source folders found. Choose another source or change the source folders in Card Desk settings.")
     return [p for p in dict.fromkeys(result) if not any(q in p.parents for q in result)]
 
 
@@ -197,28 +198,67 @@ class Item:
     labels: dict = None
 
 
-def scan(card, brick, progress, layout=DEFAULT_LAYOUT, existing_counts=None):
+def scan(card, brick, progress, layout=DEFAULT_LAYOUT, existing_counts=None, first_captures=None, search_times=None):
     card, brick = card.resolve(), brick.resolve()
     if card == brick or card in brick.parents or brick in card.parents:
         raise ValueError("Choose separate source and destination folders that do not contain one another.")
     if not card.is_dir() or not brick.is_dir():
         raise ValueError("Reconnect or choose both source and destination folders.")
     with ComparisonCache() as cache, background_reader() as submit:
-        return scan_drives(card,brick,progress,submit,cache,layout,existing_counts)
+        return scan_drives(card,brick,progress,submit,cache,layout,existing_counts,first_captures,search_times)
 
 
-def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None):
+def drive_used(path):
+    try:
+        return shutil.disk_usage(path).used
+    except OSError:
+        return 0
+
+
+def search_status(name, count, size, used):
+    files = f"{count:,} {'file' if count == 1 else 'files'} found"
+    if not used:
+        return f"Searching {name} · {files}", count, None
+    percent = min(99, 100 * size // used)
+    estimate = "<1" if size and percent == 0 else str(percent)
+    return f"Searching {name} · estimated {estimate}% ({files})", percent, 100
+
+
+def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,first_captures=None,search_times=None):
     card_status=("Finding files",0,None)
     def prepare_card():
         nonlocal card_status
-        files=sorted(Path(e.path) for r in roots(card,layout) for e in entries(r))
+        used = drive_used(card)
+        card_status = search_status("source", 0, 0, used)
+        size = 0
+        files = []
+        last = time.monotonic()
+        if search_times:
+            search_times.observe("Source", 0, used, last)
+        for root in roots(card, layout):
+            for entry in entries(root):
+                files.append(Path(entry.path))
+                if used:
+                    try:
+                        size += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        used = 0
+                now = time.monotonic()
+                if len(files) % 100 == 0 or now - last >= 0.2:
+                    card_status = search_status("source", len(files), size, used)
+                    if search_times:
+                        search_times.observe("Source", size, used, now)
+                    last = now
+        if search_times:
+            search_times.finish("Source")
+        files.sort()
         media_times={}
         def read_date(p):
             if p.suffix.lower()[1:] in layout.media:
                 labels={}
                 return (*date_taken(p,labels),labels)
         for i,(p,metadata) in enumerate(read_ahead(read_date,files),1):
-            card_status=(f"Reading dates {(i-1)*100//len(files)}% ({i-1:,} of {len(files):,} files)",i-1,len(files))
+            card_status=(f"Reading dates · {(i-1)*100//len(files)}% ({i-1:,} of {len(files):,} files)",i-1,len(files))
             if metadata is not None:
                 media_times[p]=media_times[(p.parent,p.stem.lower())]=metadata
         card_status=("File dates read",len(files),len(files))
@@ -231,15 +271,24 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None):
     ignored = []
     index_roots = [inside(brick, n) for n in (layout.archive, layout.staging) if n]
     stage=index_roots[-1]
+    used_bytes = drive_used(brick)
+    found_bytes = files_found = 0
+
+    def report_search(name):
+        now = time.monotonic()
+        if search_times:
+            search_times.observe("Destination", found_bytes, used_bytes, now)
+        progress(*search_status(name, files_found, found_bytes, used_bytes))
+        return now
+
     for root in dict.fromkeys(index_roots):
         if any(parent in root.parents for parent in index_roots):
             continue
         name = root.relative_to(brick)
-        progress(f"Searching {name}",0,None)
+        last_report = report_search(name)
         if root.is_dir():
-            for i,entry in enumerate(entries(root),1):
-                if i % 100 == 0:
-                    progress(f"Searching {name} ({i:,} files found)",i,None)
+            for entry in entries(root):
+                files_found += 1
                 p=Path(entry.path)
                 if existing_counts is not None and p.is_relative_to(stage):
                     relative=p.relative_to(stage)
@@ -248,9 +297,16 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None):
                         existing_counts[shoot]=existing_counts.get(shoot,0)+1
                 if p.suffix.lower()[1:] in (*layout.media, *layout.sidecars):
                     size = entry.stat(follow_symlinks=False).st_size
+                    found_bytes += size
                     sizes[size].append(p)
                     if p.is_relative_to(stage):
                         staged_sizes[p] = size
+                if files_found % 100 == 0 or time.monotonic() - last_report >= 0.2:
+                    last_report = report_search(name)
+    if search_times:
+        search_times.finish("Destination")
+    noun = "file" if files_found == 1 else "files"
+    progress(f"Search complete · {files_found:,} {noun} found", 100, 100)
     if (brick/DB).exists():
         # A hot journal may need SQLite's normal rollback recovery after a crash.
         mode = "rw" if (brick/(DB+"-journal")).exists() else "ro"
@@ -298,8 +354,10 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None):
         if item.size in history or named.get((item.size,p.name.casefold())):
             item.sha = cache.digest(p)
         return item
+    early = []
+    preview_time = time.monotonic() + 0.25
     for i,(p,item) in enumerate(read_ahead(prepare_item,files),1):
-        scan_status=f"Scanning {(i-1)*100//len(files)}% ({i-1:,} of {len(files):,} files)"
+        scan_status=f"Scanning · {(i-1)*100//len(files)}% ({i-1:,} of {len(files):,} files)"
         progress(scan_status,i-1,len(files))
         if item is None:
             ignored.append(str(p.relative_to(card)))
@@ -333,6 +391,12 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None):
                             item.match = str(other.relative_to(brick))
                             break
         items.append(item)
+        # Sidecar decisions can still change during the final family pass.
+        if first_captures and p.suffix.lower()[1:] in layout.media:
+            early.append(item)
+            if i < len(files) and (len(early) == 48 or time.monotonic() >= preview_time):
+                first_captures(sorted(early, key=lambda x: (x.when, x.path.name)))
+                first_captures = None
     progress(f"Scanning complete ({len(files):,} files)",len(files),len(files))
     for unit in families(items,layout):
         if any(not i.match and i.path.suffix.lower()[1:] in layout.media for i in unit):
@@ -340,6 +404,18 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None):
                 if i.path.suffix.lower()[1:] in layout.sidecars:
                     i.match=""
     return sorted(items,key=lambda x:(x.when,x.path.name)), ignored
+
+
+def shoot_groups(items, destinations):
+    days = defaultdict(list)
+    for item in items:
+        if not item.match:
+            days[item.when.date().isoformat()].append(item)
+    groups = []
+    for day, group in days.items():
+        existing = [name for name in destinations if name == day or name.startswith(day + "-")]
+        groups.append((existing[0] if len(existing) == 1 else day, group))
+    return groups
 
 
 def folder_name(name):
@@ -535,6 +611,9 @@ class PhaseETA:
         self.total=None
 
     def observe(self,phase,done,total,now):
+        if phase == "Searching":
+            # Inventory ETAs use per-drive byte samples, not rounded percentages.
+            total = None
         if phase!=self.phase or (self.samples and done<self.samples[-1][1]):
             self.samples.clear()
         self.phase,self.total=phase,total
@@ -545,16 +624,24 @@ class PhaseETA:
             while len(self.samples)>2 and self.samples[1][0]<=now-30:
                 self.samples.popleft()
 
-    def label(self,now):
-        if not self.samples or not self.total:
-            return ""
+    def remaining_seconds(self,now):
+        if len(self.samples)<3 or not self.total:
+            return None
         start,baseline=self.samples[0]
         latest,done=self.samples[-1]
-        if done>=self.total:
+        if done>=self.total or latest-start<3 or now-latest>15:
+            return None
+        return max(1,round((self.total-done)*(now-start)/(done-baseline)))
+
+    def label(self,now):
+        if not self.samples or not self.total or self.samples[-1][1]>=self.total:
             return ""
-        if len(self.samples)<3 or latest-start<3 or now-latest>15:
-            return "Estimating…"
-        seconds=max(1,round((self.total-done)*(now-start)/(done-baseline)))
+        return self.format_remaining(self.remaining_seconds(now))
+
+    @staticmethod
+    def format_remaining(seconds):
+        if seconds is None:
+            return "Estimating time left…"
         if seconds<60:
             return f"About {seconds}s left"
         minutes=round(seconds/60)
@@ -564,12 +651,36 @@ class PhaseETA:
         return f"About {hours}h {minutes}m left"
 
 
+class SearchTimes:
+    """Track concurrent inventories using bytes found on each volume."""
+    def __init__(self):
+        self.estimates = {}
+        self.lock = threading.Lock()
+
+    def observe(self, drive, size, used, now):
+        with self.lock:
+            if drive not in self.estimates:
+                self.estimates[drive] = PhaseETA()
+            self.estimates[drive].observe(drive, size, used if used > size else None, now)
+
+    def finish(self, drive):
+        with self.lock:
+            self.estimates.pop(drive, None)
+
+    def label(self, now):
+        with self.lock:
+            if not any(eta.total for eta in self.estimates.values()):
+                return ""
+            remaining = [eta.remaining_seconds(now) for eta in self.estimates.values()]
+            return PhaseETA.format_remaining(None if None in remaining else max(remaining))
+
+
 class Desk:
     workspace_type = ttk.Panedwindow
     timeline_type = Timeline
     flow_type = FolderFlowView
-    enable_updates = True
-    def __init__(self,root):
+    enable_updates = not Path(__file__).with_name("prototype-build").is_file()
+    def __init__(self,root,switch=None,allow_updates=True):
         self.root=root
         self.events=queue.Queue()
         self.groups=[]
@@ -592,13 +703,23 @@ class Desk:
         root.geometry(f"{min(px(1100),root.winfo_screenwidth())}x{min(px(900),root.winfo_screenheight()-px(80))}")
         frame=ttk.Frame(root,padding=px(20))
         frame.pack(fill="both",expand=True)
-        self.prefs=Preferences.load()
+        self.prefs=switch.preferences() if switch else Preferences.load()
         locations=ttk.Frame(frame)
         locations.pack(fill="x",pady=3)
         locations.columnconfigure((0,1),weight=1,uniform="locations")
         self.card=self.location(locations,"source","Source","Photos and videos are scanned from this card or folder.")
         self.brick=self.location(locations,"destination","Destination","New shoots are copied here. The import and archive folders are checked for duplicates.")
         ttk.Button(locations,text="Settings…",command=self.edit_settings).grid(row=0,column=2,padx=(8,0))
+        if switch and switch.available():
+            def open_webgl():
+                try:
+                    switch.open(self.card.get(), self.brick.get(), self.prefs.destination_device)
+                except OSError as error:
+                    messagebox.showerror("Couldn’t open WebGL view", str(error), parent=root)
+            other = ttk.Button(locations, text="Open WebGL view", command=open_webgl)
+            other.grid(row=0, column=3, padx=(8, 0))
+            attach_hint(other, "Alt + V to open the WebGL view")
+            root.bind("<Alt-v>", lambda _: (other.invoke(), "break")[1])
         self.restart_requested = False
         self.updates = None
         self.status=tk.StringVar(value="Choose a source and destination, then preview.")
@@ -678,7 +799,7 @@ class Desk:
         ttk.Button(bar,text="Clear selection",command=self.reset_selection).pack(side="right",padx=6)
         self.bottom_hint=ttk.Label(bar,textvariable=self.scope,width=1,anchor="center")
         self.bottom_hint.pack(side="left",expand=True,fill="x")
-        if self.enable_updates and getattr(sys,"frozen",False):
+        if self.enable_updates and allow_updates and getattr(sys,"frozen",False):
             self.updates=Updates(root,bar,self.restart_to_update,lambda:self.busy)
         self.ignored=[]
         root.after(100,self.poll)
@@ -751,6 +872,7 @@ class Desk:
         self.busy=True
         self.eta=PhaseETA()
         self.update_eject_buttons()
+        self.search_times = SearchTimes()
         self.preview.state(["disabled"])
         self.importer.state(["disabled"])
         self.status.set(f"Ejecting {key} drive…")
@@ -923,6 +1045,7 @@ class Desk:
         self.update_eject_buttons()
         card,library=self.card.get(),self.brick.get()
         self.eta=PhaseETA()
+        self.search_times = SearchTimes()
         self.importing=importing
         self.preview.config(state="disabled")
         self.importer.config(state="disabled")
@@ -937,7 +1060,7 @@ class Desk:
         self.meter=ttk.Progressbar(panel,maximum=100,length=420,mode="indeterminate")
         self.meter.pack(fill="x",pady=8)
         self.meter.start(24)
-        ttk.Label(panel,textvariable=self.eta_text).pack(side="left")
+        ttk.Label(panel,textvariable=self.eta_text,justify="left").pack(side="left")
         def background(*_):
             win.grab_release()
             win.withdraw()
@@ -1026,7 +1149,8 @@ class Desk:
                 else:
                     fn,result=data
                     fn(result)
-        self.eta_text.set(self.eta.label(time.monotonic()) if self.busy else "")
+        now = time.monotonic()
+        self.eta_text.set((self.search_times.label(now) or self.eta.label(now)) if self.busy else "")
         self.root.after(120,self.poll)
 
     def start_scan(self):
@@ -1038,7 +1162,7 @@ class Desk:
         layout=self.prefs.layout
         def preview(update):
             counts={}
-            items,ignored=scan(card,brick,update,layout,counts)
+            items,ignored=scan(card,brick,update,layout,counts,search_times=self.search_times)
             root=card.resolve()
             excluded=outside_scan(root,roots(root,layout))
             destinations={n:counts.get(n,0) for n in folder_list(inside(brick,layout.staging))}
@@ -1047,15 +1171,9 @@ class Desk:
 
     def scanned(self,result):
         self.items,self.ignored,self.excluded,self.destinations=result
-        days=defaultdict(list)
-        for item in self.items:
-            if item.match: continue
-            days[item.when.date().isoformat()].append(item)
+        self.groups = shoot_groups(self.items, self.destinations)
         stage=inside(Path(self.brick.get()),self.prefs.layout.staging)
         self.folder_panel.configure(text=str(stage))
-        for day,group in days.items():
-            existing=[name for name in self.destinations if name==day or name.startswith(day+"-")]
-            self.groups.append((existing[0] if len(existing)==1 else day,group))
         self.refresh()
         matched=sum(bool(i.match) for i in self.items)
         self.status.set(f"{len(self.items)-matched:,} new  ·  {matched:,} already imported or found  ·  {len(self.ignored)} unsupported")
@@ -1117,7 +1235,7 @@ class Desk:
         self.scope.set(caption if s is not None or d is not None else "")
         self.timeline.highlight(m.paths())
         self.browse_source_btn.configure(state="normal" if s in m.rows else "disabled")
-        editable = d in m.incoming and m.band != "found" and (s is None or d in m.flows.get(s, {}))
+        editable = bool(m.incoming[d]) and m.band in (None,"copy") and (s is None or d in m.flows.get(s, {}))
         for btn,enabled in zip(self.edit_buttons,(editable,editable,d is not None)):
             btn.configure(state="normal" if enabled else "disabled")
 
@@ -1131,7 +1249,7 @@ class Desk:
         if self.busy or self.map.source is None: return
         m=self.map
         rows=m.rows.get(m.source,[])
-        if m.destination:
+        if m.destination or m.band:
             paths=m.paths()
             rows=[(p,status) for p,status in rows if p in paths]
         FileBrowser(self.root,str(m.source),rows)
@@ -1210,6 +1328,8 @@ class Desk:
                 else:
                     self.assign(i,new)
             win.destroy()
+            self.folder_flow.nodes["destination",new][0].focus_set()
+        win.bind("<Escape>",lambda _:win.destroy())
         field.bind("<Return>",save)
         def browse():
             viewer=FileBrowser(win,name,[(x.path,str(x.when)) for x in subset])
@@ -1256,6 +1376,9 @@ class Desk:
             self.groups[i:i+1]=[(name,g[:k]),(new,g[k:])]
             self.assign(i+1,new)
             win.destroy()
+            self.folder_flow.nodes["destination",new][0].focus_set()
+        box.focus_set()
+        win.bind("<Escape>",lambda _:win.destroy())
         def preview():
             selection=box.curselection()
             selected=g[selection[0]].path if selection else g[0].path
@@ -1297,11 +1420,13 @@ class CardDesk(Desk):
     timeline_type = CaptureTimeline
     flow_type = FilmstripFlow
 
-    def __init__(self, root):
-        super().__init__(root)
+    def __init__(self, root, switch=None, allow_updates=True):
+        super().__init__(root, switch, allow_updates)
         self.timeline.desk = self
         self.timeline.flow = self.folder_flow
         self.folder_flow.timeline = self.timeline
+        bind_context_menu(self.timeline.plot,self.timeline_menu)
+        bind_context_menu(self.folder_flow.canvas,self.map_menu)
         self.timeline.plan_button.configure(state="disabled")
         self.browse_source_btn.configure(command=self.browse_selection)
         self.edit_buttons[1].configure(command=self.split_selection)
@@ -1313,20 +1438,13 @@ class CardDesk(Desk):
         t.zoom_selection.pack_forget()
         menu_button=ttk.Menubutton(t.toolbar,text="Shoot actions")
         menu_button.pack(side="right",padx=3)
-        self.action_menu=tk.Menu(menu_button,tearoff=False)
+        self.browse_source_btn.configure(text="Browse source files…")
+        self.edit_buttons[2].configure(text="Browse destination folder…")
+        self.action_menu=self.review_menu(menu_button,"timeline",include_actions=True)
         menu_button.configure(menu=self.action_menu)
-        self.quick_actions=[]
-        for original in (self.edit_buttons[1],self.browse_source_btn):
-            button=ttk.Button(t.toolbar,text=original.cget("text"),command=original.invoke,state="disabled")
-            button.pack(side="right",padx=2)
-            self.quick_actions.append((button,original))
-        more_actions=(self.edit_buttons[0],self.edit_buttons[2],t.plan_button,t.zoom_selection)
-        for button in more_actions:
-            self.action_menu.add_command(label=button.cget("text"),command=button.invoke)
-        def sync_menu():
-            for n,button in enumerate(more_actions):
-                self.action_menu.entryconfigure(n,state="disabled" if button.instate(["disabled"]) else "normal")
-        self.action_menu.configure(postcommand=sync_menu)
+        self.timeline_background=self.review_menu(t.plot,"timeline",include_actions=False)
+        self.map_actions=self.review_menu(self.folder_flow,"map",include_actions=True)
+        self.map_background=self.review_menu(self.folder_flow,"map",include_actions=False)
         def review_hint(*_):
             value=t.caption if t.selected or t.hot or not self.scope.get() else self.scope
             self.bottom_hint.configure(textvariable=value)
@@ -1334,6 +1452,84 @@ class CardDesk(Desk):
         self.scope.trace_add("write",review_hint)
         review_hint()
         self.minimum_binding = self.timeline.master.bind("<Configure>",self.set_window_minimum,add=True)
+
+    def review_menu(self,parent,pane,include_actions):
+        menu=tk.Menu(parent,tearoff=False)
+        def populate():
+            menu.delete(0,"end")
+            def add_button(button,label=None):
+                menu.add_command(label=label or button.cget("text"),command=button.invoke,
+                                 state="disabled" if self.busy or button.instate(["disabled"]) else "normal")
+            t=self.timeline
+            if include_actions:
+                for button in (self.browse_source_btn,self.edit_buttons[0],self.edit_buttons[1]):
+                    add_button(button)
+                if self.map and self.map.destination in self.destinations:
+                    add_button(self.edit_buttons[2])
+                if pane=="timeline":
+                    add_button(t.plan_button)
+                menu.add_separator()
+            if pane=="timeline":
+                add_button(t.zoom_selection)
+                for label,button in t.zoom_buttons.items():
+                    add_button(button,label)
+            else:
+                flow=self.folder_flow
+                menu.add_command(label="Zoom to selection",command=flow.fit_selection,
+                                 state="normal" if not self.busy and flow.selection_extents() else "disabled")
+                for button in self.map_zoom_buttons:
+                    add_button(button)
+        menu.configure(postcommand=populate)
+        return menu
+
+    def timeline_menu(self,event):
+        if self.busy:
+            return "break"
+        t=self.timeline
+        selected=bool(t.selected)
+        if event.type != tk.EventType.KeyPress:
+            selected=False
+            if t.layer.get() in t.shoot_views:
+                hit=t.hit(event)
+                if hit:
+                    t.select_file(t.pointed_file(event,hit[1]))
+                    selected=True
+            elif t.ranges:
+                row=int(t.plot.canvasy(event.y)//t.row_height)
+                left,right=t.bounds
+                points=t.ranges.get(row,())
+                if points and left<=event.x<=right:
+                    x,i=min(((left+(right-left)*offset/t.width,i) for offset,i in points),
+                            key=lambda point:abs(point[0]-event.x))
+                    if abs(x-event.x)<=7:
+                        t.select_file(i)
+                        selected=True
+        return self.post_review_menu(event,self.action_menu if selected else self.timeline_background)
+
+    def map_menu(self,event,target=None):
+        if self.busy:
+            return "break"
+        flow=self.folder_flow
+        if target is None and event.type != tk.EventType.KeyPress:
+            target=flow.hit_targets.get(flow.hit_item(event))
+        if target:
+            if len(target)==3:
+                self.choose_flow(*target)
+            else:
+                side,key=target
+                self.choose_flow(key if side=="source" else None,key if side=="destination" else None,None)
+        keyboard_selection = event.type == tk.EventType.KeyPress and flow.selection_extents()
+        return self.post_review_menu(event,self.map_actions if target or keyboard_selection else self.map_background)
+
+    def post_review_menu(self,event,menu):
+        widget=event.widget
+        widget.focus_set()
+        if event.type == tk.EventType.KeyPress:
+            x,y=widget.winfo_rootx()+8,widget.winfo_rooty()+8
+        else:
+            x,y=event.x_root,event.y_root
+        menu.tk_popup(x,y)
+        return "break"
 
     def set_window_minimum(self,event):
         # Reserve both panes' controls and two rows even at the smallest window size.
@@ -1359,11 +1555,15 @@ class CardDesk(Desk):
     def update_review_actions(self):
         t = self.timeline
         paths = self.map.paths()
-        can_browse = bool(t.selected or self.map.source in self.map.rows or paths)
+        can_browse = bool(t.selected or paths)
         self.browse_source_btn.configure(state="normal" if can_browse else "disabled")
         self.timeline.plan_button.configure(state="normal" if t.selected else "disabled")
-        for button,original in self.quick_actions:
-            button.configure(state="disabled" if original.instate(["disabled"]) else "normal")
+        self.edit_buttons[1].configure(state="normal" if not self.edit_buttons[0].instate(["disabled"])
+                                       and self.map.incoming[self.map.destination]>1 else "disabled")
+        if t.selected:
+            t.zoom_selection.configure(state="normal")
+            if self.items[t.current].match:
+                self.edit_buttons[1].configure(state="disabled")
 
     def browse_selection(self):
         if self.busy:
@@ -1407,7 +1607,7 @@ class CardDesk(Desk):
         self.scope.set(" · ".join(self.timeline.group_details(self.timeline.selected,i)))
 
 
-if __name__=="__main__":
+def run_classic(*, trial=False):
     if sys.platform=="win32" and not getattr(sys,"frozen",False):
         # Installed builds receive this context from the executable manifest.
         ctypes.windll.user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
@@ -1415,13 +1615,12 @@ if __name__=="__main__":
     if "--smoke-test" in sys.argv:
         root.withdraw()
         CardDesk(root)
-        if getattr(sys,"frozen",False):
-            from PIL import Image, ImageTk
-            from file_browser import thumbnail
-            with tempfile.TemporaryDirectory() as temp:
-                sample_photo=Path(temp)/"sample.jpg"
-                Image.new("RGB",(32,24)).save(sample_photo)
-                assert ImageTk.PhotoImage(thumbnail(sample_photo),master=root).width()==32
+        from PIL import Image, ImageTk
+        from file_browser import thumbnail
+        with tempfile.TemporaryDirectory() as temp:
+            sample_photo=Path(temp)/"sample.jpg"
+            Image.new("RGB",(32,24)).save(sample_photo)
+            assert ImageTk.PhotoImage(thumbnail(sample_photo),master=root).width()==32
         root.update_idletasks()
         if sys.platform=="win32":
             user32=ctypes.windll.user32
@@ -1430,10 +1629,18 @@ if __name__=="__main__":
             assert user32.AreDpiAwarenessContextsEqual(ctypes.c_void_p(context),ctypes.c_void_p(-4)), "Expected per-monitor DPI awareness V2"
         root.destroy()
     else:
-        desk=CardDesk(root)
+        desk=CardDesk(root, ViewSwitch("webgl"), allow_updates=not trial)
         root.mainloop()
         if desk.updates and not (desk.busy and desk.worker.is_alive()):
             try:
                 desk.updates.install_on_quit(restart=desk.restart_requested)
             except (OSError, ValueError) as error:
                 messagebox.showerror("Update could not start", str(error))
+
+
+if __name__ == "__main__":
+    if "--webgl" in sys.argv:
+        from prototypes.web_desktop import run_web
+        run_web()
+    else:
+        run_classic()

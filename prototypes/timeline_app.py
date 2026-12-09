@@ -272,6 +272,57 @@ if __name__ == "__main__":
         assert not flow.canvas.find_withtag("pulse")
         timeline.fit_view()
         assert timeline.width == timeline.span and timeline.view_motion.target is None
+        # Exercise the posted menus without entering a platform-native menu event loop.
+        from unittest.mock import patch
+        def posted_menu(widget, x, y, expected):
+            with patch.object(expected, "tk_popup") as popup:
+                widget.event_generate("<<ContextMenu>>",x=round(x),y=round(y))
+                popup.assert_called_once()
+            root.tk.call(expected.cget("postcommand"))
+            return {expected.entrycget(n,"label"):n for n in range(expected.index("end")+1)
+                    if expected.type(n)=="command"}
+
+        panes.sash_place(0,0,panes.winfo_height()//2)
+        root.update()
+        timeline.fit()
+        last = timeline.boxes[0][3][1]
+        labels = posted_menu(timeline.plot,last[0],timeline.boxes[0][2]+10,desk.action_menu)
+        assert timeline.current == last[1]
+        desk.action_menu.invoke(labels["Split shoot…"])
+        dialog = next(w for w in root.winfo_children() if isinstance(w,tk.Toplevel))
+        box = next(w for w in dialog.winfo_children() if isinstance(w,tk.Listbox))
+        assert box.curselection() == (last[1],)
+        dialog.destroy()
+        labels = posted_menu(timeline.plot,1,1,desk.timeline_background)
+        assert "Zoom to selection" in labels and "Split shoot…" not in labels
+
+        desk.items[0].match = str(Path(desk.prefs.layout.staging)/"Existing"/"old.jpg")
+        desk.groups = [("Portraits",desk.items[1:])]
+        desk.destinations = {"Existing":2}
+        desk.ignored = ["notes.txt"]
+        desk.refresh()
+        root.update()
+        for route, (a,b,c,e) in flow.curves.items():
+            x = sum(flow.body_edges)/2
+            labels = posted_menu(flow.canvas,x,(a+b+c+e)/4-flow.canvas.canvasy(0),desk.map_actions)
+            assert (desk.map.source,desk.map.destination,desk.map.band)==route
+            assert desk.map_actions.entrycget(labels["Change folder…"],"state")==("normal" if route[2]=="copy" else "disabled")
+            assert ("Browse destination folder…" in labels)==(route[2]=="found")
+        for target,item in flow.sections.items():
+            left,top,right,bottom = flow.canvas.coords(item)
+            labels = posted_menu(flow.canvas,(left+right)/2,(top+bottom)/2-flow.canvas.canvasy(0),desk.map_actions)
+            assert desk.map.band==target[2]
+            if target[2]=="unsupported":
+                assert desk.map.paths()=={desk.map.root/"notes.txt"}
+        source_key = next(iter(desk.map.sources))
+        labels = posted_menu(flow.nodes["source",source_key][0],4,4,desk.map_actions)
+        assert desk.map.source==source_key and desk.map.destination is None and desk.map.band is None
+        labels = posted_menu(flow.canvas,1,1,desk.map_background)
+        desk.map_background.invoke(labels["Zoom to selection"])
+        assert flow.zoom_scale>1 and timeline.width==timeline.span
+        _,top,bottom = flow.selection_extents()[0]
+        assert flow.canvas.canvasy(0)-2 <= top <= bottom <= flow.canvas.canvasy(flow.canvas.winfo_height())+2
+
 
         # Interrupt a fade, then compare both the CPU surface and the photo
         # actually handed to Tk with an independently composed destination.

@@ -216,6 +216,19 @@ class FolderMap:
         self.destination=None
         self.band=None
 
+    def summary(self, side, key):
+        if side == "destination":
+            incoming = self.incoming[key]
+            return f"{COPY_LABEL} · {incoming:,}" if incoming else f"Existing · {self.existing.get(key, 0):,}"
+        total = len(self.rows.get(key, ()))
+        if self.flows.get(key):
+            return f"{COPY_LABEL} · {sum(self.flows[key].values()):,}"
+        if self.found[key] and self.found[key] == total:
+            return f"{FOUND_LABEL} · {total:,}"
+        if key in self.excluded:
+            return "Outside scan"
+        return "1 file" if total == 1 else f"{total:,} files"
+
     def choose(self,side,key):
         self.band=None
         if side=="source":
@@ -234,14 +247,25 @@ class FolderMap:
         if self.source is None and self.destination is None:
             return None
         if self.destination is not None:
+            if self.band == "unmatched":
+                return set()
             mappings = {"copy": self.target, "found": self.matched_target}
             selected = (mappings[self.band],) if self.band else mappings.values()
             return {p for mapping in selected for p, name in mapping.items() if name == self.destination
                     and (self.source is None or p.parent == self.root / self.source)}
-        return {p for p,_ in self.rows.get(self.source,())}
+        rows = self.rows.get(self.source,())
+        if self.band == "unsupported":
+            return {p for p,status in rows if status == "Unsupported file type"}
+        if self.band == "unlinked":
+            return {p for p,status in rows if p not in self.matched_target and status.startswith("Already found")}
+        return {p for p,_ in rows}
 
     def caption(self):
         s,d=self.source,self.destination
+        if self.band in ("unmatched","unlinked","unsupported"):
+            label = {"unmatched":"Unmatched destination files","unlinked":"Already found · no linked folder",
+                     "unsupported":"Unsupported files"}[self.band]
+            return f"{s if s is not None else d} · {label}"
         if s is not None and d is not None:
             counts = []
             if self.band != "found" and self.flows[s][d]:
@@ -256,6 +280,41 @@ class FolderMap:
         if d is not None:
             return f"{d} · {self.existing.get(d,0):,} existing · {self.incoming[d]:,} incoming"
         return ""
+
+
+def section_identity(side, key, color):
+    if side == "destination":
+        return None,key,"unmatched"
+    return key,None,"unsupported" if color == UNSUPPORTED_COLOR else "unlinked"
+
+
+def folder_bands(m, full_height, min_band):
+    """Size the two ends of each ribbon independently of the chart renderer."""
+    largest = max([1, *(len(rows) for rows in m.rows.values()),
+                   *(m.incoming[d] + m.existing.get(d, 0) for d in m.destinations)])
+    scale = full_height / largest
+    dest_order = {d: i for i, d in enumerate(m.destinations)}
+    routes = []
+    heights = Counter()
+    ends = {}
+    for s in m.sources:
+        copies = m.flows.get(s, {})
+        found = m.matched_flows.get(s, {})
+        for d in sorted(copies.keys() | found.keys(), key=dest_order.__getitem__):
+            for kind, count, dest_count in (("copy", copies.get(d, 0), copies.get(d, 0)),
+                                            ("found", found.get(d, 0), m.matched_weights.get(s, {}).get(d, 0))):
+                if count:
+                    h1, h2 = max(min_band, count * scale), max(min_band, dest_count * scale)
+                    routes.append((s, d, kind, h1, h2))
+                    heights["source", s] += h1
+                    heights["destination", d] += h2
+        ends["source", s] = [(m.found[s] - sum(found.values()), FOUND_COLOR, "already found · no linked folder"),
+                             (m.unsupported[s], UNSUPPORTED_COLOR, "unsupported")]
+    for d in m.destinations:
+        ends["destination", d] = [(m.existing.get(d, 0) - m.linked_existing[d], FOUND_COLOR, "unmatched")]
+    ends = {key: [(n, color, label, max(min_band, n * scale)) for n, color, label in parts if n]
+            for key, parts in ends.items()}
+    return routes, heights, ends
 
 
 class FolderFlowView(ttk.Frame):
@@ -308,7 +367,7 @@ class FolderFlowView(ttk.Frame):
         self.measure_count = lru_cache(maxsize=2048)(self.count_font.measure)
         self.heading_width = self.font_signature = None
         self.canvas = tk.Canvas(self, height=115, borderwidth=0, highlightthickness=0,
-                                background="#f6f8f8", takefocus=False)
+                                background="#f6f8f8", takefocus=True)
         # A native label can stack above the folder buttons embedded in the canvas.
         self.count_tip = tk.Label(self.canvas, background="#fffef8", foreground="#203236",
                                   highlightbackground="#87989c", highlightthickness=1,
@@ -358,6 +417,7 @@ class FolderFlowView(ttk.Frame):
         modifier = "Command" if sys.platform == "darwin" else "Control"
         for key,factor in (("plus",2),("equal",2),("KP_Add",2),("minus",.5),("KP_Subtract",.5),("0",0)):
             widget.bind(f"<{modifier}-{key}>",lambda _,f=factor:self.zoom(f))
+        widget.bind(f"<{modifier}-9>",lambda _:self.fit_selection())
 
     def zoom_wheel(self, event):
         return self.zoom(2**max(-4,min(4,-wheel_steps(event)/3)),
@@ -402,6 +462,46 @@ class FolderFlowView(ttk.Frame):
         self.yview("scroll", 2 * wheel_steps(event), "units")
         return "break"
 
+    def selection_extents(self):
+        m = self.model
+        if m is None:
+            return []
+        route = m.source,m.destination,m.band
+        if route in self.sections:
+            _,top,_,bottom = self.canvas.coords(self.sections[route])
+            return [("source" if m.source is not None else "destination",top,bottom)]
+        if route in self.curves:
+            a,b,c,e = self.curves[route]
+            return [("source",a,c),("destination",b,e)]
+        return [(side,self.canvas.coords(self.nodes[side,key][1])[1]-1,self.node_bottom[side,key])
+                for side,key in (("source",m.source),("destination",m.destination)) if (side,key) in self.nodes]
+
+    def fit_selection(self):
+        extents = self.selection_extents()
+        if not extents:
+            return
+        self.zoom_motion.cancel()
+        height = self.canvas.winfo_height()
+        # Headings and gaps stay fixed. Only the colored distance above each endpoint scales.
+        endpoints = [(y,sum(max(0,min(y,b)-a) for a,b in self.band_extents[side]))
+                     for side,top,bottom in extents for y in (top,bottom)]
+        def bounds(scale):
+            points = [y+colored*(scale/self.zoom_scale-1) for y,colored in endpoints]
+            return min(points),max(points)
+        low,high = 1.,8.
+        for _ in range(12):
+            mid = (low+high)/2
+            top,bottom = bounds(mid)
+            if bottom-top <= height-12:
+                low = mid
+            else:
+                high = mid
+        top,bottom = bounds(low)
+        self.zoom_scale = low
+        self.layout()
+        self.canvas.yview_moveto(max(0,(top+bottom-height)/2)/self.height)
+        return "break"
+
     def yview(self, mode, value, unit=None):
         self.zoom_motion.cancel()
         if mode == "moveto":
@@ -428,24 +528,11 @@ class FolderFlowView(ttk.Frame):
         self.canvas.delete("all")
         self.edges.clear()
         for folder in model.sources:
-            total = len(model.rows.get(folder, ()))
-            summary = "Outside scan" if folder in model.excluded else self.file_count(total)
-            if model.flows.get(folder):
-                summary = f"{COPY_LABEL} · {sum(model.flows[folder].values()):,}"
-            elif model.found[folder] and model.found[folder] == total:
-                summary = f"{FOUND_LABEL} · {total:,}"
-            self.add_node("source", folder, str(folder if folder.parts else model.root), summary)
+            self.add_node("source", folder, str(folder if folder.parts else model.root), model.summary("source", folder))
         for name in model.destinations:
-            total = model.existing.get(name, 0) + model.incoming[name]
-            incoming = model.incoming[name]
-            summary = f"{COPY_LABEL} · {incoming:,}" if incoming else f"Existing · {total:,}"
-            self.add_node("destination", name, name, summary)
+            self.add_node("destination", name, name, model.summary("destination", name))
         self.canvas.yview_moveto(0)
         self.layout()
-
-    @staticmethod
-    def file_count(total):
-        return "1 file" if total == 1 else f"{total:,} files"
 
     def add_node(self, side, key, title, summary):
         self.heading_text[side, key] = title, summary
@@ -485,17 +572,18 @@ class FolderFlowView(ttk.Frame):
 
     def browse_ribbons(self, side, key, step):
         index = 0 if side == "source" else 1
-        routes = [route for route in self.edges if route[index] == key]
+        routes = [route for route in (*self.edges,*self.sections) if route[index] == key]
         if routes:
             current = routes.index(self.hover) if self.hover in routes else (-1 if step > 0 else 0)
             self.set_hover(routes[(current+step) % len(routes)])
             button, _ = self.nodes[side, key]
-            self.show_count(self.edges[self.hover], button.winfo_x(), button.winfo_y()+button.winfo_height())
+            item = self.edges.get(self.hover) or self.sections[self.hover]
+            self.show_count(item, button.winfo_x(), button.winfo_y()+button.winfo_height())
         return "break"
 
     def activate_focused(self, side, key):
         index = 0 if side == "source" else 1
-        if self.hover in self.edges and self.hover[index] == key:
+        if (self.hover in self.edges or self.hover in self.sections) and self.hover[index] == key:
             self.choose_flow(*self.hover)
         else:
             self.choose_folder(side, key)
@@ -537,6 +625,8 @@ class FolderFlowView(ttk.Frame):
         self.edges.clear()
         self.hit_targets.clear()
         self.node_bottom = {}
+        self.sections = {}
+
         self.folder_backgrounds = []
         self.unlinked_bands = []
         if not self.nodes:
@@ -557,32 +647,9 @@ class FolderFlowView(ttk.Frame):
         right = width - left
         self.body_edges = left, right
         self.folder_bounds = pad, right + body_width
-        largest = max([1, *(len(rows) for rows in m.rows.values()),
-                       *(m.incoming[d] + m.existing.get(d, 0) for d in m.destinations)])
-        scale = self.canvas.winfo_fpixels("54p") * self.zoom_scale / largest
-        min_band = self.canvas.winfo_fpixels("5p") * self.zoom_scale
-
+        routes, heights, ends = folder_bands(m, self.canvas.winfo_fpixels("54p") * self.zoom_scale,
+                                            self.canvas.winfo_fpixels("5p") * self.zoom_scale)
         offsets = {}
-        dest_order = {d: i for i, d in enumerate(m.destinations)}
-        routes = []
-        heights = Counter()
-        ends = {}
-        for s in m.sources:
-            copies = m.flows.get(s, {})
-            found = m.matched_flows.get(s, {})
-            for d in sorted(copies.keys() | found.keys(), key=dest_order.__getitem__):
-                for kind, count, dest_count in (("copy", copies.get(d, 0), copies.get(d, 0)),
-                                                ("found", found.get(d, 0), m.matched_weights.get(s, {}).get(d, 0))):
-                    if count:
-                        h1, h2 = max(min_band, count * scale), max(min_band, dest_count * scale)
-                        routes.append((s, d, kind, h1, h2))
-                        heights["source", s] += h1
-                        heights["destination", d] += h2
-            ends["source", s] = [(m.found[s] - sum(found.values()), FOUND_COLOR, "already found · no linked folder"),
-                                 (m.unsupported[s], UNSUPPORTED_COLOR, "unsupported")]
-        for d in m.destinations:
-            ends["destination", d] = [(m.existing.get(d, 0) - m.linked_existing[d], FOUND_COLOR, "unmatched")]
-
         self.height = 1
         self.band_extents = {"source": [], "destination": []}
         for side, keys, x in (("source", m.sources, pad), ("destination", m.destinations, right)):
@@ -598,16 +665,17 @@ class FolderFlowView(ttk.Frame):
                 y += button.winfo_reqheight()+1
                 offsets[node] = y
                 y += heights[node]
-                for count, color, status in ends[node]:
-                    if count:
-                        bottom = y + max(min_band, count * scale)
-                        section = self.canvas.create_rectangle(x, y, x+body_width, bottom,
-                                                               fill=color, outline="", tags="ink")
-                        self.hit_targets[section] = node
-                        self.unlinked_bands.append((x,y,x+body_width,bottom,color))
-                        self.count_text[section] = f"{count:,} {status}"
-                        self.add_count(section, x, y, body_width, bottom-y, "#182d32")
-                        y = bottom
+                for count, color, status, h in ends[node]:
+                    bottom = y + h
+                    section = self.canvas.create_rectangle(x, y, x+body_width, bottom,
+                                                           fill=color, outline="", tags="ink")
+                    target = section_identity(side,key,color)
+                    self.sections[target] = section
+                    self.hit_targets[section] = target
+                    self.unlinked_bands.append((x,y,x+body_width,bottom,color))
+                    self.count_text[section] = f"{count:,} {status}"
+                    self.add_count(section, x, y, body_width, bottom-y, "#182d32")
+                    y = bottom
                 self.node_bottom[node] = y
                 self.band_extents[side].append((offsets[node],y))
                 shadow = self.canvas.create_rectangle(
@@ -763,6 +831,9 @@ class FolderFlowView(ttk.Frame):
         self.emphasized.clear()
         filtering = any(v is not None for v in selection) or self.hover is not None or bool(self.timeline_selection or self.timeline_hover)
         styles = {}
+        for section,item in self.sections.items():
+            styles[item] = dict(fill=UNSUPPORTED_COLOR if section[2]=="unsupported" else FOUND_COLOR,
+                                outline="#23404c" if section == selection or section == self.hover else "")
         for (src, dest, kind), edge in self.edges.items():
             route = src, dest, kind
             ends = (("source", src), ("destination", dest))

@@ -1,0 +1,340 @@
+<style>
+  main { max-width: 1600px; padding: 16px clamp(12px, 2vw, 32px) 24px }
+  #locations { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto;
+    gap: 12px; align-items: center; margin: 10px 0 4px }
+  .location { display:flex; align-items:center; gap:8px; min-width:0 }
+  .path { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; color:#465c63 }
+  button:hover:enabled { border-color:#206586; background-color:#edf5f4 }
+  .folder:hover:enabled, .shoot:hover:enabled { background-color:transparent }
+  button:disabled { opacity:.55; cursor:default }
+  #scan { background:#176b60; color:white; border-color:#176b60 }
+  #scan:hover:enabled { background:#11584f }
+  #scanMessage { margin:7px 0 12px }
+  #scanMeter { width:min(100%, 420px) }
+  #scanEta { margin:4px 0 8px; min-height:1.4em; white-space:pre-line }
+  #charts { border-top:1px solid #bdcbcc; padding-top:8px }
+  #map { height:clamp(170px, 32vh, 440px) }
+  #gallery { border-top:1px solid #bdcbcc; margin-top:10px; padding-top:5px }
+  #reviewMenu { position:fixed; z-index:5; padding:4px; border:1px solid #97a6ab; border-radius:4px;
+    background:white; box-shadow:0 3px 12px #20343b30; max-height:95vh; overflow:auto }
+  #reviewMenu button { display:block; width:100%; text-align:left; border:0 }
+  #reviewDialog { width:min(38rem,85vw); max-height:85vh; overflow:auto; border:1px solid #97a6ab; border-radius:6px }
+  #reviewDialog select, #reviewDialog input { width:100%; font:inherit; box-sizing:border-box }
+  #reviewDialog img { display:block; max-width:100%; max-height:30vh; margin:8px auto }
+  #reviewDialog footer { display:flex; justify-content:flex-end; gap:8px; margin-top:12px }
+  #paging { display:flex; align-items:center; gap:8px }
+  #files { display:grid; grid-template-columns:repeat(auto-fill,minmax(145px,1fr)); gap:8px;
+    padding:0; list-style:none }
+  #files li { min-width:0; padding:5px; background:white; border:1px solid #cbd6d6; border-radius:5px }
+  .photo { height:84px; display:grid; place-items:center; background:#edf1f1; font-size:12px; color:#465c63 }
+  .photo img { width:100%; height:84px; object-fit:contain }
+  .name { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:3px 2px 0; font-size:13px }
+  @media(max-width:760px) {
+    #locations { grid-template-columns:minmax(0,1fr) auto }
+    .location { grid-column:1 }
+    #scan { grid-column:2; grid-row:1 / span 2 }
+  }
+</style>
+<header><h1>Card Desk</h1><button id="classic" hidden aria-keyshortcuts="Alt+V" title="Alt + V to open the classic view">Open classic view</button></header>
+<div id="locations">
+  <div class="location"><button id="source" disabled title="Alt + S to choose the source" aria-describedby="sourcePath">Source…</button><span class="path" id="sourcePath">Choose a folder</span></div>
+  <div class="location"><button id="destination" disabled title="Alt + D to choose the destination" aria-describedby="destinationPath">Destination…</button><span class="path" id="destinationPath">Choose a folder</span></div>
+  <button id="scan" disabled title="Ctrl + Enter to scan both folders">Scan folders</button>
+</div>
+<p id="scanMessage" role="status">Opening the preview…</p>
+<progress id="scanMeter" max="100" aria-label="Current scan stage" aria-describedby="scanMessage" hidden></progress>
+<p id="scanEta" role="status" hidden></p>
+<!-- gallery -->
+<div id="reviewMenu" role="menu" aria-label="Review actions" hidden></div>
+<dialog id="reviewDialog" aria-labelledby="dialogTitle">
+  <h2 id="dialogTitle"></h2>
+  <label id="filesLabel" for="dialogFiles">Files</label>
+  <select id="dialogFiles" size="7"></select>
+  <img id="dialogPhoto" alt="Selected file preview" hidden>
+  <p id="dialogStatus" role="status"></p>
+  <label id="folderField">Folder name<input id="folderName" list="folderChoices" maxlength="160"></label>
+  <p id="editScope" class="help">Changes apply to this WebGL preview. Scanning again creates a new plan.</p>
+  <datalist id="folderChoices"></datalist>
+  <p id="dialogError" role="alert"></p>
+  <footer><button id="dialogCancel">Close</button><button id="dialogApply">Apply</button></footer>
+</dialog>
+<section id="gallery" aria-labelledby="galleryTitle">
+  <div class="section-title"><h2 id="galleryTitle">Source files</h2>
+    <div id="paging" hidden>
+      <button id="previous" title="Alt + ← to show the previous page">Previous</button>
+      <span id="pageCount"></span>
+      <button id="next" title="Alt + → to show the next page">Next</button>
+    </div>
+  </div>
+  <p id="fileMessage" class="help" role="status">Scan your folders to see photo previews.</p>
+  <ul id="files" aria-label="Selected files"></ul>
+</section>
+<script type="module">
+const el = id => document.getElementById(id);
+const sides = ["source", "destination"];
+let api, version = -1, busy = false, choosing = false, selected = null, page = 0;
+let focusResults = false;
+let pendingPhotos = [], decoding = 0, galleryRequest = 0;
+const menu=el("reviewMenu"), dialog=el("reviewDialog");
+let menuRequest=0, restoreFocus, editTarget, photoRequest=0;
+function dismissMenu(restore=true) {
+  menuRequest++;
+  menu.hidden=true;
+  if (restore) restoreFocus?.focus({preventScroll:true});
+}
+document.addEventListener("pointerdown",e=>{
+  if (!menu.hidden && !menu.contains(e.target)) dismissMenu(false);
+});
+menu.onkeydown=e=>{
+  const buttons=[...menu.querySelectorAll("button:enabled")], i=buttons.indexOf(document.activeElement);
+  if (e.key==="Escape" || e.key==="Tab") { dismissMenu(); if (e.key==="Escape") e.preventDefault(); }
+  if (["ArrowDown","ArrowUp","Home","End"].includes(e.key) && buttons.length) {
+    e.preventDefault();
+    buttons[e.key==="Home"?0:e.key==="End"?buttons.length-1:(i+(e.key==="ArrowUp"?-1:1)+buttons.length)%buttons.length].focus();
+  }
+};
+document.addEventListener("carddesk-menu",async ({detail:d})=>{
+  dismissMenu(false);
+  const request=menuRequest, revision=version;
+  restoreFocus=d.trigger;
+  let a={};
+  try {
+    if (!busy && revision>0 && d.key) a=await api.actions(revision,d.key,d.capture);
+  } catch { return; }
+  if (request!==menuRequest || revision!==version) return;
+  menu.replaceChildren();
+  function add(label,enabled,fn) {
+    const b=document.createElement("button");
+    b.setAttribute("role","menuitem"); b.textContent=label; b.disabled=!enabled;
+    b.onclick=()=>{dismissMenu(); fn();}; menu.append(b);
+  }
+  if (d.actions) {
+    for (const [id,label] of [["source","Browse source files…"],["rename","Change folder…"],["split","Split shoot…"],["destination","Browse destination folder…"]]) {
+      if (id!=="destination" || a.destination) add(label,a[id],()=>openDialog(revision,d,id));
+    }
+    if (d.view==="timeline") add("Show in plan",a.plan,()=>d.reveal(a.plan));
+  }
+  add("Zoom to selection",d.view==="map"?d.key:a.times?.length,()=>d.fit(a.times));
+  for (const [label,factor] of [["Zoom in",2],["Zoom out",.5],[d.view==="map"?"Reset zoom":"Fit",0]])
+    add(label,true,()=>d.zoom(factor));
+  menu.hidden=false;
+  menu.style.left=Math.max(0,Math.min(d.x,innerWidth-menu.offsetWidth))+"px";
+  menu.style.top=Math.max(0,Math.min(d.y,innerHeight-menu.offsetHeight))+"px";
+  menu.querySelector("button:enabled")?.focus({preventScroll:true});
+});
+async function openDialog(revision,d,action) {
+  const request=menuRequest;
+  try {
+    const data=await api.dialog(revision,d.key,d.capture,action);
+    if (revision!==version || request!==menuRequest) return;
+    const editing=action==="rename" || action==="split";
+    editTarget={revision,d,action,data};
+    el("dialogTitle").textContent=action==="destination"?"Destination folder · "+data.title:data.title;
+    const files=document.createDocumentFragment();
+    for (const row of data.rows) files.append(new Option(row.name));
+    el("dialogFiles").replaceChildren(files);
+    el("dialogFiles").selectedIndex=data.selected;
+    el("editScope").hidden=el("folderField").hidden=el("dialogApply").hidden=!editing;
+    el("dialogApply").textContent=action==="split"?"Split shoot":"Apply to selected files";
+    el("dialogCancel").textContent=editing?"Cancel":"Close";
+    el("folderName").value=action==="rename"?data.name:"";
+    el("folderChoices").replaceChildren(...data.choices.map(n=>new Option(n,n)));
+    el("dialogError").textContent="";
+    dialog.showModal();
+    (action==="rename"?el("folderName"):el("dialogFiles")).focus();
+    el("dialogFiles").onchange();
+  } catch (error) { el("scanMessage").textContent=error.message || String(error); }
+}
+el("dialogFiles").onchange=async ()=>{
+  const {revision,action,data}=editTarget, index=el("dialogFiles").selectedIndex;
+  const seq=++photoRequest, row=data.rows[index], img=el("dialogPhoto");
+  img.hidden=true;
+  el("dialogStatus").textContent=row?.status || "No files in this folder.";
+  if (!row) return;
+  if (action==="split" && !el("folderName").value) el("folderName").value=row.status.slice(0,10)+"-";
+  try {
+    const uri=await api.dialog_photo(revision,data.token,index);
+    if (seq===photoRequest) {
+      if (uri) {img.src=uri; img.hidden=false;}
+      else el("dialogStatus").textContent=row.status+" · Preview unavailable";
+    }
+  } catch { if (seq===photoRequest) el("dialogStatus").textContent="Preview unavailable"; }
+};
+el("dialogCancel").onclick=()=>dialog.close();
+dialog.onclose=()=>{
+  photoRequest++;
+  if (document.activeElement===document.body) restoreFocus?.focus({preventScroll:true});
+};
+el("folderName").onkeydown=e=>{if (e.key==="Enter") el("dialogApply").click();};
+el("dialogApply").onclick=async ()=>{
+  const {revision,d,action}=editTarget;
+  el("dialogApply").disabled=true;
+  try {
+    const key=await api.edit(revision,d.key,d.capture,action,el("folderName").value,el("dialogFiles").selectedIndex);
+    const state=await api.state(revision);
+    dialog.close(); render(state,key);
+    document.querySelector('[data-key="'+key+'"]')?.focus();
+  } catch (error) {el("dialogError").textContent=error.message || String(error);}
+  finally {el("dialogApply").disabled=false;}
+};
+
+// Limit work across rapid changes of selection, including requests already in flight.
+function decodePhotos() {
+  while (decoding < 2 && pendingPhotos.length) {
+    const {row, box, request, revision} = pendingPhotos.shift();
+    decoding++;
+    (async () => {
+      try {
+        const uri = await api.photo(revision, row.id);
+        if (request !== galleryRequest) return;
+        if (uri) {
+          const img = new Image();
+          img.alt = ""; // The file name immediately follows the image.
+          img.src = uri;
+          box.replaceChildren(img);
+        } else box.textContent = "Preview unavailable";
+      } catch {
+        if (request === galleryRequest) box.textContent = "Preview unavailable";
+      } finally {
+        decoding--;
+        decodePhotos();
+      }
+    })();
+  }
+}
+
+async function showFiles(key, label, newPage = 0) {
+  const request = ++galleryRequest;
+  const revision = version;
+  const pagingFocus = [el("previous"), el("next")].includes(document.activeElement);
+  pendingPhotos = [];
+  selected = key ? {key, label} : null;
+  page = newPage;
+  el("files").replaceChildren();
+  el("paging").hidden = true;
+  el("galleryTitle").textContent = "Source files";
+  if (!key || revision <= 0) {
+    el("fileMessage").textContent = revision <= 0 ? "Scan your folders to see photo previews." :
+      "Select a folder, ribbon or shoot to see its files.";
+    return;
+  }
+  el("fileMessage").textContent = "Loading files…";
+  try {
+    const data = await api.files(revision, key, page);
+    if (request !== galleryRequest || !data) return;
+    el("fileMessage").textContent = data.total ? label : "This selection has no source files.";
+    el("pageCount").textContent = (page+1) + " / " + data.pages;
+    el("paging").hidden = data.pages < 2;
+    el("previous").disabled = page === 0;
+    el("next").disabled = page+1 >= data.pages;
+    if (pagingFocus && data.pages > 1)
+      (page+1 < data.pages ? el("next") : el("previous")).focus({preventScroll:true});
+    for (const row of data.rows) {
+      const li = document.createElement("li"), box = document.createElement("div");
+      const name = document.createElement("span");
+      box.className = "photo";
+      box.textContent = row.image ? "Loading…" : "Preview unavailable";
+      name.className = "name";
+      name.textContent = name.title = row.name;
+      li.append(box, name);
+      el("files").append(li);
+      if (row.image) pendingPhotos.push({row, box, request, revision});
+    }
+    decodePhotos();
+  } catch {
+    if (request === galleryRequest) el("fileMessage").textContent = "Could not load these files. Select the shoot to try again.";
+  }
+}
+document.addEventListener("carddesk-selection", e => showFiles(e.detail.key, e.detail.label));
+for (const [id, step] of [["previous",-1], ["next",1]])
+  el(id).onclick = () => selected && showFiles(selected.key, selected.label, page+step);
+
+function render(state,preferred=null) {
+  el("classic").hidden = !state.switchable;
+  busy = state.busy;
+  for (const side of sides) {
+    el(side).disabled = busy || choosing;
+    const path = el(side+"Path");
+    path.title = path.textContent = state.locations[side] || "Choose a folder";
+  }
+  el("scan").disabled = busy || choosing || !sides.every(k => state.locations[k]);
+  if (el("scanMessage").textContent !== state.message) el("scanMessage").textContent = state.message;
+  const eta = el("scanEta");
+  eta.hidden = !busy;
+  if (eta.textContent !== state.eta) eta.textContent = state.eta;
+  const meter = el("scanMeter");
+  meter.hidden = !busy;
+  if (state.percent == null) meter.removeAttribute("value");
+  else meter.value = state.percent;
+  if (focusResults && !busy && !state.scene?.captures && version === state.version) {
+    if (document.activeElement === document.body) el("scan").focus();
+    focusResults = false;
+  }
+  if (version === state.version) return;
+  dismissMenu(false);
+  if (dialog.open) dialog.close();
+  version = state.version;
+  if (version === 0) return; // The bundled sample is available before the first scan.
+  const selection = preferred || state.remap?.[selected?.key] || null;
+  const chartFocus = el("charts").contains(document.activeElement);
+  showFiles(null, "");
+  document.dispatchEvent(new CustomEvent("carddesk-scene", {detail:{scene:state.scene, selection}}));
+  if (chartFocus || (focusResults && document.activeElement === document.body && (state.scene?.captures || !busy))) {
+    const target = selection && el("charts").querySelector('[data-key="'+selection+'"]');
+    (target || (state.scene?.captures ? el("map") : el("scan"))).focus({preventScroll:true});
+  }
+  if (state.scene?.captures || !busy) focusResults = false;
+  if (!state.scene?.captures) el("fileMessage").textContent = busy ? "Waiting for captures…" : "No captures to preview.";
+}
+async function refresh() {
+  try {
+    render(await api.state(version));
+    if (busy) setTimeout(refresh, 180);
+  } catch {
+    el("scanMeter").hidden = true;
+    el("scanEta").hidden = true;
+    el("scanMessage").textContent = "The scan connection was interrupted. Reopen the trial to reconnect.";
+  }
+}
+for (const side of sides) el(side).onclick = async () => {
+  if (choosing || busy) return;
+  choosing = true;
+  for (const id of [...sides, "scan"]) el(id).disabled = true;
+  let failed = false;
+  try { await api.choose(side); } catch { failed = true; }
+  choosing = false;
+  await refresh();
+  if (failed) el("scanMessage").textContent = "The folder picker could not open. Try again.";
+  el(side).focus();
+};
+el("scan").onclick = async () => {
+  focusResults = true;
+  el("scan").disabled = true;
+  for (const side of sides) el(side).disabled = true;
+  try { await api.start_scan(); await refresh(); }
+  catch { await refresh(); el("scanMessage").textContent = "The scan could not start. Try again."; }
+};
+let openingClassic = false;
+el("classic").onclick = async () => {
+  if (openingClassic) return;
+  openingClassic = true;
+  try { await api.open_classic(); }
+  catch { el("scanMessage").textContent = "Couldn’t open the classic view. Try again."; }
+  finally { openingClassic = false; }
+};
+document.addEventListener("keydown", e => {
+  const alt = e.altKey && !e.ctrlKey && !e.metaKey;
+  const id = alt ? ({s:"source", d:"destination", v:"classic", ArrowLeft:"previous", ArrowRight:"next"})[e.key] :
+    e.ctrlKey && e.key === "Enter" ? "scan" : null;
+  if (id && !el(id).disabled && el(id).getClientRects().length) {
+    e.preventDefault();
+    el(id).click();
+  }
+});
+function connect() {
+  api = window.pywebview.api;
+  refresh();
+}
+if (window.pywebview?.api?.state) connect();
+else window.addEventListener("pywebviewready", connect, {once:true});
+</script>

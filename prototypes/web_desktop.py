@@ -1,0 +1,361 @@
+"""Standalone, local WebGL review trial. Run with python -m prototypes.web_desktop."""
+import base64
+import io
+import sys
+import threading
+import time
+from functools import lru_cache
+from pathlib import Path
+
+from card_desk import PhaseETA, SearchTimes, folder_name, roots, scan, shoot_groups
+from file_browser import IMAGE_TYPES, RAW_TYPES, directory_files, thumbnail
+from folder_map import FolderMap
+from intake_settings import device, inside
+from renderer_switch import ViewSwitch
+from prototypes.web_review import WebReview
+from review import folder_list, merge_groups, outside_scan
+
+
+def _jpeg(path, size, stamp, bounds=(256,160)):
+    try:
+        image = thumbnail(path)
+        if image is not None:
+            with image, io.BytesIO() as out:
+                image.thumbnail(bounds)
+                image.save(out, "JPEG", quality=80)
+                return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode("ascii")
+    except Exception:
+        # Missing, damaged or unsupported images still have a file card.
+        pass
+    return None
+
+
+class ReviewAPI:
+    def __init__(self, preferences, switch=None):
+        self._locations = {k: preferences.available_path(k) for k in ("source", "destination")}
+        self._destination_device = preferences.destination_device
+        self._switch = switch
+        self._layout = preferences.layout
+        self._lock = threading.Lock()
+        self._decoders = threading.BoundedSemaphore(2)
+        self._closed = threading.Event()
+        self._window = None
+        self._review = None
+        self._version = 0
+        self._groups = []
+        self._dialog_rows = []
+        self._dialog_id = 0
+        self._thumbnails = lru_cache(maxsize=128)(_jpeg)
+        self._remap = {}
+        self._busy = False
+        self._eta = PhaseETA()
+        self._search_times = SearchTimes()
+        self._percent = None
+        self._message = "Ready to scan." if all(self._locations.values()) else "Choose your folders to scan a card."
+
+    def _reset(self):
+        self._version += 1
+        self._review = None
+        self._remap = {}
+        self._dialog_rows = []
+        self._groups = []
+
+    def choose(self, side):
+        import webview
+        with self._lock:
+            if side not in self._locations or self._busy:
+                return
+            directory = self._locations[side]
+        choice = self._window.create_file_dialog(webview.FileDialog.FOLDER, directory=directory)
+        if choice:
+            with self._lock:
+                if not self._busy and choice[0] != self._locations[side]:
+                    if side == "destination":
+                        self._destination_device = device(choice[0])
+                    self._locations[side] = choice[0]
+                    self._reset()
+                    self._message = "Ready to scan." if all(self._locations.values()) else "Choose both folders to scan."
+
+    def state(self, seen):
+        with self._lock:
+            now = time.monotonic()
+            result = dict(locations=self._locations.copy(), busy=self._busy, message=self._message,
+                          percent=self._percent if self._busy else None,
+                          eta=(self._search_times.label(now) or self._eta.label(now)) if self._busy else "",
+                          version=self._version, switchable=self._switch is not None)
+            if seen != self._version:
+                result.update(scene=self._review.scene if self._review else None, remap=self._remap)
+            return result
+
+    def open_classic(self):
+        if self._switch:
+            with self._lock:
+                paths = self._locations.copy()
+                destination_device = self._destination_device
+            self._switch.open(**paths, destination_device=destination_device)
+
+    def start_scan(self):
+        with self._lock:
+            if self._busy or not all(self._locations.values()):
+                return
+            self._busy = True
+            self._eta = PhaseETA()
+            self._search_times = SearchTimes()
+            self._percent = None
+            self._message = "Finding files…"
+            source, destination = (Path(self._locations[k]) for k in ("source", "destination"))
+            self._reset()
+            self._thumbnails = lru_cache(maxsize=128)(_jpeg)
+        threading.Thread(target=self._scan, args=(source, destination), daemon=True).start()
+
+    def _scan(self, source, destination):
+        def progress(message, done, total):
+            if self._closed.is_set():
+                raise InterruptedError()
+            with self._lock:
+                self._message = message
+                self._percent = None if total is None else 100 * done / max(1, total)
+                self._eta.observe(message.partition(" ")[0], done, total, time.monotonic())
+
+        counts = {}
+
+        def publish(items, ignored, excluded, names):
+            existing = {name: counts.get(name, 0) for name in names}
+            groups = shoot_groups(items, existing)
+            model = FolderMap(source, items, groups, ignored, excluded,
+                              existing, self._layout.staging)
+            review = WebReview(model)
+            with self._lock:
+                self._remap = review.remap(self._review) if self._review else {}
+                self._review = review
+                self._groups = groups
+                self._inventory = source,items,ignored,excluded,existing,self._layout.staging
+                self._version += 1
+
+        message = "Scan stopped."
+        try:
+            source, destination = source.resolve(), destination.resolve()
+            # The scanner inventories the destination before delivering its first captures.
+            def first(items):
+                publish(items, [], [], counts)
+            items, ignored = scan(source, destination, progress, self._layout, counts, first, self._search_times)
+            excluded = outside_scan(source, roots(source, self._layout))
+            names = folder_list(inside(destination, self._layout.staging))
+            publish(items, ignored, excluded, names)
+            found = sum(bool(i.match) for i in items)
+            message = (f"Scan complete · {len(items)-found:,} to copy · {found:,} already found"
+                       if items else "No supported captures found in the configured source folders.")
+            if ignored:
+                message += f" · {len(ignored):,} unsupported"
+        except Exception as error:
+            with self._lock:
+                self._reset()
+            message = f"Scan stopped. {error}"
+        finally:
+            with self._lock:
+                self._busy = False
+                self._message = message
+
+    def files(self, version, key, page):
+        with self._lock:
+            review = self._review if version == self._version else None
+        if review is None or not isinstance(key, str) or type(page) is not int or page < 0:
+            return None
+        members = review.members.get(key, ())
+        extra = review.extra_paths.get(key, ())
+        page_size = 12
+        begin,end = page*page_size,(page+1)*page_size
+        rows = []
+        for i in members[begin:end]:
+            path = review.items[i].path
+            rows.append(dict(id=i, name=path.name, image=path.suffix.lower() in IMAGE_TYPES | RAW_TYPES))
+        for path in extra[max(0,begin-len(members)):max(0,end-len(members))]:
+            rows.append(dict(id=None,name=path.name,image=False))
+        total = len(members)+len(extra)
+        return dict(rows=rows, total=total, pages=(total+page_size-1)//page_size)
+
+    def _target(self, version, key, capture):
+        review = self._review
+        if self._busy or version != self._version or not review or key not in review.identities:
+            raise ValueError("Select a folder, ribbon or shoot after the scan finishes.")
+        identity = review.identities[key]
+        members = review.members.get(key, ())
+        current = None
+        if key.startswith("shoot-"):
+            if type(capture) is not int or not 0 <= capture < len(members):
+                capture = 0
+            current = review.items[members[capture]]
+            dest = review.model.target.get(current.path) or review.model.matched_target.get(current.path)
+            source,kind = None,None
+        elif len(identity)==3:
+            source,dest,kind = identity
+        else:
+            source = identity[1] if identity[0]=="source" else None
+            dest = identity[1] if identity[0]=="destination" else None
+            kind = None
+        group = next((g for name,g in self._groups if name==dest),[])
+        editable = bool(group) and kind in (None,"copy")
+        return review, members, current, source, dest, group, editable
+
+    def actions(self,version,key,capture):
+        with self._lock:
+            review,members,current,source,dest,group,editable = self._target(version,key,capture)
+            first = review.items[0].when if members else None
+            times = [(review.items[i].when-first).total_seconds() for i in (members[0],members[-1])] if members else []
+            node = ("destination",dest) if dest else ("source",current.path.parent.relative_to(review.model.root)) if current else None
+            return dict(source=bool(members or review.extra_paths.get(key)),destination=dest in review.model.existing,
+                        rename=editable,split=editable and len(group)>1 and not (current and current.match),
+                        plan=review.keys.get(node) if current else None,times=times)
+
+    def dialog(self,version,key,capture,action):
+        with self._lock:
+            review,members,current,source,dest,group,editable = self._target(version,key,capture)
+            choices = review.model.destinations
+            selected = 0
+            self._dialog_id += 1
+            token = self._dialog_id
+            folder = None
+            if action == "destination" and dest in review.model.existing:
+                folder = inside(inside(Path(self._locations["destination"]),self._layout.staging),dest)
+                title = dest
+            elif action == "source":
+                title = "Source files"
+                rows = [(review.items[i].path,review.items[i].match or "To import") for i in members]
+                rows.extend((p,"Unsupported file type") for p in review.extra_paths.get(key,()))
+                if current:
+                    selected = next(n for n,i in enumerate(members) if review.items[i] is current)
+            elif action in ("rename","split") and editable:
+                title = "Change folder" if action=="rename" else "Split shoot"
+                files = group if action=="split" or source is None else [i for i in group if i.path.parent==review.model.root/source]
+                rows = [(i.path,str(i.when)) for i in files]
+                if action=="split":
+                    if len(group)<2 or (current and current.match):
+                        raise ValueError("Choose a shoot with at least two incoming files.")
+                    selected = group.index(current) if current else max(range(1,len(group)),key=lambda i:group[i].when-group[i-1].when)
+            else:
+                raise ValueError("This action is unavailable for the selection.")
+        if folder is not None:
+            rows = directory_files(folder)
+        with self._lock:
+            if token != self._dialog_id or version != self._version:
+                raise ValueError("The preview changed. Select the files again.")
+            self._dialog_rows = rows
+        return dict(token=token,title=title,name=dest,choices=choices,selected=selected,
+                    rows=[dict(name=str(p.relative_to(folder or review.model.root)),status=status) for p,status in rows])
+
+    def dialog_photo(self,version,token,index):
+        with self._lock:
+            if version!=self._version or token!=self._dialog_id or type(index) is not int or not 0<=index<len(self._dialog_rows):
+                return None
+            path = self._dialog_rows[index][0]
+        with self._decoders:
+            try:
+                stat = path.stat()
+                return self._thumbnails(path,stat.st_size,stat.st_mtime_ns,(620,420))
+            except OSError:
+                return None
+
+    def edit(self,version,key,capture,action,name,boundary):
+        with self._lock:
+            review,_,current,source,dest,group,editable = self._target(version,key,capture)
+            if not editable:
+                raise ValueError("Choose a shoot with incoming files.")
+            name = folder_name(name)
+            if action=="split":
+                if (current and current.match) or type(boundary) is not int or not 0<boundary<len(group) or name==dest:
+                    raise ValueError("Choose a file after the first and a different folder name.")
+                keep,moved = group[:boundary],group[boundary:]
+            elif action=="rename":
+                moved = [i for i in group if source is None or i.path.parent==review.model.root/source]
+                paths = {i.path for i in moved}
+                keep = [i for i in group if i.path not in paths]
+            else:
+                raise ValueError("Unknown shoot action.")
+            groups = list(self._groups)
+            i = next(i for i,(n,_) in enumerate(groups) if n==dest)
+            groups[i:i+1] = ([(dest,keep)] if keep else []) + [(name,moved)]
+            merge_groups(groups,i+bool(keep),name)
+            root,items,ignored,excluded,existing,staging = self._inventory
+            updated = WebReview(FolderMap(root,items,groups,ignored,excluded,existing,staging))
+            self._groups,self._review = groups,updated
+            self._remap = updated.remap(review)
+            self._version += 1
+            return updated.keys["destination",name]
+
+    def photo(self, version, index):
+        with self._decoders:
+            with self._lock:
+                if (version != self._version or self._review is None or type(index) is not int
+                        or not 0 <= index < len(self._review.items)):
+                    return None
+                item = self._review.items[index]
+                decode = self._thumbnails
+            return decode(item.path, item.size, item.stamp)
+
+
+def desktop_page():
+    # Use the package location in both the classic and trial executable entry points.
+    from prototypes import web_review
+    folder = Path(web_review.__file__).parent
+    chart = (folder / "gpu_preview.html").read_text(encoding="utf-8")
+    shell = (folder / "web_desktop.html").read_text(encoding="utf-8")
+    controls, gallery = shell.split("<!-- gallery -->")
+    chart = chart.replace("<h1>Import preview</h1>", "<h2>Import preview</h2>")
+    chart = chart.replace('<h2 id="timelineTitle">Capture timeline</h2>',
+                          '<h2 id="timelineTitle">Capture timeline</h2><button id="shootActions" aria-haspopup="menu">Shoot actions</button>')
+    return chart.replace("<!-- desktop controls -->", controls).replace("<!-- desktop gallery -->", gallery)
+
+
+def create_window(api):
+    import webview
+    webview.settings["ALLOW_FILE_URLS"] = False
+    window = webview.create_window("Card Desk · WebGL trial", html=desktop_page(),
+                                   width=1280, height=880, min_size=(640, 480),
+                                   background_color="#f6f8f8", text_select=True)
+    window.expose(api.choose, api.state, api.start_scan, api.files, api.photo, api.open_classic,
+                  api.actions, api.dialog, api.dialog_photo, api.edit)
+    api._window = window
+    window.events.closed += api._closed.set
+    if sys.platform == "win32":
+        def require_webview2(renderer):
+            if renderer != "edgechromium":
+                import ctypes
+                ctypes.windll.user32.MessageBoxW(0, "Install the Microsoft Edge WebView2 Runtime, then reopen the trial.",
+                                                 "Card Desk", 0x10)
+                return False
+
+        window.events.initialized += require_webview2
+        def stay_in_app():
+            view = window.native.webview
+            view.AllowExternalDrop = False
+            initial_page = True
+
+            def local_page(sender, event):
+                # NavigateToString can report a data URI for its first navigation.
+                nonlocal initial_page
+                event.Cancel = not (initial_page and not event.IsUserInitiated)
+                initial_page = False
+
+            view.NavigationStarting += local_page
+        window.events.before_show += stay_in_app
+    return window
+
+
+def run_web():
+    import webview
+    engine = "edgechromium" if sys.platform == "win32" else None
+    if "--smoke-test" in sys.argv:
+        from prototypes.web_desktop_smoke import run_smoke
+        run_smoke(ReviewAPI, create_window, engine)
+    else:
+        switch = ViewSwitch("classic")
+        create_window(ReviewAPI(switch.preferences(), switch if switch.available() else None))
+        webview.start(gui=engine)
+
+
+if __name__ == "__main__":
+    if "--classic" in sys.argv:
+        from card_desk import run_classic
+        run_classic(trial=True)
+    else:
+        run_web()
