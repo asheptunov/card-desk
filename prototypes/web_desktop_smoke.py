@@ -169,6 +169,13 @@ def run_smoke(api_type, create_window, engine):
                 js("document.querySelector('#dialogCancel').click()")
                 menu("#timeline")
                 action("Fit")
+                js("document.querySelector('#scan').click()")
+                until("!document.querySelector('#cancelScan').hidden && !!document.querySelector('.shoot')")
+                js("""const cancel=document.querySelector('#cancelScan'); cancel.focus();
+                    cancel.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));""")
+                until("document.querySelector('#scanMessage').textContent === 'Scan cancelled.'")
+                assert js("document.activeElement.id === 'scan' && !document.querySelector('.shoot') && !document.querySelector('#files img')")
+                print("Cancelled a WebGL re-scan after early results and restored scan focus.", flush=True)
                 (source / "DCIM").rename(source / "held")
                 js("document.querySelector('#scan').click()")
                 until("document.querySelector('#scanMessage').textContent.startsWith('Scan stopped')")

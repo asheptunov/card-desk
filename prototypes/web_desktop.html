@@ -30,7 +30,7 @@
   @media(max-width:760px) {
     #locations { grid-template-columns:minmax(0,1fr) auto }
     .location { grid-column:1 }
-    #scan { grid-column:2; grid-row:1 / span 2 }
+    #scan, #cancelScan { grid-column:2; grid-row:1 / span 2 }
   }
 </style>
 <header><h1>Card Desk</h1><button id="classic" hidden aria-keyshortcuts="Alt+V" title="Alt + V to open the classic view">Open classic view</button></header>
@@ -38,6 +38,7 @@
   <div class="location"><button id="source" disabled title="Alt + S to choose the source" aria-describedby="sourcePath">Source…</button><span class="path" id="sourcePath">Choose a folder</span></div>
   <div class="location"><button id="destination" disabled title="Alt + D to choose the destination" aria-describedby="destinationPath">Destination…</button><span class="path" id="destinationPath">Choose a folder</span></div>
   <button id="scan" disabled title="Ctrl + Enter to scan both folders">Scan folders</button>
+  <button id="cancelScan" hidden aria-keyshortcuts="Escape" title="Esc to cancel scan">Cancel scan</button>
 </div>
 <p id="scanMessage" role="status">Opening the preview…</p>
 <!-- gallery -->
@@ -247,6 +248,8 @@ for (const [id, step] of [["previous",-1], ["next",1]])
 
 function render(state,preferred=null) {
   el("classic").hidden = !state.switchable;
+  const started = !busy && state.busy;
+  const returnToScan = busy && !state.busy && (document.activeElement === el("cancelScan") || state.message === "Scan cancelled.");
   busy = state.busy;
   for (const side of sides) {
     el(side).disabled = busy || choosing;
@@ -254,6 +257,11 @@ function render(state,preferred=null) {
     path.title = path.textContent = state.locations[side] || "Choose a folder";
   }
   el("scan").disabled = busy || choosing || !sides.every(k => state.locations[k]);
+  el("cancelScan").hidden = !busy;
+  el("scan").hidden = busy;
+  el("cancelScan").disabled = state.cancelling;
+  if (started && document.activeElement === document.body) el("cancelScan").focus();
+  if (returnToScan) el("scan").focus();
   if (el("scanMessage").textContent !== state.message) el("scanMessage").textContent = state.message;
   if (focusResults && !busy && !state.scene?.captures && version === state.version) {
     if (document.activeElement === document.body) el("scan").focus();
@@ -302,6 +310,17 @@ el("scan").onclick = async () => {
   catch { await refresh(); el("scanMessage").textContent = "The scan could not start. Try again."; }
 };
 let openingClassic = false;
+el("cancelScan").onclick = async () => {
+  el("cancelScan").disabled = true;
+  try { await api.cancel_scan(); }
+  catch { el("scanMessage").textContent = "The scan could not be cancelled. Try again."; }
+};
+el("cancelScan").onkeydown = e => {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    el("cancelScan").click();
+  }
+};
 el("classic").onclick = async () => {
   if (openingClassic) return;
   openingClassic = true;
