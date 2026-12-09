@@ -16,9 +16,12 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="check startup, JPEG thumbnails and timeline interactions")
     mode.add_argument("--build", action="store_true", help="build and smoke-test a standalone app in dist/")
+    parser.add_argument("--webgl",action="store_true",help="launch, check or bundle the switchable WebGL trial")
     args = parser.parse_args()
     if importlib.util.find_spec("PIL") is None:
         parser.exit(1, f'Install Pillow for this Python first: "{sys.executable}" -m pip install Pillow\n')
+    if args.webgl and importlib.util.find_spec("webview") is None:
+        parser.exit(1,f'Install the trial dependency first: "{sys.executable}" -m pip install pywebview==6.2.1\n')
     env = os.environ.copy()
     if sys.platform == "win32":
         # Some embedded Python distributions have the Tk DLLs but omit the Tcl scripts.
@@ -37,6 +40,8 @@ def main():
     run(sys.executable, app, "--smoke-test")
     if args.check:
         run(sys.executable, "-m", "prototypes.timeline_app", "--smoke-test")
+        if args.webgl:
+            run(sys.executable,"-m","prototypes.web_desktop","--smoke-test")
         print("Startup, thumbnail and timeline checks passed.")
     elif args.build:
         if importlib.util.find_spec("PyInstaller") is None:
@@ -48,6 +53,11 @@ def main():
             marker = Path(work) / "prototype-build"
             marker.touch()
             options = ["--manifest", ROOT / "packaging/windows.manifest"] if sys.platform == "win32" else []
+            if args.webgl:
+                app = ROOT / "prototypes/web_desktop.py"
+                options.extend(["--paths",str(ROOT)])
+                for page in ("gpu_preview.html","web_desktop.html"):
+                    options.extend(["--add-data",f"{ROOT/'prototypes'/page}:prototypes"])
             run(sys.executable, "-m", "PyInstaller", "--windowed", "--name", "Card Desk", "--collect-data", "certifi",
                 "--distpath", output, "--workpath", work, "--specpath", work,
                 "--add-data", f"{marker}:.", *options, app)
@@ -57,7 +67,7 @@ def main():
         run(binary, "--smoke-test")
         print(f"Test build passed: {binary}")
     else:
-        run(sys.executable, app)
+        run(sys.executable, app, *(["--webgl"] if args.webgl else []))
 
 
 if __name__ == "__main__":

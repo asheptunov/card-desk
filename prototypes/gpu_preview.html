@@ -22,6 +22,7 @@
   .folder { position: absolute; width: 34%; height: 24px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; border-radius: 0; padding: 1px 6px; background: transparent; font-size: 13px }
   .source { left: .5% } .destination { right: .5% }
   .shoot { position: absolute; top: 8px; height: 57px; border: 0; border-radius: 0; background: transparent; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px }
+  .capture-marker { position:absolute; height:12px; width:2px; background:#172f32; pointer-events:none }
   #times, #status, .help { color: #465c63; font-size: 13px }
   #times { display: flex; justify-content: space-between }
   #report { font-variant-numeric: tabular-nums; white-space: pre-wrap; margin: 6px 0 }
@@ -79,7 +80,7 @@ document.addEventListener("carddesk-scene", ({detail}) => {
   dispose?.();
   const charts = blankCharts.cloneNode(true);
   byId("charts").replaceWith(charts);
-  charts.hidden = !detail.scene?.captures;
+  charts.hidden = !detail.scene || !Object.values(detail.scene.folders).some(list=>list.length);
   dispose = charts.hidden ? null : mountChart(detail.scene, detail.selection);
 });
 
@@ -329,6 +330,21 @@ function run(gl, scene, initialSelection) {
   }
   const topOf = (f,scale=zoomY)=>f.fixed+f.bands*scale;
   const folderButtons = [], shootButtons = [];
+  const marker=document.createElement("span");
+  marker.className="capture-marker"; marker.hidden=true; marker.setAttribute("aria-hidden","true");
+  timeline.append(marker);
+  let activeCapture=0;
+  let keyboardTarget=null;
+  function markCapture() {
+    const shoot=chosen?.startsWith("shoot-") && shoots[Number(chosen.slice(6))];
+    const when=shoot && shoot.times[activeCapture];
+    marker.hidden=!shoot || when===undefined || when<offset || when>offset+span;
+    if (!marker.hidden) {
+      marker.style.left=(100*(when-offset)/span)+"%";
+      marker.style.top=(shoot.row*62+48)+"px";
+      timeline.append(marker);
+    }
+  }
   function makeButton(parent,cls,label,key) {
     const button = document.createElement("button");
     button.className=cls; button.textContent=label; button.dataset.key=key;
@@ -417,9 +433,10 @@ function run(gl, scene, initialSelection) {
       b.hidden=right<=left;
       b.style.left=100*left+"%"; b.style.width=100*Math.max(0,right-left)+"%";
     });
-    const date = s => timeFormat.format(firstTime+s*1000);
+    const date = s => captures ? timeFormat.format(firstTime+s*1000) : "";
     byId("times").firstElementChild.textContent=date(offset);
     byId("times").lastElementChild.textContent=date(offset+span);
+    markCapture();
   }
   let hovered=null, chosen=null, fadeStart=-1000, request=0, wake=0, geometry;
   let backdropFrom=0, backdropTo=0;
@@ -427,6 +444,7 @@ function run(gl, scene, initialSelection) {
   function matcher(key) {
     if (!key) return ()=>false;
     const [kind,num]=key.split("-"), n=Number(num);
+    if (kind==="end") return item=>item===ends[n];
     if (kind==="route") return item=>item.id===n || !!item.members?.has(n);
     if (kind==="shoot") return item=>item===shoots[n] || shoots[n].members.has(item.id);
     return item=>item.side ? item.side===kind && item.node===n :
@@ -441,6 +459,7 @@ function run(gl, scene, initialSelection) {
         (r.kind==="copy"?" to copy":" already found");
     }
     if (kind==="shoot") return shoots[n].name+" · "+plural(shoots[n].times.length,"file");
+    if (kind==="end") return ends[n].label;
     const f=folders[kind][n]; return f.name+" · "+f.summary;
   }
   function ease(now) {
@@ -451,6 +470,7 @@ function run(gl, scene, initialSelection) {
     if (hover===hovered && selection===chosen) return;
     const switchSelection=selection!==chosen;
     hovered=hover; chosen=selection;
+    markCapture();
     const now=performance.now(), t=ease(now);
     backdropFrom+=(backdropTo-backdropFrom)*t;
     backdropTo=hovered||chosen?1:0;
@@ -499,7 +519,7 @@ function run(gl, scene, initialSelection) {
     for (const end of ends) {
       const top=topOf(folders[end.side][end.node])+header+end.y*zoomY;
       if ((end.side==="source"?x<=.345:x>=.655) && y>=top && y<top+end.h*zoomY)
-        return end.side+"-"+end.node;
+        return end.key || end.side+"-"+end.node;
     }
     return null;
   }
@@ -530,14 +550,79 @@ function run(gl, scene, initialSelection) {
     }
     schedule();
   }
+  function mapBounds(key,scale) {
+    if (!key) return null;
+    const [kind,index]=key.split("-"), n=Number(index);
+    const part=(f,y,h)=>[topOf(f,scale)+header+y*scale,topOf(f,scale)+header+(y+h)*scale];
+    if (kind==="end") {
+      const e=ends[n]; return part(folders[e.side][e.node],e.y,e.h);
+    }
+    if (kind==="route") {
+      const r=routes[n];
+      const a=part(folders.source[r.src],r.left,r.lh), b=part(folders.destination[r.dst],r.right,r.rh);
+      return [Math.min(a[0],b[0]),Math.max(a[1],b[1])];
+    }
+    const f=kind==="shoot" ? folders.destination[shoots[n].dst] || folders.source[shoots[n].sources[0]] : folders[kind]?.[n];
+    return f && [topOf(f,scale),topOf(f,scale)+header+f.height*scale];
+  }
+  function fitSelection(view,times) {
+    if (view===map && mapBounds(chosen,1)) {
+      let low=1,high=8;
+      for (let i=0;i<12;i++) {
+        const mid=(low+high)/2,[top,bottom]=mapBounds(chosen,mid);
+        if (bottom-top<=map.clientHeight-12) low=mid; else high=mid;
+      }
+      zoomY=low; positionFolders();
+      const [top,bottom]=mapBounds(chosen,low);
+      map.scrollTop=(top+bottom-map.clientHeight)/2;
+    } else if (view===timeline && times?.length) {
+      span=Math.min(seconds,Math.max(1,times[1]-times[0]));
+      offset=Math.min(times[0],seconds-span); buildTimeline(); timelineLabels();
+    }
+    schedule();
+  }
+  function captureAt(key,event) {
+    const times=shoots[Number(key.slice(6))].times;
+    const time=offset+span*(event.clientX-timeline.getBoundingClientRect().left)/timeline.clientWidth;
+    let low=0,high=times.length-1;
+    while (low<high) {
+      const mid=(low+high)>>1;
+      if (times[mid]<time) low=mid+1; else high=mid;
+    }
+    return low && time-times[low-1]<=times[low]-time ? low-1 : low;
+  }
+  function openActions(view,event,keyboard,dropdown=false) {
+    const target=dropdown ? chosen : keyboard ? keyboardTarget || event.target.dataset.key || chosen : pointerKey(event,view);
+    if (target) {
+      if (target!==chosen) activeCapture=0;
+      if (target.startsWith("shoot-") && !keyboard) activeCapture=captureAt(target,event);
+      change(target,target);
+      markCapture();
+    }
+    const trigger=dropdown ? event.currentTarget : event.target.closest("button") || view;
+    const box=trigger.getBoundingClientRect();
+    document.dispatchEvent(new CustomEvent("carddesk-menu",{detail:{
+      view:view.id,key:chosen,actions:Boolean(target)||dropdown,capture:activeCapture,trigger,
+      x:keyboard?box.left:event.clientX,y:keyboard?box.bottom:event.clientY,
+      zoom:factor=>setZoom(view,factor), fit:times=>fitSelection(view,times),
+      reveal:key=>{const b=folderButtons.find(b=>b.dataset.key===key); b?.focus(); b?.scrollIntoView({block:"nearest"});}
+    }}));
+  }
+  const actionsButton=byId("shootActions");
+  if (actionsButton) actionsButton.onclick=e=>openActions(timeline,e,true,true);
   for (const view of [map,timeline]) {
-    view.addEventListener("pointermove",e=>change(pointerKey(e,view)));
+    if (actionsButton) view.addEventListener("contextmenu",e=>{
+      e.preventDefault(); openActions(view,e,false);
+    });
+    view.addEventListener("pointermove",e=>{keyboardTarget=null; change(pointerKey(e,view));});
     view.addEventListener("pointerleave",()=>change(null));
-    view.addEventListener("focusin",e=>change(e.target.dataset.key||null));
+    view.addEventListener("focusin",e=>{keyboardTarget=null; change(e.target.dataset.key||null);});
     view.addEventListener("focusout",()=>change(null));
     view.addEventListener("click",e=>{
       const key=e.detail?pointerKey(e,view):e.target.dataset.key;
-      change(key||null,key===chosen?null:key||null);
+      activeCapture=key?.startsWith("shoot-") && e.detail ? captureAt(key,e) : 0;
+      change(key||null,key===chosen && !(e.detail && key?.startsWith("shoot-")) ? null : key||null);
+      markCapture();
     });
     view.addEventListener("wheel",e=>{
       const rect=view.getBoundingClientRect();
@@ -554,10 +639,28 @@ function run(gl, scene, initialSelection) {
       }
     },{passive:false});
     view.addEventListener("keydown",e=>{
-      if ((e.ctrlKey||e.metaKey) && ["+","=","-","0"].includes(e.key)) {
+      if (actionsButton && ((e.shiftKey && e.key==="F10") || e.key==="ContextMenu")) {
+        e.preventDefault(); openActions(view,e,true);
+      } else if (view===map && (e.ctrlKey||e.metaKey) && e.key==="9") {
+        e.preventDefault(); fitSelection(map);
+      } else if (view===map && ["ArrowUp","ArrowDown"].includes(e.key) && e.target.classList.contains("folder")) {
+        e.preventDefault();
+        const [side,num]=e.target.dataset.key.split("-"), n=Number(num);
+        const keys=routes.filter(r=>r[side==="source"?"src":"dst"]===n).map(r=>"route-"+r.id)
+          .concat(ends.filter(e=>e.side===side && e.node===n && e.key).map(e=>e.key));
+        const step=e.key==="ArrowDown"?1:-1;
+        if (keys.length) {
+          keyboardTarget=keys[((keys.includes(keyboardTarget)?keys.indexOf(keyboardTarget):step>0?-1:0)+step+keys.length)%keys.length];
+          change(keyboardTarget);
+        }
+      } else if (view===map && e.key==="Enter" && e.target.classList.contains("folder") && /^(route|end)-/.test(hovered)) {
+        e.preventDefault(); change(hovered,hovered);
+      } else if ((e.ctrlKey||e.metaKey) && ["+","=","-","0"].includes(e.key)) {
         e.preventDefault(); setZoom(view,e.key==="0"?0:e.key==="-"?.5:2);
       } else if (e.key==="Escape") change(null,null);
-      else if (e.key==="Enter" && e.target===view) change(hovered,hovered===chosen?null:hovered);
+      else if (e.key==="Enter" && e.target===view) {
+        activeCapture=0; change(hovered,hovered===chosen?null:hovered);
+      }
       else if (["ArrowLeft","ArrowRight"].includes(e.key)) {
         e.preventDefault(); const step=e.key==="ArrowLeft"?-1:1;
         const n=view===map?routes.length:shoots.length;
@@ -566,7 +669,7 @@ function run(gl, scene, initialSelection) {
         const old=hovered?.startsWith(prefix)?Number(hovered.slice(prefix.length)):step>0?-1:0;
         const i=(old+step+n)%n;
         const key=prefix+i;
-        view.focus({preventScroll:true}); change(key);
+        view.focus({preventScroll:true}); keyboardTarget=key; change(key);
         if (view===map) {
           const y=routes[i].a;
           if (y<map.scrollTop || y+routes[i].lh*zoomY>map.scrollTop+map.clientHeight)

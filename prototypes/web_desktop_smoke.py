@@ -34,6 +34,8 @@ def run_smoke(api_type, create_window, engine):
         staged = dest / "Photos to cull" / "Earlier shoot"
         staged.mkdir(parents=True)
         shutil.copyfile(path, staged / path.name)
+        (staged / "library-only.txt").write_text("Existing file")
+        (source / "DCIM/0/notes.txt").write_text("Unsupported source file")
         api = api_type(Preferences(source=str(source), destination=str(dest)))
         window = create_window(api)
 
@@ -115,13 +117,65 @@ def run_smoke(api_type, create_window, engine):
                 until("document.querySelector('#folders').offsetHeight > window.originalHeight")
                 js("document.querySelector('#timeline').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
                 until("!document.querySelector('#files li')")
+                def menu(selector, keyboard=False):
+                    js(f"""const target=document.querySelector({json.dumps(selector)});
+                        target.focus();
+                        const box=target.getBoundingClientRect();
+                        target.dispatchEvent({("new KeyboardEvent('keydown',{key:'F10',shiftKey:true,bubbles:true})" if keyboard else "new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:box.left+box.width*.6,clientY:box.top+8})")});""")
+                    until("!document.querySelector('#reviewMenu').hidden")
+
+                def action(label):
+                    js(f"""const b=[...document.querySelectorAll('#reviewMenu button')].find(b=>b.textContent==={json.dumps(label)});
+                        if (!b || b.disabled) throw Error('Missing action'); b.click();""")
+
+                menu(".shoot")
+                action("Split shoot…")
+                until("document.querySelector('#reviewDialog').open && document.querySelector('#dialogFiles').selectedIndex>0")
+                until("!document.querySelector('#dialogPhoto').hidden")
+                js("document.querySelector('#folderName').value='Split test'; document.querySelector('#dialogApply').click()")
+                until("[...document.querySelectorAll('.destination')].some(b=>b.textContent.startsWith('Split test'))")
+                js("document.querySelector('#shootActions').click()")
+                until("!document.querySelector('#reviewMenu').hidden")
+                action("Change folder…")
+                until("document.querySelector('#reviewDialog').open")
+                js("document.querySelector('#folderName').value='Renamed test'; document.querySelector('#dialogApply').click()")
+                until("[...document.querySelectorAll('.destination')].some(b=>b.textContent.startsWith('Renamed test'))")
+                js("document.querySelectorAll('.destination').forEach(b=>{if(b.textContent.startsWith('Earlier shoot')) b.id='existingTest'})")
+                menu("#existingTest",keyboard=True)
+                action("Browse destination folder…")
+                until("[...document.querySelector('#dialogFiles').options].some(o=>o.text==='library-only.txt')")
+                js("document.querySelector('#dialogCancel').click()")
+                menu(".source",keyboard=True)
+                action("Browse source files…")
+                until("[...document.querySelector('#dialogFiles').options].some(o=>o.text.endsWith('notes.txt'))")
+                js("document.querySelector('#dialogCancel').click()")
+                menu(".source",keyboard=True)
+                action("Zoom to selection")
+                js("""const b=document.querySelector('#existingTest'); b.focus();
+                    b.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
+                    b.dispatchEvent(new KeyboardEvent('keydown',{key:'F10',shiftKey:true,bubbles:true}));""")
+                until("!document.querySelector('#reviewMenu').hidden")
+                assert js("[...document.querySelectorAll('#reviewMenu button')].find(b=>b.textContent==='Split shoot…').disabled")
+                action("Browse source files…")
+                until("document.querySelector('#reviewDialog').open && document.querySelector('#dialogFiles').length===1")
+                js("document.querySelector('#dialogCancel').click()")
+                js("""const b=document.querySelector('.source'); b.focus();
+                    for(let i=0;i<20 && !document.querySelector('#status').textContent.includes('unsupported');i++)
+                        b.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
+                    b.dispatchEvent(new KeyboardEvent('keydown',{key:'F10',shiftKey:true,bubbles:true}));""")
+                until("!document.querySelector('#reviewMenu').hidden")
+                action("Browse source files…")
+                until("document.querySelector('#reviewDialog').open && document.querySelector('#dialogFiles').length===1 && document.querySelector('#dialogFiles').value.endsWith('notes.txt')")
+                js("document.querySelector('#dialogCancel').click()")
+                menu("#timeline")
+                action("Fit")
                 (source / "DCIM").rename(source / "held")
                 js("document.querySelector('#scan').click()")
                 until("document.querySelector('#scanMessage').textContent.startsWith('Scan stopped')")
                 (source / "DCIM").mkdir()
                 js("document.querySelector('#scan').click()")
                 until("document.querySelector('#scanMessage').textContent.startsWith('No supported captures')")
-                assert js("document.querySelector('#charts').hidden")
+                assert js("!document.querySelector('#charts').hidden && !!document.querySelector('.destination') && !document.querySelector('.shoot')")
             except Exception as error:
                 failures.append(error)
             finally:
