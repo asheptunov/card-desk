@@ -17,6 +17,7 @@ from folder_map import FolderMap
 from intake_settings import Layout, device, inside
 from renderer_switch import ViewSwitch
 from safe_eject import eject_drive
+from updates import UpdateSession
 from prototypes.web_review import WebReview
 from review import PlanHistory, combine_shoots, split_name, folder_list, merge_groups, outside_scan
 
@@ -36,11 +37,13 @@ def _jpeg(path, size, stamp, bounds=(256,160)):
 
 
 class ReviewAPI:
-    def __init__(self, preferences, switch=None):
+    def __init__(self, preferences, switch=None, updates=None):
         self._preferences = preferences
         self._locations = {k: preferences.available_path(k) for k in ("source", "destination")}
         self._destination_device = preferences.destination_device
         self._switch = switch
+        self._updates = updates
+        self._restart_requested = False
         self._layout = preferences.layout
         self._shoot_thumbnails = preferences.shoot_thumbnails
         self._lock = threading.RLock()
@@ -60,6 +63,7 @@ class ReviewAPI:
         self._busy = False
         self._importing = False
         self._import_worker = None
+        self._scan_worker = None
         self._eta = PhaseETA()
         self._search_times = SearchTimes()
         self._percent = None
@@ -103,6 +107,7 @@ class ReviewAPI:
             result = dict(locations=self._locations.copy(), busy=self._busy, cancelling=self._cancel.is_set(), message=self._message,
                           importing=self._importing, capacity="", can_import=False,
                           smooth_scrolling=self._preferences.smooth_scrolling,
+                          updates_enabled=self._updates is not None,
                           percent=self._percent if self._busy else None,
                           eta=(self._search_times.label(now) or self._eta.label(now)) if self._busy else "",
                           undo=bool(self._history.undo), redo=bool(self._history.redo),
@@ -146,6 +151,27 @@ class ReviewAPI:
             prefs = self._preferences
             return dict(layout=asdict(prefs.layout), import_what_fits=prefs.import_what_fits,
                         shoot_thumbnails=prefs.shoot_thumbnails, smooth_scrolling=prefs.smooth_scrolling)
+
+    def update_state(self, command=None):
+        with self._lock:
+            updates=self._updates
+            if updates is None:
+                return None
+            updates.refresh()
+            if command=="check":
+                updates.check(True)
+            elif command=="automatic_on" or command=="automatic_off":
+                updates.set_automatic(command=="automatic_on")
+            elif command=="periodic":
+                updates.check_due()
+            elif command=="restart" and not self._busy and updates.ready and updates.lease.alone():
+                self._restart_requested=True
+                self._closed.set()
+                threading.Thread(target=self._window.destroy,daemon=True).start()
+            alone=not updates.ready or updates.lease.alone()
+            return dict(message=updates.message if alone else updates.message+" · Close the other Card Desk window to apply",
+                        automatic=not updates.off.exists(),running=updates.running,
+                        ready=bool(updates.ready),can_restart=bool(updates.ready and alone and not self._busy))
 
     def clear_checksums(self):
         with self._lock:
@@ -226,7 +252,7 @@ class ReviewAPI:
 
     def start_scan(self):
         with self._lock:
-            if self._busy or not self._locations_ready():
+            if self._closed.is_set() or self._busy or not self._locations_ready():
                 return
             self._busy = True
             self._cancel.clear()
@@ -237,7 +263,8 @@ class ReviewAPI:
             source, destination = (Path(self._locations[k]) for k in ("source", "destination"))
             self._reset()
             self._thumbnails = lru_cache(maxsize=128)(_jpeg)
-        threading.Thread(target=self._scan, args=(source, destination), daemon=True).start()
+            self._scan_worker=threading.Thread(target=self._scan,args=(source,destination),daemon=True)
+            self._scan_worker.start()
 
     def cancel_scan(self):
         with self._lock:
@@ -247,7 +274,7 @@ class ReviewAPI:
 
     def start_import(self, version):
         with self._lock:
-            if self._busy or version != self._version or not self._review or not self._review.items:
+            if self._closed.is_set() or self._busy or version != self._version or not self._review or not self._review.items:
                 raise ValueError("Scan the folders again before importing.")
             if not self._locations_ready():
                 return
@@ -297,12 +324,14 @@ class ReviewAPI:
     def _confirm_close(self):
         with self._lock:
             if not self._importing:
+                self._closed.set()
                 return True
             worker = self._import_worker
         if not self._window.create_confirmation_dialog("Stop import and close?",
                 "Completed copies stay on the destination. Scan the card again to resume. Stop and close?"):
             return False
         self._cancel.set()
+        self._closed.set()
         worker.join()
         return True
 
@@ -584,7 +613,7 @@ def create_window(api):
     window = webview.create_window("Card Desk · WebGL trial", html=desktop_page(),
                                    width=1280, height=880, min_size=(640, 480),
                                    background_color="#f6f8f8", text_select=True)
-    window.expose(api.settings, api.save_settings, api.browse_setting, api.start_import, api.eject,
+    window.expose(api.settings, api.save_settings, api.browse_setting, api.start_import, api.eject, api.update_state,
                   api.clear_checksums, api.open_reports, api.scan_details, api.open_dialog_file,
                   api.choose, api.state, api.start_scan, api.cancel_scan, api.files, api.photo, api.open_classic,
                   api.actions, api.dialog, api.dialog_photo, api.apply_edit)
@@ -616,7 +645,7 @@ def create_window(api):
     return window
 
 
-def run_web():
+def run_web(installed=False):
     import webview
     engine = "edgechromium" if sys.platform == "win32" else None
     if "--installed-smoke-test" in sys.argv:
@@ -627,8 +656,17 @@ def run_web():
         run_smoke(ReviewAPI, create_window, engine)
     else:
         switch = ViewSwitch("classic")
-        create_window(ReviewAPI(switch.preferences(), switch if switch.available() else None))
+        prototype_marker=Path(__file__).resolve().parents[1]/"prototype-build"
+        updates=None
+        if installed and getattr(sys,"frozen",False) and not prototype_marker.is_file():
+            updates=UpdateSession("webgl")
+        api=ReviewAPI(switch.preferences(),switch if switch.available() else None,updates)
+        create_window(api)
         webview.start(gui=engine)
+        if api._scan_worker:
+            api._scan_worker.join()
+        if updates:
+            updates.install_on_quit(restart=api._restart_requested)
 
 
 if __name__ == "__main__":

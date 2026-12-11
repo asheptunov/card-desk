@@ -81,6 +81,7 @@ jobs:
           $web = Start-Process "$env:LOCALAPPDATA\Programs\Card Desk\Card Desk.exe" -ArgumentList '--webgl','--installed-smoke-test' -PassThru -Wait
           exit $web.ExitCode
       - name: Build and test macOS installer
+        timeout-minutes: 5
         if: runner.os == 'macOS'
         shell: bash
         env:

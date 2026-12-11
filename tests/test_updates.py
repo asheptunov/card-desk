@@ -1,6 +1,8 @@
 import hashlib
 import io
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +12,24 @@ import updates
 
 
 class UpdateTests(unittest.TestCase):
+    def test_update_waits_for_other_renderer_and_rechecks_at_install(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(updates,"state_dir",return_value=Path(tmp)):
+            session=updates.UpdateSession()
+            self.addCleanup(session.lease.handle.close)
+            command="from updates import WindowLease; from pathlib import Path; import sys; lease=WindowLease(Path(sys.argv[1])); print('ready',flush=True); input()"
+            with subprocess.Popen([sys.executable,"-c",command,tmp],stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE,text=True) as peer:
+                try:
+                    self.assertEqual(peer.stdout.readline().strip(),"ready")
+                    self.assertFalse(session.lease.alone())
+                finally:
+                    peer.communicate("\n",timeout=10)
+            self.assertTrue(session.lease.alone())
+            session.ready=("v99",Path(tmp)/"fixture","test digest")
+            with patch.object(session,"_install") as install:
+                session.install_on_quit(restart=True)
+                install.assert_called_once_with(True)
+
     def setUp(self):
         self.data = b"test release fixture"
         self.name = "CardDesk-Windows-x64.exe"
@@ -33,19 +53,25 @@ class UpdateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             updater = updates.Updates.__new__(updates.Updates)
             updater.folder = Path(temp)
+            updater.renderer = "classic"
             path = updater.folder / "installer with spaces"
             path.write_bytes(self.data)
             updater.ready = ("v99.0.0", path, updates.checksum(path))
             for platform, marker in (("win32", "/RELAUNCH=1"), ("darwin", "/bin/sh")):
                 with patch.object(updates.sys, "platform", platform), patch.object(updates.subprocess, "Popen") as launch:
-                    updater.install_on_quit()
+                    updater._install()
                     self.assertNotIn(marker, launch.call_args.args[0])
-                    updater.install_on_quit(restart=True)
+                    updater._install(restart=True)
                     self.assertIn(marker, launch.call_args.args[0])
                     self.assertIn(str(path), launch.call_args.args[0])
+                    updater.renderer = "webgl"
+                    updater._install(restart=True)
+                    self.assertIn("/RENDERER=webgl" if platform == "win32" else "--args --webgl",
+                                  " ".join(launch.call_args.args[0]))
+                    updater.renderer = "classic"
             path.write_bytes(b"changed")
             with patch.object(updates.subprocess, "Popen") as launch, self.assertRaises(ValueError):
-                updater.install_on_quit(restart=True)
+                updater._install(restart=True)
             launch.assert_not_called()
 
     def test_stage_and_corruption(self):

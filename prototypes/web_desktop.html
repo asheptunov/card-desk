@@ -103,6 +103,14 @@
   <button id="cancelScan" hidden aria-keyshortcuts="Escape" title="Esc to cancel scan">Cancel scan</button>
 </div>
 <button id="settingsButton" disabled title="Ctrl + , to open settings">Settings…</button>
+<details id="updatesPanel" hidden>
+  <summary title="Alt + U to open updates">Updates</summary>
+  <p>Update checks send your IP address and Card Desk version to GitHub. Downloads also identify the installer for your computer.</p>
+  <label><input id="automaticUpdates" type="checkbox"> Update automatically</label>
+  <button id="checkUpdates">Check for updates now</button>
+  <button id="restartUpdates" hidden>Restart to apply update</button>
+</details>
+<span id="updateMessage" role="status" hidden></span>
 <button id="importButton" disabled title="Alt + I to import the reviewed files" aria-describedby="capacity">Import files</button>
 <span id="capacity"></span>
 <button id="detailsButton" disabled title="Alt + L to show scan details">Scan details…</button>
@@ -233,6 +241,27 @@ form.onsubmit=async e=>{
   } catch(error) {el("settingsError").textContent=error.message;}
 };
 let api, version = -1, busy = false, choosing = false, selected = null, page = 0;
+let updateTimer, nextPeriodic=0;
+async function pollUpdates(command=null) {
+  clearTimeout(updateTimer);
+  if (!command && Date.now()>=nextPeriodic) {command="periodic";nextPeriodic=Date.now()+3600000;}
+  try {
+    const state=await api.update_state(command);
+    if(!state)return;
+    const message=el("updateMessage");
+    if(message.textContent!==state.message) message.textContent=state.message;
+    message.hidden=false;
+    el("automaticUpdates").checked=state.automatic;
+    el("checkUpdates").disabled=state.running;
+    el("restartUpdates").hidden=!state.ready;
+    el("restartUpdates").disabled=!state.can_restart;
+  } catch(error) {el("updateMessage").textContent=error.message;}
+  clearTimeout(updateTimer);
+  updateTimer=setTimeout(()=>pollUpdates(),2000);
+}
+el("automaticUpdates").onchange=e=>pollUpdates(e.target.checked?"automatic_on":"automatic_off");
+el("checkUpdates").onclick=()=>pollUpdates("check");
+el("restartUpdates").onclick=()=>pollUpdates("restart");
 let focusResults = false;
 let pendingPhotos = [], decoding = 0, galleryRequest = 0;
 const menu=el("reviewMenu"), dialog=el("reviewDialog");
@@ -479,6 +508,10 @@ for (const [id, step] of [["previous",-1], ["next",1]])
 
 function render(state,preferred=null) {
   if (state.version<version) return;
+  if (state.updates_enabled && el("updatesPanel").hidden) {
+    el("updatesPanel").hidden=false;
+    pollUpdates();
+  }
   document.documentElement.dataset.smoothScrolling=String(state.smooth_scrolling);
   el("settingsButton").disabled=state.busy || choosing;
   if (state.version!==version) el("detailsButton").dataset.available=state.scene?"yes":"no";
@@ -603,6 +636,9 @@ el("classic").onclick = async () => {
 };
 document.addEventListener("keydown", e => {
   if (document.querySelector("dialog[open]")) return;
+  if(e.altKey && e.key==="u" && !el("updatesPanel").hidden) {
+    e.preventDefault();el("updatesPanel").open=true;el("checkUpdates").focus();return;
+  }
   if ((e.ctrlKey || e.metaKey) && e.key===",") {e.preventDefault();el("settingsButton").click();return;}
   const alt = e.altKey && !e.ctrlKey && !e.metaKey;
   const id = alt ? ({s:"source", d:"destination", i:"importButton", l:"detailsButton", v:"classic", ArrowLeft:"previous", ArrowRight:"next"})[e.key] :

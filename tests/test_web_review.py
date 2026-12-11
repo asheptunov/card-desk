@@ -42,6 +42,7 @@ class WebReviewTests(unittest.TestCase):
                     self.assertFalse(api._confirm_close())
                     self.assertTrue(api._confirm_close())
                 self.assertIn("cancelled",api.state(-1)["message"])
+                api=ReviewAPI(Preferences(str(card),str(library)))
                 api._scan(card,library)
                 self.assertEqual(sum(bool(i.match) for i in api._review.items),1)
                 api.start_import(api._version)

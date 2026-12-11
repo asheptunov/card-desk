@@ -1798,7 +1798,7 @@ def run_classic(*, trial=False):
     root=tk.Tk()
     if "--smoke-test" in sys.argv:
         root.withdraw()
-        CardDesk(root)
+        CardDesk(root, allow_updates=False)
         from PIL import Image, ImageTk
         from file_browser import thumbnail
         with tempfile.TemporaryDirectory() as temp:
@@ -1825,6 +1825,6 @@ def run_classic(*, trial=False):
 if __name__ == "__main__":
     if "--webgl" in sys.argv:
         from prototypes.web_desktop import run_web
-        run_web()
+        run_web(installed=True)
     else:
         run_classic()

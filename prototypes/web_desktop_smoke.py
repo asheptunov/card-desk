@@ -14,6 +14,7 @@ from unittest.mock import patch
 from PIL import Image
 
 from intake_settings import Preferences
+from updates import UpdateSession
 
 
 def check_installed(api_type, create_window, engine):
@@ -26,18 +27,37 @@ def check_installed(api_type, create_window, engine):
         library.mkdir()
         photo=card/"DCIM"/"capture.jpg"
         Image.new("RGB",(48,32),"#176b60").save(photo)
-        api=api_type(Preferences(str(card),str(library)),switch=MockSwitch())
-        window=create_window(api)
+        with patch("updates.state_dir",return_value=root/"updates"):
+            updates=UpdateSession("webgl")
+        updates.set_automatic(False)
+        api=api_type(Preferences(str(card),str(library)),switch=MockSwitch(),updates=updates)
+        module=sys.modules[api_type.__module__]
+        page=module.desktop_page()
+        page=page.replace('<meta charset="utf-8">','''<meta charset="utf-8"><script>
+            window.smokeErrors=[];
+            window.addEventListener("error",e=>smokeErrors.push(e.message));
+            const logError=console.error.bind(console);
+            console.error=(...args)=>{smokeErrors.push(args.map(String).join(" "));logError(...args);};
+        </script>''',1)
+        with patch.object(module,"desktop_page",return_value=page):
+            window=create_window(api)
         failures=[]
         def exercise():
             def until(expression):
+                if sys.stdout:
+                    print(f"Installed renderer check: {expression}", flush=True)
                 deadline=time.monotonic()+45
                 while time.monotonic()<deadline:
                     if window.evaluate_js(expression): return
                     time.sleep(.1)
-                raise AssertionError(expression)
+                details=window.evaluate_js("""JSON.stringify({body:document.body.innerText.slice(0,1800),
+                    bridge:!!window.pywebview?.api,state:document.readyState,report:document.querySelector('#report')?.textContent,
+                    scan:document.querySelector('#scanMessage')?.textContent,errors:window.smokeErrors})""")
+                raise AssertionError(f"{expression} timed out: {details}")
             try:
                 until("document.querySelector('#scan')?.disabled===false && !!document.querySelector('.shoot')")
+                window.evaluate_js("document.querySelector('#updatesPanel').open=true;document.querySelector('#checkUpdates').click()")
+                until("!document.querySelector('#restartUpdates').hidden && !document.querySelector('#automaticUpdates').checked")
                 window.evaluate_js("document.querySelector('#scan').click()")
                 until("!document.querySelector('#importButton').disabled && !!document.querySelector('.shoot')")
                 window.evaluate_js("document.querySelector('.shoot').click()")
@@ -55,12 +75,20 @@ def check_installed(api_type, create_window, engine):
                 deadline=time.monotonic()+5
                 while not api._switch.opened and time.monotonic()<deadline: time.sleep(.05)
                 assert api._switch.opened
+                window.evaluate_js("document.querySelector('#restartUpdates').click()")
+                deadline=time.monotonic()+5
+                while not api._restart_requested and time.monotonic()<deadline: time.sleep(.05)
+                assert api._restart_requested, "The restart control did not reach the updater"
             except Exception as error:
                 failures.append(error)
             finally:
-                window.destroy()
-        with patch("comparison_cache.cache_file",return_value=root/"cache.db"):
+                if not api._restart_requested: window.destroy()
+        with patch("comparison_cache.cache_file",return_value=root/"cache.db"), \
+                patch("updates.stage",return_value=("v99",root/"fixture","test digest")):
             webview.start(exercise,gui=engine)
+        with patch.object(updates,"_install") as launch:
+            updates.install_on_quit(restart=api._restart_requested)
+            if not failures: launch.assert_called_once_with(True)
         if failures: raise failures[0]
 
 

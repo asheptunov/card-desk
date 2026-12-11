@@ -96,60 +96,88 @@ def stage(folder):
         temp.unlink(missing_ok=True)
 
 
-class Updates:
-    def __init__(self, root, bar, restart, is_busy):
-        self.root = root
+class WindowLease:
+    """Hold one byte per installed window. The OS releases it on process exit."""
+    def __init__(self, folder):
+        folder.mkdir(parents=True, exist_ok=True)
+        self.handle = (folder / "windows.lock").open("a+b")
+        for slot in range(128):
+            try:
+                self._lock(slot, 1)
+            except BlockingIOError:
+                continue
+            self.slot = slot
+            break
+        else:
+            self.handle.close()
+            raise OSError("Too many Card Desk windows are open.")
+
+    def _lock(self, start, length, release=False):
+        self.handle.seek(start)
+        if sys.platform == "win32":
+            import msvcrt
+            try:
+                msvcrt.locking(self.handle.fileno(), msvcrt.LK_UNLCK if release else msvcrt.LK_NBLCK, length)
+            except PermissionError as error:
+                raise BlockingIOError() from error
+        else:
+            import fcntl
+            try:
+                fcntl.lockf(self.handle, fcntl.LOCK_UN if release else fcntl.LOCK_EX | fcntl.LOCK_NB, length, start)
+            except PermissionError as error:
+                raise BlockingIOError() from error
+
+    def alone(self, hold=False):
+        locked = []
+        try:
+            for start, length in ((0, self.slot), (self.slot+1, 127-self.slot)):
+                if length:
+                    self._lock(start, length)
+                    locked.append((start, length))
+            if hold:
+                locked.clear()  # The handle retains these locks until close.
+            return True
+        except BlockingIOError:
+            return False
+        finally:
+            for start, length in locked:
+                self._lock(start, length, release=True)
+
+
+class UpdateSession:
+    def __init__(self, renderer="classic"):
+        self.renderer=renderer
         self.folder = state_dir()
         self.ready = None
-        self.is_busy = is_busy
-        self.restart_button = ttk.Button(bar, text="Restart to apply update", command=restart)
         self.running = False
         self.results = queue.SimpleQueue()
         self.off = self.folder / "automatic-updates-off"
         self.checked = self.folder / "last-check"
-        self.auto = tk.BooleanVar(value=not self.off.exists())
-        self.label = tk.StringVar(value=f"v{VERSION}")
-        menu_button = ttk.Menubutton(bar, text="Updates")
-        menu = tk.Menu(menu_button, tearoff=False)
-        menu.add_command(label="Check for Updates Now", command=lambda: self.check(True))
-        menu.add_checkbutton(label="Update automatically",
-                             variable=self.auto, command=self.configure)
-        menu.add_command(label="Update privacy…", command=lambda: messagebox.showinfo("Update privacy",
-            "Update checks send your IP address and Card Desk version to GitHub. Downloads also identify the installer for your computer.", parent=root))
-        menu_button.configure(menu=menu)
-        menu_button.pack(side="right")
-        ttk.Label(bar, textvariable=self.label).pack(side="right", padx=8)
-        root.after(2000, self.periodic)
-        root.after(300, self.poll)
+        self.message = f"v{VERSION}"
+        self.lease = WindowLease(self.folder)
 
-    def configure(self):
-        self.folder.mkdir(parents=True, exist_ok=True)
-        if self.auto.get():
+    def set_automatic(self, enabled):
+        if enabled:
             self.off.unlink(missing_ok=True)
             self.check(False)
         else:
             self.off.touch()
             self.ready = None
-            self.restart_button.pack_forget()
-            self.label.set(f"v{VERSION} · automatic updates off")
+            self.message = f"v{VERSION} · automatic updates off"
 
-    def periodic(self):
-        if self.auto.get() and (not self.checked.exists() or
-                                time.time() - self.checked.stat().st_mtime >= DAY):
+    def check_due(self):
+        if not self.off.exists() and (not self.checked.exists() or time.time()-self.checked.stat().st_mtime >= DAY):
             self.check(False)
-        self.root.after(3600000, self.periodic)
 
     def check(self, manual):
         if self.running:
             return
         self.running = True
         self.ready = None
-        self.restart_button.pack_forget()
-        self.label.set("Checking for updates…")
+        self.message = "Checking for updates…"
         def work():
             try:
                 result = stage(self.folder)
-                self.folder.mkdir(parents=True, exist_ok=True)
                 if not result:
                     self.checked.touch()
                 self.results.put((manual, result, None))
@@ -157,23 +185,26 @@ class Updates:
                 self.results.put((manual, None, str(error)))
         threading.Thread(target=work, daemon=True).start()
 
-    def poll(self):
+    def refresh(self):
         if not self.results.empty():
             manual, result, error = self.results.get()
             self.running = False
             if error:
-                self.label.set(f"Update check failed · {error}" if manual else "Update check unavailable")
-            elif result and (manual or self.auto.get()):
+                self.message = f"Update check failed · {error}" if manual else "Update check unavailable"
+            elif result and (manual or not self.off.exists()):
                 self.ready = result
-                self.label.set(f"{result[0]} ready")
-                self.restart_button.pack(side="right")
+                self.message = f"{result[0]} ready"
             else:
-                self.label.set("Up to date" if not result else f"v{VERSION}")
-        if self.ready:
-            self.restart_button.state(["disabled" if self.is_busy() else "!disabled"])
-        self.root.after(300, self.poll)
+                self.message = "Up to date" if not result else f"v{VERSION}"
 
     def install_on_quit(self, restart=False):
+        try:
+            if self.ready and self.lease.alone(hold=True):
+                self._install(restart)
+        finally:
+            self.lease.handle.close()
+
+    def _install(self, restart=False):
         if not self.ready:
             return
         _, path, expected = self.ready
@@ -184,11 +215,53 @@ class Updates:
                        "/NOCLOSEAPPLICATIONS", f"/LOG={self.folder / 'installer.log'}"]
             if restart:
                 command.append("/RELAUNCH=1")
+                if self.renderer=="webgl":
+                    command.append("/RENDERER=webgl")
         else:
             command = ["/usr/sbin/installer", "-pkg", str(path), "-target", "CurrentUserHomeDirectory"]
             if restart:
-                command = ["/bin/sh", "-c", '"$@" && exec /usr/bin/open "$HOME/Applications/Card Desk.app"',
+                launch='"$@" && exec /usr/bin/open "$HOME/Applications/Card Desk.app"'
+                if self.renderer=="webgl":
+                    launch+=' --args --webgl'
+                command = ["/bin/sh", "-c", launch,
                            "card-desk-update", *command]
         with (self.folder / "update.log").open("ab") as log:
             subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                              cwd=self.folder, env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"})
+
+
+class Updates(UpdateSession):
+    def __init__(self, root, bar, restart, is_busy):
+        super().__init__()
+        self.root = root
+        self.is_busy = is_busy
+        self.restart_button = ttk.Button(bar, text="Restart to apply update", command=restart)
+        self.auto = tk.BooleanVar(value=not self.off.exists())
+        self.label = tk.StringVar(value=self.message)
+        menu_button = ttk.Menubutton(bar, text="Updates")
+        menu = tk.Menu(menu_button, tearoff=False)
+        menu.add_command(label="Check for Updates Now", command=lambda: self.check(True))
+        menu.add_checkbutton(label="Update automatically", variable=self.auto,
+                             command=lambda: self.set_automatic(self.auto.get()))
+        menu.add_command(label="Update privacy…", command=lambda: messagebox.showinfo("Update privacy",
+            "Update checks send your IP address and Card Desk version to GitHub. Downloads also identify the installer for your computer.", parent=root))
+        menu_button.configure(menu=menu)
+        menu_button.pack(side="right")
+        ttk.Label(bar, textvariable=self.label).pack(side="right", padx=8)
+        root.after(2000, self.periodic)
+        root.after(300, self.poll)
+
+    def periodic(self):
+        self.check_due()
+        self.root.after(3600000, self.periodic)
+
+    def poll(self):
+        self.refresh()
+        alone = not self.ready or self.lease.alone()
+        self.label.set(self.message if alone else self.message+" · Close the other Card Desk window to apply")
+        if self.ready:
+            self.restart_button.pack(side="right")
+            self.restart_button.state(["disabled" if self.is_busy() or not alone else "!disabled"])
+        else:
+            self.restart_button.pack_forget()
+        self.root.after(300, self.poll)
