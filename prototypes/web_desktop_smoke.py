@@ -55,12 +55,15 @@ def check_installed(api_type, create_window, engine):
                     scan:document.querySelector('#scanMessage')?.textContent,errors:window.smokeErrors})""")
                 raise AssertionError(f"{expression} timed out: {details}")
             try:
-                until("document.querySelector('#scan')?.disabled===false && !!document.querySelector('.shoot')")
+                shoot=".shoot" if engine=="edgechromium" else ".shoot,.fallback-shoot"
+                until(f"document.querySelector('#scan')?.disabled===false && !!document.querySelector('{shoot}')")
+                if sys.stdout:
+                    print("Installed renderer graphics:",window.evaluate_js("document.querySelector('.shoot')?'WebGL 2':'shoot list (no GPU)'"),flush=True)
                 window.evaluate_js("document.querySelector('#updatesPanel').open=true;document.querySelector('#checkUpdates').click()")
                 until("!document.querySelector('#restartUpdates').hidden && !document.querySelector('#automaticUpdates').checked")
                 window.evaluate_js("document.querySelector('#scan').click()")
-                until("!document.querySelector('#importButton').disabled && !!document.querySelector('.shoot')")
-                window.evaluate_js("document.querySelector('.shoot').click()")
+                until(f"!document.querySelector('#importButton').disabled && !!document.querySelector('{shoot}')")
+                window.evaluate_js(f"document.querySelector('{shoot}').click()")
                 until("document.querySelector('#files img')?.naturalWidth>0")
                 window.evaluate_js("document.querySelector('#importButton').click()")
                 until("document.querySelector('#scanMessage').textContent==='1 file verified.'")
@@ -71,6 +74,8 @@ def check_installed(api_type, create_window, engine):
                       return type==='webgl2'?null:original.call(this,type,...args);};
                     document.querySelector('#scan').click();""")
                 until("document.querySelector('#report').textContent.includes('need WebGL 2')")
+                window.evaluate_js("document.querySelector('.fallback-shoot').click()")
+                until("document.querySelector('#files img')?.naturalWidth>0")
                 window.evaluate_js("document.querySelector('#classic').click()")
                 deadline=time.monotonic()+5
                 while not api._switch.opened and time.monotonic()<deadline: time.sleep(.05)
@@ -145,6 +150,15 @@ def run_smoke(api_type, create_window, engine):
         def test():
             js = window.evaluate_js
 
+            def protocol(method, **params):
+                from System import Action
+                view = window.native.webview
+                jobs = []
+                def send():
+                    jobs.append(view.CoreWebView2.CallDevToolsProtocolMethodAsync(method,json.dumps(params)))
+                view.Invoke(Action(send))
+                return json.loads(jobs[0].GetAwaiter().GetResult())
+
             def until(expression, timeout=30):
                 deadline = time.monotonic() + timeout
                 while time.monotonic() < deadline:
@@ -161,6 +175,38 @@ def run_smoke(api_type, create_window, engine):
                 stats = json.loads(until("document.querySelector('#report').dataset.result"))
                 assert stats["readback"]["n"] == 60 and stats["interval"]["n"] == 180
                 print("Embedded sample:", json.dumps(stats), flush=True)
+                if engine=="edgechromium":
+                    nodes=protocol("Accessibility.getFullAXTree")["nodes"]
+                    names={n.get("name",{}).get("value") for n in nodes if not n["ignored"]}
+                    assert {"Scan folders","Folder connections","Capture timeline"}<=names, names
+                    assert any(n["role"]["value"]=="status" and any(
+                        p["name"]=="live" and p["value"]["value"]=="polite" for p in n.get("properties",[])
+                    ) for n in nodes)
+                    protocol("Emulation.setEmulatedMedia",features=[dict(name="prefers-reduced-motion",value="reduce")])
+                    until("matchMedia('(prefers-reduced-motion:reduce)').matches")
+                    protocol("Emulation.setEmulatedMedia",features=[])
+                    from System import Action
+                    view=window.native.webview
+                    original_zoom=[]
+                    view.Invoke(Action(lambda:original_zoom.append(view.ZoomFactor)))
+                    baseline=js("devicePixelRatio")
+                    for scale in (1,1.5):
+                        view.Invoke(Action(lambda:setattr(view,"ZoomFactor",original_zoom[0]*scale/baseline)))
+                        until(f"Math.abs(devicePixelRatio-{scale})<.01 && Math.abs(document.querySelector('#scene').width - document.querySelector('#stage').getBoundingClientRect().width*devicePixelRatio)<=1")
+                        js("document.querySelector('#measure').click()")
+                        time.sleep(2)
+                        measured=json.loads(until("document.querySelector('#report').dataset.result"))
+                        assert measured["width"]==js("document.querySelector('#scene').width")
+                        print(f"Embedded sample at {scale*100:.0f}%:",json.dumps(measured),flush=True)
+                    view.Invoke(Action(lambda:setattr(view,"ZoomFactor",original_zoom[0])))
+                js("""const map=document.querySelector('#map'),r=map.getBoundingClientRect();
+                    window.originalMapHeight=map.scrollHeight;
+                    for (const [type,scale] of [['gesturestart',1],['gesturechange',1.5],['gestureend',1.5]]) {
+                      const e=new MouseEvent(type,{bubbles:true,cancelable:true,clientX:r.left+60,clientY:r.top+60});
+                      Object.defineProperty(e,'scale',{value:scale});map.dispatchEvent(e);
+                    }""")
+                until("document.querySelector('#map').scrollHeight>originalMapHeight")
+                js("document.querySelector('#mapReset').click()")
                 # Read the rendered pixels on three parallel ribbons. The middle
                 # ribbon is already found. Selecting it should dim both copy streams.
                 scene=dict(start="2026-12-05T00:00:00",seconds=60,captures=3,shoots=[],ends=[],
@@ -364,13 +410,7 @@ def run_smoke(api_type, create_window, engine):
                 js("document.querySelector('#timeline').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
                 until("!document.querySelector('#files li')")
                 def web_input(method, **params):
-                    from System import Action
-                    view = window.native.webview
-                    jobs = []
-                    def send():
-                        jobs.append(view.CoreWebView2.CallDevToolsProtocolMethodAsync("Input."+method,json.dumps(params)))
-                    view.Invoke(Action(send))
-                    jobs[0].GetAwaiter().GetResult()
+                    protocol("Input."+method, **params)
 
                 def real_key(key,code,alt=False):
                     if engine!="edgechromium":

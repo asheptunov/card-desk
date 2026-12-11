@@ -137,11 +137,31 @@ function rulerScale(start,span,width,first,elapsed) {
 }
 function mountChart(scene, initialSelection = null) {
   const gl = byId("scene").getContext("webgl2", {alpha:false, antialias:false, depth:false, stencil:false});
-  if (!gl) {
-    byId("report").textContent = "The charts need WebGL 2. Check that graphics acceleration is available, then reopen the preview.";
-    byId("measure").disabled = true;
+  // A WebKit VM can return a context even when it cannot allocate a shader.
+  const probe=gl?.createShader(gl.VERTEX_SHADER);
+  if (!probe) {
+    const data=scene||sampleScene(), list=document.createElement("div");
+    byId("stage").hidden=true;
+    byId("measure").hidden=true;
+    byId("keys").hidden=true;
+    byId("status").hidden=true;
+    byId("summary").textContent=data.captures.toLocaleString()+(scene?" captures":" sample captures");
+    byId("report").textContent="The charts need WebGL 2. Select a shoot to browse its files.";
+    byId("report").after(list);
+    for (const [index,shoot] of data.shoots.entries()) {
+      const button=document.createElement("button"),key="shoot-"+index;
+      button.type="button";button.className="fallback-shoot";button.textContent=shoot.name;
+      button.setAttribute("aria-pressed",String(key===initialSelection));
+      button.onclick=()=>{
+        for (const peer of list.children) peer.setAttribute("aria-pressed",String(peer===button));
+        document.dispatchEvent(new CustomEvent("carddesk-selection",{detail:{key,label:shoot.name}}));
+      };
+      list.append(button);
+      if (key===initialSelection) button.click();
+    }
     return;
   }
+  gl.deleteShader(probe);
   try {
     return run(gl, scene, initialSelection);
   } catch (error) {
@@ -1986,6 +2006,19 @@ function run(gl, scene, initialSelection) {
       change(selection?.startsWith("pair-")?selection:key||null,selection,hadPicks);
       markCapture(); paintSelection(); refreshPhotos();
     });
+    // WebKit reports trackpad magnification as a cumulative gesture scale.
+    let gestureScale=null;
+    view.addEventListener("gesturestart",e=>{
+      e.preventDefault();stopWheel();gestureScale=e.scale||1;
+    },{passive:false});
+    view.addEventListener("gesturechange",e=>{
+      if (gestureScale===null || !(e.scale>0)) return;
+      e.preventDefault();
+      const rect=view.getBoundingClientRect(),across=(e.clientX-rect.left)/view.clientWidth;
+      setZoom(view,e.scale/gestureScale,view===map?(e.clientY-rect.top)/view.clientHeight:across,across);
+      gestureScale=e.scale;
+    },{passive:false});
+    view.addEventListener("gestureend",e=>{e.preventDefault();gestureScale=null;},{passive:false});
     view.addEventListener("wheel",e=>{
       const rect=view.getBoundingClientRect();
       const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?view.clientHeight:1);
