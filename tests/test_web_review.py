@@ -1,4 +1,6 @@
 import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 from datetime import datetime, timedelta
 from io import BytesIO
 from pathlib import Path
@@ -37,6 +39,31 @@ class WebReviewTests(unittest.TestCase):
             raw.write_bytes(small.ljust(512 * 1024 - 100, b"\0") + medium)
             with thumbnail(raw, preview_size=(256, 160)) as preview:
                 self.assertGreater(preview.getpixel((0, 0))[1], 100)
+
+    def test_chosen_locations_survive_relaunch_and_reject_a_reassigned_drive(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, destination = root/"card", root/"library"
+            source.mkdir()
+            destination.mkdir()
+            with patch("intake_settings.settings_file", return_value=root/"prefs.json"), \
+                    patch.dict("sys.modules", webview=SimpleNamespace(FileDialog=SimpleNamespace(FOLDER=1))):
+                api = ReviewAPI(Preferences())
+                api._window = Mock()
+                api._window.create_file_dialog.side_effect = [[str(source)], [str(destination)]]
+                api.choose("source")
+                api.choose("destination")
+                relaunched = ReviewAPI(Preferences.load())
+                self.assertTrue(relaunched._locations_ready())
+                source.rmdir()
+                self.assertFalse(relaunched._locations_ready())
+                source.mkdir()
+                self.assertTrue(relaunched._locations_ready())
+                if Preferences.load().destination_device:
+                    with patch("intake_settings.device", return_value="different"):
+                        relaunched.start_scan()
+                    self.assertFalse(relaunched.state(-1)["busy"])
+                    self.assertEqual(relaunched._locations["destination"], "")
 
     def test_browser_distinguishes_duplicate_names_and_unlinked_sections(self):
         root = Path("card")

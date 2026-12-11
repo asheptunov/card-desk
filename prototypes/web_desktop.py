@@ -4,6 +4,7 @@ import io
 import sys
 import threading
 from concurrent.futures import CancelledError
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -32,6 +33,7 @@ def _jpeg(path, size, stamp, bounds=(256,160)):
 
 class ReviewAPI:
     def __init__(self, preferences, switch=None):
+        self._preferences = preferences
         self._locations = {k: preferences.available_path(k) for k in ("source", "destination")}
         self._destination_device = preferences.destination_device
         self._switch = switch
@@ -72,9 +74,16 @@ class ReviewAPI:
         choice = self._window.create_file_dialog(webview.FileDialog.FOLDER, directory=directory)
         if choice:
             with self._lock:
-                if not self._busy and choice[0] != self._locations[side]:
+                if not self._busy:
+                    changes = {side: choice[0]}
                     if side == "destination":
-                        self._destination_device = device(choice[0])
+                        changes["destination_device"] = device(choice[0])
+                    candidate = replace(self._preferences, **changes)
+                    if candidate == self._preferences and choice[0] == self._locations[side]:
+                        return
+                    candidate.save()
+                    self._preferences = candidate
+                    self._destination_device = candidate.destination_device
                     self._locations[side] = choice[0]
                     self._reset()
                     self._message = "Ready to scan." if all(self._locations.values()) else "Choose both folders to scan."
@@ -83,7 +92,8 @@ class ReviewAPI:
         with self._lock:
             result = dict(locations=self._locations.copy(), busy=self._busy, cancelling=self._cancel.is_set(), message=self._message,
                           undo=bool(self._history.undo), redo=bool(self._history.redo),
-                          version=self._version, switchable=self._switch is not None)
+                          version=self._version, switchable=self._switch is not None,
+                          can_scan=bool(self._preferences.source and self._preferences.destination))
             if seen != self._version:
                 result.update(scene=dict(self._review.scene,version=self._version,thumbnails=self._shoot_thumbnails) if self._review else None, remap=self._remap)
             return result
@@ -95,9 +105,17 @@ class ReviewAPI:
                 destination_device = self._destination_device
             self._switch.open(**paths, destination_device=destination_device)
 
+    def _locations_ready(self):
+        self._locations = {key: self._preferences.available_path(key) for key in self._locations}
+        missing = [key for key, path in self._locations.items() if not path]
+        if missing:
+            self._reset()
+            self._message = "Reconnect or choose the " + " and ".join(missing) + " folder."
+        return not missing
+
     def start_scan(self):
         with self._lock:
-            if self._busy or not all(self._locations.values()):
+            if self._busy or not self._locations_ready():
                 return
             self._busy = True
             self._cancel.clear()

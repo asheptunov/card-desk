@@ -388,7 +388,7 @@ function render(state,preferred=null) {
     const path = el(side+"Path");
     path.title = path.textContent = state.locations[side] || "Choose a folder";
   }
-  el("scan").disabled = busy || choosing || !sides.every(k => state.locations[k]);
+  el("scan").disabled = busy || choosing || !state.can_scan;
   el("cancelScan").hidden = !busy;
   el("scan").hidden = busy;
   el("cancelScan").disabled = state.cancelling;
