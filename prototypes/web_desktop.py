@@ -619,7 +619,10 @@ def create_window(api):
 def run_web():
     import webview
     engine = "edgechromium" if sys.platform == "win32" else None
-    if "--smoke-test" in sys.argv:
+    if "--installed-smoke-test" in sys.argv:
+        from prototypes.web_desktop_smoke import check_installed
+        check_installed(ReviewAPI, create_window, engine)
+    elif "--smoke-test" in sys.argv:
         from prototypes.web_desktop_smoke import run_smoke
         run_smoke(ReviewAPI, create_window, engine)
     else:

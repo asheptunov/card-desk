@@ -5,8 +5,8 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing version tag to rebuild
-        required: true
+        description: Existing version tag to rebuild and publish (leave empty to test this branch)
+        required: false
         type: string
 
 env:
@@ -34,35 +34,52 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ env.RELEASE_TAG }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           architecture: ${{ matrix.arch }}
+      - name: Install desktop and build dependencies
+        run: python -m pip install pyinstaller==6.22.3 pywebview==6.2.1 certifi Pillow
       - name: Validate version and test update verification
         shell: bash
         run: |
-          python -c "import os, updates; assert os.environ['RELEASE_TAG'] == 'v' + updates.VERSION"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && -z "$PUBLISH_TAG" ]]; then
+            echo "RELEASE_TAG=v$(python -c 'import updates; print(updates.VERSION)')" >> "$GITHUB_ENV"
+          else
+            python -c "import os, updates; assert os.environ['RELEASE_TAG'] == 'v' + updates.VERSION"
+          fi
           python -m unittest discover -s tests
+        env:
+          PUBLISH_TAG: ${{ inputs.tag }}
       - name: Bundle application and Tk runtime
         shell: bash
         run: |
-          python -m pip install pyinstaller==6.22.3 certifi Pillow
           options=()
           if [[ "$RUNNER_OS" == "Windows" ]]; then options+=(--manifest packaging/windows.manifest); fi
-          python -m PyInstaller --noconfirm --windowed --name "Card Desk" --collect-data certifi "${options[@]}" card_desk.py
+          python -m PyInstaller --noconfirm --windowed --name "Card Desk" --collect-data certifi \
+            --add-data "prototypes/gpu_preview.html:prototypes" --add-data "prototypes/web_desktop.html:prototypes" \
+            "${options[@]}" card_desk.py
       - name: Build and test Windows installer
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $version = $env:RELEASE_TAG.Substring(1)
+          $bootstrap = "packaging/MicrosoftEdgeWebview2Setup.exe"
+          Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $bootstrap
+          $sig = Get-AuthenticodeSignature $bootstrap
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation,') {
+            throw "Invalid Microsoft WebView2 bootstrapper signature"
+          }
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" packaging/windows.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $installed = Start-Process release/CardDesk-Windows-x64.exe -ArgumentList '/VERYSILENT','/NORESTART','/SP-' -PassThru -Wait
           if ($installed.ExitCode -ne 0) { exit $installed.ExitCode }
           $app = Start-Process "$env:LOCALAPPDATA\Programs\Card Desk\Card Desk.exe" -ArgumentList '--smoke-test' -PassThru -Wait
-          exit $app.ExitCode
+          if ($app.ExitCode -ne 0) { exit $app.ExitCode }
+          $web = Start-Process "$env:LOCALAPPDATA\Programs\Card Desk\Card Desk.exe" -ArgumentList '--webgl','--installed-smoke-test' -PassThru -Wait
+          exit $web.ExitCode
       - name: Build and test macOS installer
         if: runner.os == 'macOS'
         shell: bash
@@ -88,12 +105,14 @@ jobs:
           productbuild --distribution packaging/macos.xml --package-path . "$pkg"
           /usr/sbin/installer -pkg "$pkg" -target CurrentUserHomeDirectory
           "$HOME/Applications/Card Desk.app/Contents/MacOS/Card Desk" --smoke-test
+          "$HOME/Applications/Card Desk.app/Contents/MacOS/Card Desk" --webgl --installed-smoke-test
       - uses: actions/upload-artifact@v4
         with:
           name: installer-${{ matrix.os }}
           path: release/*
           if-no-files-found: error
   publish:
+    if: github.event_name == 'push' || inputs.tag != ''
     needs: build
     runs-on: ubuntu-latest
     permissions:

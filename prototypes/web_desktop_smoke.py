@@ -16,6 +16,61 @@ from PIL import Image
 from intake_settings import Preferences
 
 
+def check_installed(api_type, create_window, engine):
+    """Check the installed bridge, graphics runtime and verified copy on either OS."""
+    import webview
+    with tempfile.TemporaryDirectory(prefix="card-desk-install-") as temp:
+        root=Path(temp)
+        card,library=root/"Card",root/"Library"
+        (card/"DCIM").mkdir(parents=True)
+        library.mkdir()
+        photo=card/"DCIM"/"capture.jpg"
+        Image.new("RGB",(48,32),"#176b60").save(photo)
+        api=api_type(Preferences(str(card),str(library)),switch=MockSwitch())
+        window=create_window(api)
+        failures=[]
+        def exercise():
+            def until(expression):
+                deadline=time.monotonic()+45
+                while time.monotonic()<deadline:
+                    if window.evaluate_js(expression): return
+                    time.sleep(.1)
+                raise AssertionError(expression)
+            try:
+                until("document.querySelector('#scan')?.disabled===false && !!document.querySelector('.shoot')")
+                window.evaluate_js("document.querySelector('#scan').click()")
+                until("!document.querySelector('#importButton').disabled && !!document.querySelector('.shoot')")
+                window.evaluate_js("document.querySelector('.shoot').click()")
+                until("document.querySelector('#files img')?.naturalWidth>0")
+                window.evaluate_js("document.querySelector('#importButton').click()")
+                until("document.querySelector('#scanMessage').textContent==='1 file verified.'")
+                assert next(library.rglob('capture.jpg')).read_bytes()==photo.read_bytes()
+                # Losing WebGL availability leaves the file controls and Classic launch reachable.
+                window.evaluate_js("""const original=HTMLCanvasElement.prototype.getContext;
+                    HTMLCanvasElement.prototype.getContext=function(type,...args){
+                      return type==='webgl2'?null:original.call(this,type,...args);};
+                    document.querySelector('#scan').click();""")
+                until("document.querySelector('#report').textContent.includes('need WebGL 2')")
+                window.evaluate_js("document.querySelector('#classic').click()")
+                deadline=time.monotonic()+5
+                while not api._switch.opened and time.monotonic()<deadline: time.sleep(.05)
+                assert api._switch.opened
+            except Exception as error:
+                failures.append(error)
+            finally:
+                window.destroy()
+        with patch("comparison_cache.cache_file",return_value=root/"cache.db"):
+            webview.start(exercise,gui=engine)
+        if failures: raise failures[0]
+
+
+class MockSwitch:
+    opened=False
+
+    def open(self,**locations):
+        self.opened=True
+
+
 def run_smoke(api_type, create_window, engine):
     import webview
     failures = []

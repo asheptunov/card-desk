@@ -4,7 +4,7 @@ Card Desk copies camera originals into shoot folders on an external drive. It re
 
 ## Install
 
-Download the [latest release](https://github.com/asheptunov/card-desk/releases/latest). Choose the Windows x64 installer or the macOS package for Apple Silicon (arm64) or Intel (x64). Python and Tk are bundled. Windows installs to your user account and adds a Start menu shortcut. macOS installs Card Desk in your home Applications folder. The first-release installers are unsigned by a commercial publisher and the macOS packages are unnotarized.
+Download the [latest release](https://github.com/asheptunov/card-desk/releases/latest). Choose the Windows x64 installer or the macOS package for Apple Silicon (arm64) or Intel (x64). The installer recipe bundles Python, Tk and the WebGL view. On Windows it downloads the Microsoft Edge WebView2 Runtime from Microsoft if needed. Windows installs to your user account and adds a Start menu shortcut. macOS installs Card Desk in your home Applications folder. The first-release installers are unsigned by a commercial publisher and the macOS packages are unnotarized.
 
 ## Import
 
@@ -76,4 +76,4 @@ To bundle the trial directly on Windows with PyInstaller installed, run the foll
 python -m PyInstaller --windowed --onedir --paths . --name "Card Desk WebGL Trial" --manifest packaging/windows.manifest --add-data "prototypes/gpu_preview.html:prototypes" --add-data "prototypes/web_desktop.html:prototypes" prototypes/web_desktop.py
 ```
 
-Set `VERSION` in `updates.py`, commit, tag the commit `vX.Y.Z`, and push the tag. The release workflow builds Windows x64, macOS arm64, and macOS x64, installs each package, smoke-tests the installed app, and publishes all three assets. Creating a new tag from the release page also triggers the tag push. To rebuild a previously tagged version with a newer packaging recipe, use Run workflow and enter its existing version tag. Branch pushes and pull requests do not run release CI.
+Set `VERSION` in `updates.py`, commit, tag the commit `vX.Y.Z`, and push the tag. The release workflow builds Windows x64, macOS arm64, and macOS x64, installs each package, smoke-tests the installed app, and publishes all three assets. Creating a new tag from the release page also triggers the tag push. To rebuild a previously tagged version with a newer packaging recipe, use Run workflow and enter its existing version tag. Leave the tag empty in Run workflow to build and test both installed views from the selected branch. This run only uploads test artifacts. Branch pushes and pull requests do not run release CI.

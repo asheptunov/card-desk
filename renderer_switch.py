@@ -19,6 +19,14 @@ _TITLES = {"classic": "Card Desk", "webgl": "Card Desk · WebGL trial"}
 def _activate(pid, title):
     if not pid:
         return False
+    if sys.platform=="darwin":
+        from AppKit import NSApplicationActivateIgnoringOtherApps, NSRunningApplication
+        app=NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+        if app is None or app.isTerminated():
+            return False
+        app.unhide()
+        app.activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
+        return True
     user = ctypes.windll.user32
     matches = []
     proc_id = wintypes.DWORD()
@@ -59,7 +67,7 @@ class ViewSwitch:
 
     @staticmethod
     def available():
-        return (sys.platform == "win32" and find_spec("webview") is not None and
+        return (sys.platform in ("win32","darwin") and find_spec("webview") is not None and
                 (Path(__file__).parent / "prototypes" / "web_desktop.html").is_file())
 
     def preferences(self):
@@ -80,5 +88,6 @@ class ViewSwitch:
         env = {**os.environ, _SESSION: json.dumps(dict(pid=os.getpid(), locations=locations)),
                "PYINSTALLER_RESET_ENVIRONMENT": "1"}
         self.child = subprocess.Popen([*command, "--" + self.other], env=env,
-                                      creationflags=subprocess.CREATE_NO_WINDOW)
-        ctypes.windll.user32.AllowSetForegroundWindow(self.child.pid)
+                                      creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+        if sys.platform=="win32":
+            ctypes.windll.user32.AllowSetForegroundWindow(self.child.pid)
