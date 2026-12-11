@@ -708,6 +708,26 @@ def run_smoke(api_type, create_window, engine):
                     assert list(opened.call_args.args[0].glob("*.txt"))
                 js("document.querySelector('#clearChecksums').click()")
                 until("document.querySelector('#scanMessage').textContent.startsWith('Cache cleared')")
+                empty_card,empty_library=root/"Empty card",root/"Empty library"
+                (empty_card/"DCIM").mkdir(parents=True)
+                empty_library.mkdir()
+                for side,path in (("source",empty_card),("destination",empty_library)):
+                    with patch.object(window,"create_file_dialog",return_value=[str(path)]):
+                        js(f"document.getElementById('{side}').click()")
+                        until(f"document.getElementById('{side}Path').textContent==={json.dumps(str(path))}")
+                js("document.querySelector('#scan').click()")
+                until("document.querySelector('#scanMessage').textContent.startsWith('No supported captures')")
+                assert js("!document.querySelector('.shoot') && document.querySelector('#importButton').disabled")
+                (empty_card/"DCIM"/"notes.txt").write_text("Notes")
+                js("document.querySelector('#scan').click()")
+                until("document.querySelector('#scanMessage').textContent.includes('1 unsupported')")
+                assert js("!!document.querySelector('.source') && !document.querySelector('.shoot')")
+                with patch.object(sys.modules[api_type.__module__],"eject_drive",side_effect=[OSError("Drive is in use"),None,None]) as eject:
+                    for side,expected in (("source","Drive is in use"),("source","Safe to unplug"),("destination","Destination drive ejected")):
+                        js(f"document.getElementById('{side}').dispatchEvent(new KeyboardEvent('keydown',{{key:'e',ctrlKey:true,bubbles:true}}))")
+                        until(f"document.querySelector('#scanMessage').textContent.includes('{expected}')")
+                        assert js(f"document.activeElement.id==='{side}'")
+                    assert [call.args[0] for call in eject.call_args_list]==[str(empty_card),str(empty_card),str(empty_library)]
             except Exception as error:
                 failures.append(error)
             finally:

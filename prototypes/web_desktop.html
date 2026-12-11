@@ -97,8 +97,8 @@
 </style>
 <header><h1>Card Desk</h1><button id="classic" hidden aria-keyshortcuts="Alt+V" title="Alt + V to open the classic view">Open classic view</button></header>
 <div id="locations">
-  <div class="location"><button id="source" disabled title="Alt + S to choose the source" aria-describedby="sourcePath">Source…</button><span class="path" id="sourcePath">Choose a folder</span></div>
-  <div class="location"><button id="destination" disabled title="Alt + D to choose the destination" aria-describedby="destinationPath">Destination…</button><span class="path" id="destinationPath">Choose a folder</span></div>
+  <div class="location"><button id="source" disabled title="Alt + S to choose the source" aria-describedby="sourcePath">Source…</button><span class="path" id="sourcePath">Choose a folder</span><button id="sourceEject" disabled>Eject source</button></div>
+  <div class="location"><button id="destination" disabled title="Alt + D to choose the destination" aria-describedby="destinationPath">Destination…</button><span class="path" id="destinationPath">Choose a folder</span><button id="destinationEject" disabled>Eject destination</button></div>
   <button id="scan" disabled title="Ctrl + Enter to scan both folders">Scan folders</button>
   <button id="cancelScan" hidden aria-keyshortcuts="Escape" title="Esc to cancel scan">Cancel scan</button>
 </div>
@@ -493,6 +493,7 @@ function render(state,preferred=null) {
   busy = state.busy;
   for (const side of sides) {
     el(side).disabled = busy || choosing;
+    el(side+"Eject").disabled=busy || choosing || !state.locations[side];
     const path = el(side+"Path");
     path.title = path.textContent = state.locations[side] || "Choose a folder";
   }
@@ -552,6 +553,22 @@ for (const side of sides) el(side).onclick = async () => {
   if (failed) el("scanMessage").textContent = "The folder picker could not open. Try again.";
   el(side).focus();
 };
+for (const side of sides) {
+  const eject=el(side+"Eject");
+  eject.title=(/Mac/.test(navigator.platform)?"Cmd":"Ctrl")+" + E to eject the entire "+side+" drive";
+  eject.parentElement.onkeydown=e=>{
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==="e") {e.preventDefault();eject.click();}
+  };
+  eject.onclick=async ()=>{
+    if (choosing || busy) return;
+    choosing=true;
+    for(const id of [...sides,"sourceEject","destinationEject","scan","importButton","settingsButton"]) el(id).disabled=true;
+    el("scanMessage").textContent="Ejecting "+side+" drive…";
+    try {await api.eject(side);}
+    catch(error) {el("scanMessage").textContent=error.message;}
+    finally {choosing=false;await refresh();el(side).focus();}
+  };
+}
 el("scan").onclick = async () => {
   focusResults = true;
   el("scan").disabled = true;

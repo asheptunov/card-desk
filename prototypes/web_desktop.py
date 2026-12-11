@@ -16,6 +16,7 @@ from file_browser import IMAGE_TYPES, RAW_TYPES, directory_files, thumbnail
 from folder_map import FolderMap
 from intake_settings import Layout, device, inside
 from renderer_switch import ViewSwitch
+from safe_eject import eject_drive
 from prototypes.web_review import WebReview
 from review import PlanHistory, combine_shoots, split_name, folder_list, merge_groups, outside_scan
 
@@ -112,6 +113,32 @@ class ReviewAPI:
             if seen != self._version:
                 result.update(scene=dict(self._review.scene,version=self._version,thumbnails=self._shoot_thumbnails) if self._review else None, remap=self._remap)
             return result
+
+    def eject(self, side):
+        with self._lock:
+            if self._busy or side not in self._locations:
+                raise ValueError("Wait for the current operation to finish.")
+            folder=self._locations[side]
+            if not folder or self._preferences.available_path(side)!=folder:
+                self._locations[side]=""
+                self._reset()
+                self._message=f"Reconnect or choose the {side} drive."
+                return
+            self._busy=True
+            self._message=f"Ejecting {side} drive…"
+        try:
+            eject_drive(folder)
+        except Exception as error:
+            message=f"Couldn’t eject {side}. {error}"
+        else:
+            with self._lock:
+                self._locations={key:self._preferences.available_path(key) if key!=side else "" for key in self._locations}
+                self._reset()
+            message=f"{side.capitalize()} drive ejected. Safe to unplug."
+        finally:
+            with self._lock:
+                self._busy=False
+                self._message=message
 
     def settings(self):
         with self._lock:
@@ -556,7 +583,7 @@ def create_window(api):
     window = webview.create_window("Card Desk · WebGL trial", html=desktop_page(),
                                    width=1280, height=880, min_size=(640, 480),
                                    background_color="#f6f8f8", text_select=True)
-    window.expose(api.settings, api.save_settings, api.browse_setting, api.start_import,
+    window.expose(api.settings, api.save_settings, api.browse_setting, api.start_import, api.eject,
                   api.clear_checksums, api.open_reports, api.scan_details, api.open_dialog_file,
                   api.choose, api.state, api.start_scan, api.cancel_scan, api.files, api.photo, api.open_classic,
                   api.actions, api.dialog, api.dialog_photo, api.apply_edit)
