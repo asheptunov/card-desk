@@ -105,6 +105,12 @@
 <button id="settingsButton" disabled title="Ctrl + , to open settings">Settings…</button>
 <button id="importButton" disabled title="Alt + I to import the reviewed files" aria-describedby="capacity">Import files</button>
 <span id="capacity"></span>
+<button id="detailsButton" disabled title="Alt + L to show scan details">Scan details…</button>
+<dialog id="detailsDialog" aria-labelledby="detailsTitle">
+  <h2 id="detailsTitle">Scan details</h2>
+  <pre id="detailsText" tabindex="0"></pre>
+  <form method="dialog"><button>Close</button></form>
+</dialog>
 <dialog id="settingsDialog" aria-labelledby="settingsTitle">
   <form id="settingsForm">
     <h2 id="settingsTitle">Settings</h2>
@@ -120,6 +126,8 @@
     <label><input type="checkbox" name="import_what_fits"> Import what fits when space is low</label>
     <label><input type="checkbox" name="shoot_thumbnails"> Show photo thumbnails on shoots</label>
     <label><input type="checkbox" name="smooth_scrolling"> Smooth scrolling</label>
+    <button type="button" id="clearChecksums">Clear checksum cache</button>
+    <button type="button" id="openReports">Error reports…</button>
     <p id="settingsError" role="alert"></p>
     <button type="button" id="settingsCancel">Cancel</button> <button>Save</button>
   </form>
@@ -152,7 +160,7 @@
   <p id="editScope" class="help">Changes apply to this WebGL preview. Scanning again creates a new plan.</p>
   <datalist id="folderChoices"></datalist>
   <p id="dialogError" role="alert"></p>
-  <footer><button id="dialogCancel">Close</button><button id="dialogApply">Apply</button></footer>
+  <footer><button id="dialogCancel">Close</button><button id="dialogOpen" title="Enter to open the selected file">Open file</button><button id="dialogApply">Apply</button></footer>
 </dialog>
 <div role="group" aria-label="Shoot edit history">
   <button id="undo" aria-label="Undo shoot edit" title="Ctrl / ⌘ + Z to undo" disabled>↶</button>
@@ -173,6 +181,19 @@
 const el = id => document.getElementById(id);
 const sides = ["source", "destination"];
 const settingsDialog=el("settingsDialog"), form=el("settingsForm");
+el("clearChecksums").onclick=async ()=>{
+  try {await api.clear_checksums(); settingsDialog.close(); await refresh();}
+  catch(error) {el("settingsError").textContent=error.message;}
+};
+el("openReports").onclick=async ()=>{
+  try {await api.open_reports();} catch(error) {el("settingsError").textContent=error.message;}
+};
+el("detailsButton").onclick=async ()=>{
+  try {
+    el("detailsText").textContent=await api.scan_details(version);
+    el("detailsDialog").showModal();
+  } catch(error) {el("scanMessage").textContent=error.message;}
+};
 el("settingsButton").onclick=async ()=>{
   try {
     const {layout,...options}=await api.settings();
@@ -332,6 +353,8 @@ async function openDialog(revision,d,action) {
     el("dialogFiles").replaceChildren(files);
     el("dialogFiles").selectedIndex=data.selected;
     el("editScope").hidden=el("folderField").hidden=el("dialogApply").hidden=!editing;
+    el("dialogOpen").hidden=editing;
+    el("dialogOpen").disabled=!data.rows.length;
     el("dialogApply").textContent="Apply to selected files";
     el("dialogCancel").textContent=editing?"Cancel":"Close";
     el("folderName").value=action==="rename"?data.name:"";
@@ -358,6 +381,14 @@ el("dialogFiles").onchange=async ()=>{
   } catch { if (seq===photoRequest) el("dialogStatus").textContent="Preview unavailable"; }
 };
 el("dialogCancel").onclick=()=>dialog.close();
+el("dialogOpen").onclick=async ()=>{
+  try {await api.open_dialog_file(editTarget.revision,editTarget.data.token,el("dialogFiles").selectedIndex);}
+  catch(error) {el("dialogError").textContent=error.message;}
+};
+el("dialogFiles").onkeydown=e=>{
+  if(e.key==="Enter" && !el("dialogOpen").hidden){e.preventDefault();el("dialogOpen").click();}
+};
+el("dialogFiles").ondblclick=()=>{if(!el("dialogOpen").hidden) el("dialogOpen").click();};
 dialog.onclose=()=>{
   photoRequest++;
   if (document.activeElement===document.body) restoreFocus?.focus({preventScroll:true});
@@ -449,6 +480,8 @@ for (const [id, step] of [["previous",-1], ["next",1]])
 function render(state,preferred=null) {
   if (state.version<version) return;
   el("settingsButton").disabled=state.busy || choosing;
+  if (state.version!==version) el("detailsButton").dataset.available=state.scene?"yes":"no";
+  el("detailsButton").disabled=state.busy || el("detailsButton").dataset.available!=="yes";
   el("importButton").disabled=!state.can_import || choosing;
   el("capacity").textContent=state.capacity;
   el("cancelScan").textContent=state.importing?"Cancel import":"Cancel scan";
@@ -554,7 +587,7 @@ document.addEventListener("keydown", e => {
   if (document.querySelector("dialog[open]")) return;
   if ((e.ctrlKey || e.metaKey) && e.key===",") {e.preventDefault();el("settingsButton").click();return;}
   const alt = e.altKey && !e.ctrlKey && !e.metaKey;
-  const id = alt ? ({s:"source", d:"destination", i:"importButton", v:"classic", ArrowLeft:"previous", ArrowRight:"next"})[e.key] :
+  const id = alt ? ({s:"source", d:"destination", i:"importButton", l:"detailsButton", v:"classic", ArrowLeft:"previous", ArrowRight:"next"})[e.key] :
     e.ctrlKey && e.key === "Enter" ? "scan" : null;
   if (id && !el(id).disabled && el(id).getClientRects().length) {
     e.preventDefault();

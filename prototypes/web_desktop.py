@@ -10,6 +10,8 @@ from functools import lru_cache
 from pathlib import Path
 
 from card_desk import PhaseETA, SearchTimes, folder_name, import_capacity, ingest, roots, scan, shoot_groups
+from comparison_cache import clear_cache
+from diagnostics import open_local, record_error, report_folder
 from file_browser import IMAGE_TYPES, RAW_TYPES, directory_files, thumbnail
 from folder_map import FolderMap
 from intake_settings import Layout, device, inside
@@ -116,6 +118,35 @@ class ReviewAPI:
             prefs = self._preferences
             return dict(layout=asdict(prefs.layout), import_what_fits=prefs.import_what_fits,
                         shoot_thumbnails=prefs.shoot_thumbnails, smooth_scrolling=prefs.smooth_scrolling)
+
+    def clear_checksums(self):
+        with self._lock:
+            if self._busy:
+                raise ValueError("Wait for the current operation to finish.")
+            clear_cache()
+            self._reset()
+            self._message = "Cache cleared. The next scan may take longer."
+
+    def open_reports(self):
+        folder = report_folder()
+        folder.mkdir(parents=True, exist_ok=True)
+        open_local(folder)
+
+    def _error_message(self, error, operation):
+        _, path = record_error(error, operation, card=self._locations["source"],
+                               library=self._locations["destination"], progress=self._message)
+        return f"{operation} stopped. {error}" + (" See Error reports for details." if path else "")
+
+    def scan_details(self, version):
+        with self._lock:
+            if self._busy or self._review is None or version != self._version:
+                raise ValueError("Scan folders to see the details.")
+            model = self._review.model
+            lines = [f"{item.when}  {item.clock}  {item.path.relative_to(model.root)}  ·  {item.match or 'New'}"
+                     for item in model.items]
+            lines.extend(f"Unhandled · {p.relative_to(model.root)}" for rows in model.rows.values()
+                         for p, status in rows if status == "Unsupported file type")
+            return "\n".join(lines) or "No files found."
 
     def browse_setting(self, key):
         import webview
@@ -227,7 +258,7 @@ class ReviewAPI:
         except CancelledError:
             message = "Import cancelled. Scan again to resume."
         except Exception as error:
-            message = f"Import stopped. {error} Scan again to resume."
+            message = self._error_message(error, "Import") + " Scan again to resume."
         finally:
             with self._lock:
                 self._reset()
@@ -287,7 +318,7 @@ class ReviewAPI:
         except Exception as error:
             with self._lock:
                 self._reset()
-            message = f"Scan stopped. {error}"
+            message = self._error_message(error, "Scan")
         finally:
             with self._lock:
                 if self._cancel.is_set():
@@ -357,6 +388,7 @@ class ReviewAPI:
             selected = 0
             self._dialog_id += 1
             token = self._dialog_id
+            self._dialog_rows = []
             folder = None
             if action == "destination" and dest in review.model.existing:
                 folder = inside(inside(Path(self._locations["destination"]),self._layout.staging),dest)
@@ -393,6 +425,16 @@ class ReviewAPI:
                 return self._thumbnails(path,stat.st_size,stat.st_mtime_ns,(620,420))
             except OSError:
                 return None
+
+    def open_dialog_file(self, version, token, index):
+        with self._lock:
+            if (self._busy or version != self._version or token != self._dialog_id
+                    or type(index) is not int or not 0 <= index < len(self._dialog_rows)):
+                raise ValueError("Select a file again.")
+            path = self._dialog_rows[index][0]
+            if not path.is_file():
+                raise ValueError("The selected file is no longer available.")
+            open_local(path)
 
     def edit(self,version,key,capture,action,name,boundary):
         with self._lock:
@@ -513,6 +555,7 @@ def create_window(api):
                                    width=1280, height=880, min_size=(640, 480),
                                    background_color="#f6f8f8", text_select=True)
     window.expose(api.settings, api.save_settings, api.browse_setting, api.start_import,
+                  api.clear_checksums, api.open_reports, api.scan_details, api.open_dialog_file,
                   api.choose, api.state, api.start_scan, api.cancel_scan, api.files, api.photo, api.open_classic,
                   api.actions, api.dialog, api.dialog_photo, api.apply_edit)
     api._window = window

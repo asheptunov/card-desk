@@ -573,7 +573,21 @@ def run_smoke(api_type, create_window, engine):
                 menu(".source",keyboard=True)
                 action("Browse source files…")
                 until("[...document.querySelector('#dialogFiles').options].some(o=>o.text.endsWith('notes.txt'))")
+                with patch.object(sys.modules[api_type.__module__],"open_local") as opened:
+                    for suffix in (".jpg",".mp4"):
+                        js(f"""const list=document.querySelector('#dialogFiles');
+                            list.selectedIndex=[...list.options].findIndex(o=>o.text.endsWith('{suffix}'));
+                            list.dispatchEvent(new KeyboardEvent('keydown',{{key:'Enter',bubbles:true,cancelable:true}}))""")
+                        deadline=time.monotonic()+3
+                        while not opened.called and time.monotonic()<deadline: time.sleep(.02)
+                        assert opened.call_args.args[0].suffix==suffix
+                        opened.reset_mock()
                 js("document.querySelector('#dialogCancel').click()")
+                js("document.querySelector('#detailsButton').click()")
+                until("document.querySelector('#detailsDialog').open")
+                details=js("document.querySelector('#detailsText').textContent")
+                assert "notes.txt" in details and "Earlier shoot" in details and "Unhandled" in details
+                js("document.querySelector('#detailsDialog button').click()")
                 menu(".source",keyboard=True)
                 action("Zoom to selection")
                 js("""const b=document.querySelector('#existingTest'); b.focus();
@@ -648,13 +662,24 @@ def run_smoke(api_type, create_window, engine):
                 assert any(p.read_bytes()==original.read_bytes() for p in folder.rglob("*.jpg"))
                 scan_for_import()
                 until("document.querySelector('#scanMessage').textContent.includes('0 to copy')")
+                js("document.querySelector('#settingsButton').click()")
+                until("document.querySelector('#settingsDialog').open")
+                with patch.object(sys.modules[api_type.__module__],"open_local") as opened:
+                    js("document.querySelector('#openReports').click()")
+                    deadline=time.monotonic()+3
+                    while not opened.called and time.monotonic()<deadline: time.sleep(.02)
+                    assert list(opened.call_args.args[0].glob("*.txt"))
+                js("document.querySelector('#clearChecksums').click()")
+                until("document.querySelector('#scanMessage').textContent.startsWith('Cache cleared')")
             except Exception as error:
                 failures.append(error)
             finally:
                 window.destroy()
 
         with patch("comparison_cache.cache_file", return_value=root / "checks.sqlite3"), \
-                patch("intake_settings.settings_file", return_value=root / "prefs.json"):
+                patch("intake_settings.settings_file", return_value=root / "prefs.json"), \
+                patch("diagnostics.report_folder",return_value=root/"logs"), \
+                patch.object(sys.modules[api_type.__module__],"report_folder",return_value=root/"logs"):
             webview.start(test, gui=engine)
         if failures:
             raise failures[0]
