@@ -50,7 +50,7 @@ class ViewMotion:
             self.widget.after_cancel(self.timer)
         self.target = self.timer = None
 
-    def move(self, start, end, apply, smooth):
+    def move(self, start, end, apply, smooth, duration=.16):
         self.cancel()
         if not smooth or start == end or not self.widget.winfo_ismapped():
             apply(*end)
@@ -62,7 +62,7 @@ class ViewMotion:
         def frame():
             self.timer = None
             frame_start = time.monotonic()
-            t = (frame_start-started) / .16
+            t = (frame_start-started) / duration
             if t >= 1:
                 self.target = None
                 self.clock.stop()

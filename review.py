@@ -63,6 +63,35 @@ def folder_list(stage):
                    and not p.is_symlink() and p.is_dir() and p.resolve().parent==stage.resolve()),key=str.casefold)
 
 
+class PlanHistory:
+    """Group edits replace file lists, so snapshots only copy the folder list."""
+    def __init__(self):
+        self.undo = []
+        self.redo = []
+
+    def record(self, groups, selected):
+        self.undo.append((list(groups), selected))
+        self.redo.clear()
+
+    def restore(self, groups, selected, redo=False):
+        source, target = (self.redo, self.undo) if redo else (self.undo, self.redo)
+        if not source:
+            return None
+        target.append((list(groups), selected))
+        return source.pop()
+
+
+def split_name(name, existing):
+    used = {folder.casefold() for folder in existing}
+    number = 2
+    while True:
+        suffix = f"-{number}"
+        candidate = name[:160-len(suffix)] + suffix
+        if candidate.casefold() not in used:
+            return candidate
+        number += 1
+
+
 def combine_shoots(groups,target,sources):
     """Keep the target folder and return its index in the updated plan."""
     name,items = groups[target]

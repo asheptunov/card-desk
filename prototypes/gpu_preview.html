@@ -17,29 +17,36 @@
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; pointer-events: none }
   #map, #timeline { position: relative; contain: strict; border: 1px solid #bdcbcc }
   #map { height: clamp(220px, 53vh, 800px); overflow-y: scroll; overflow-x: hidden; scrollbar-gutter: stable }
-  #timeline { height: 82px; overflow-x: hidden; overflow-y: auto }
+  #timeline { height: 82px; overflow-x: hidden; overflow-y: auto; scrollbar-gutter: stable }
   #folders { position: relative }
   .folder { position: absolute; width: 34%; height: 24px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; border-radius: 0; padding: 1px 6px; background: transparent; font-size: 13px }
   .source { left: .5% } .destination { right: .5% }
-  .shoot { position: absolute; top: 8px; height: 57px; border: 0; border-radius: 0; background: transparent; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px }
+  .shoot { position: absolute; top: 7px; height: 78px; border: 0; border-radius: 0; background: transparent; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px }
   .capture-marker { position:absolute; height:12px; width:2px; background:#172f32; pointer-events:none }
   #times, #status, .help { color: #465c63; font-size: 13px }
-  #times { display: flex; justify-content: space-between }
+  #times { position:relative; overflow:hidden; height:32px; font-size:11px; line-height:14px }
+  #times time { position:absolute; white-space:pre; text-align:center }
+  #tickFoot { display:block; height:8px; color:#839598; pointer-events:none }
+  #timeScroll { overflow-x:scroll; overflow-y:hidden; height:17px; scrollbar-color:#9aaaae #edf1f0 }
+  #timeScroll > div { height:1px }
+  #timeScroll:focus-visible { outline:1px solid #206586 }
   #report { font-variant-numeric: tabular-nums; white-space: pre-wrap; margin: 6px 0 }
   [hidden] { display: none !important }
 </style>
 <main>
   <!-- desktop controls -->
   <section id="charts">
-  <header><h1>Import preview</h1><button id="measure" accesskey="m" title="Alt + M to measure hover">Measure hover</button></header>
+  <header><h1>Import preview</h1><button id="measure" title="Measure chart rendering time">Measure hover</button></header>
   <p id="summary">6,000 sample captures · 12 source folders · 12 shoots</p>
   <div id="stage">
     <canvas id="scene" aria-hidden="true"></canvas>
     <div class="section-title"><h2 id="mapTitle">Folder connections</h2><span class="help">Ctrl + wheel to zoom</span></div>
     <div id="map" tabindex="0" role="group" aria-labelledby="mapTitle" aria-describedby="keys"><div id="folders"></div></div>
     <div class="section-title"><h2 id="timelineTitle">Capture timeline</h2><span class="help">Shift + wheel to pan</span></div>
+    <div id="times" aria-label="Time ruler"></div>
     <div id="timeline" role="group" tabindex="0" aria-labelledby="timelineTitle" aria-describedby="keys"></div>
-    <div id="times"><span></span><span></span></div>
+    <svg id="tickFoot" aria-hidden="true"><path fill="none" stroke="currentColor"/></svg>
+    <div id="timeScroll" tabindex="0" role="scrollbar" aria-label="Pan capture timeline" aria-orientation="horizontal" aria-controls="timeline" aria-valuemin="0" aria-valuemax="100"><div></div></div>
   </div>
   <p id="status" role="status">Select a folder, ribbon or shoot.</p>
   <p class="help" id="keys">← / → to browse ribbons or shoots · Enter to select · Esc to clear · Ctrl + / − to zoom · Ctrl + 0 to fit</p>
@@ -73,17 +80,32 @@ function sampleScene() {
     folders:{source:folderList("Folder "),destination:folderList("Shoot ")},routes,shoots,ends:[]};
 }
 
+let showPhotos;
 const blankCharts = byId("charts").cloneNode(true);
 const snapshot = byId("snapshot");
-let dispose = mountChart(snapshot ? JSON.parse(snapshot.textContent) : null);
+let chart = mountChart(snapshot ? JSON.parse(snapshot.textContent) : null);
 document.addEventListener("carddesk-scene", ({detail}) => {
-  dispose?.();
+  if (detail.edit && chart?.update) {
+    chart.update(detail.scene,detail.selection);
+    return;
+  }
+  chart?.dispose();
   const charts = blankCharts.cloneNode(true);
   byId("charts").replaceWith(charts);
   charts.hidden = !detail.scene || !Object.values(detail.scene.folders).some(list=>list.length);
-  dispose = charts.hidden ? null : mountChart(detail.scene, detail.selection);
+  chart = charts.hidden ? null : mountChart(detail.scene, detail.selection);
 });
 
+// Match the Classic ruler's camera wall-time origin, intervals and subdivisions.
+function rulerScale(start,span,width,first,elapsed) {
+  const day=86400, target=span/Math.max(1,Math.floor(width/115));
+  const steps=[1,2,5,10,15,30,60,120,300,600,900,1800,3600,7200,10800,21600,43200,
+    day,2*day,7*day,14*day,28*day,91*day,365*day];
+  const major=steps.find(n=>n>=target)??Math.ceil(target/day)*day;
+  const origin=elapsed?0:Date.UTC(1970,0,5)/1000-first/1000;
+  const firstMajor=origin+Math.ceil((start-origin)/major)*major;
+  return {major,firstMajor,step:major/span*width,phase:(firstMajor-start)/span*width};
+}
 function mountChart(scene, initialSelection = null) {
   const gl = byId("scene").getContext("webgl2", {alpha:false, antialias:false, depth:false, stencil:false});
   if (!gl) {
@@ -105,28 +127,26 @@ function run(gl, scene, initialSelection) {
   const stage = byId("stage"), canvas = byId("scene"), map = byId("map"), timeline = byId("timeline");
   const status = byId("status"), report = byId("report"), measure = byId("measure");
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-  const {folders,routes,shoots,ends,seconds,captures,start}=scene || sampleScene();
+  const initialScene=scene || sampleScene();
+  const {seconds,captures,start}=initialScene;
+  const captureNames=[], captureTimes=[], photoIds=new Set(), incomingIds=new Set();
+  for (const s of initialScene.shoots) {
+    s.files?.forEach((id,i)=>{captureNames[id]=s.names[i]; captureTimes[id]=s.times[i];});
+    for (const i of s.photos||[]) photoIds.add(s.files[i]);
+    for (const i of s.incoming||[]) incomingIds.add(s.files[i]);
+  }
   const firstTime=Date.parse(start);
-  const timeFormat=new Intl.DateTimeFormat(undefined,{timeZone:"UTC",month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"});
-  const headings=[];
-  for (const [side,list] of Object.entries(folders)) list.forEach((f,node)=>{
-    f.side=side; f.node=node; headings.push(f);
-  });
-  const all=[...routes,...shoots,...ends,...headings];
-  all.forEach((item,id)=>item.id=id);
+  const captureFormat=new Intl.DateTimeFormat(undefined,{timeZone:"UTC",month:"short",day:"numeric",hour:"numeric",minute:"2-digit",second:"2-digit"});
+  const captureDate=t=>captureFormat.format(firstTime+t*1000);
   const plural=(n,word)=>n.toLocaleString()+" "+word+(n===1?"":"s");
-  byId("summary").textContent=[plural(captures,scene?"capture":"sample capture"),
-    plural(folders.source.length,"source folder"),plural(shoots.length,"shoot")].join(" · ");
-  const lanes=[];
-  shoots.forEach((s,i)=>{
-    s.key="shoot-"+i; s.members=new Set(s.routes); s.parents=new Set(s.sources);
-    s.end=Math.min(seconds,Math.max(s.times.at(-1),s.times[0]+seconds/120));
-    s.start=Math.min(s.times[0],s.end-seconds/120);
-    let row=lanes.findIndex(end=>end<s.start);
-    s.row=row<0?lanes.length:row; lanes[s.row]=s.end;
-  });
-  const texWidth=Math.min(all.length,gl.getParameter(gl.MAX_TEXTURE_SIZE)), texHeight=Math.ceil(all.length/texWidth);
-  const address=texHeight===1 ? "ivec2(int(item),0)" : `ivec2(int(item)%${texWidth},int(item)/${texWidth})`;
+  const lanePitch=88, shootTop=7, shootHeight=78;
+  const textMeasure=document.createElement("canvas").getContext("2d");
+  textMeasure.font='13px "Segoe UI",system-ui,sans-serif';
+  let folders,routes,shoots,ends,headings,all,editable,originalRows;
+  let texWidth,texHeight,weights,colors,layoutScale=0;
+  const maxTexture=gl.getParameter(gl.MAX_TEXTURE_SIZE);
+  // Scene edits can change the object count while the shader programs stay linked.
+  const address="ivec2(int(item)%textureSize(colors,0).x,int(item)/textureSize(colors,0).x)";
   const vertex = `#version 300 es
     in vec2 position;
     in vec2 local;
@@ -150,7 +170,7 @@ function run(gl, scene, initialSelection) {
       ivec2 address=${address};
       owner=uint(item)+1u;
       color=texelFetch(colors,address,0).rgb;
-      if (kind==1.) color = vec3(.84,.92,.90);
+      if (kind==1. || kind==8.) color = vec3(.84,.92,.90);
       if (kind==2.) color = vec3(.067,.424,.392);
       if (kind==4.) color = vec3(.92,.94,.95);
       if (kind==5.) color = vec3(.56,.62,.64);
@@ -173,9 +193,9 @@ function run(gl, scene, initialSelection) {
       }
       vec3 c=color; float rim=0.;
       vec2 pos = gl_FragCoord.xy/dpr;
-      if (shape==0. || shape==1. || shape==3. || shape==4.) {
+      if (shape==0. || shape==1. || shape==3. || shape==4. || shape==8.) {
         float stripe = mod(pos.x-pos.y+scroll,14.);
-        if (shape<2.) c = mix(c,vec3(1.),.34*(1.-smoothstep(1.,2.5,stripe)));
+        if (shape<2. || shape==8.) c = mix(c,vec3(1.),.34*(1.-smoothstep(1.,2.5,stripe)));
         vec2 edge = min(uv,1.-uv)/max(fwidth(uv),vec2(.00001));
         float dist = shape==0. || shape==3. ? edge.y : min(edge.x,edge.y);
         rim=1.-smoothstep(.4,1.5*dpr,dist);
@@ -199,7 +219,7 @@ function run(gl, scene, initialSelection) {
   }
   const program=link(vertex,fragment);
   // Keep the antialiased color and the frontmost owner at each pixel. Hover
-  // and shine now shade one triangle, independent of the number of crossings.
+  // and selection shade one triangle, independent of the number of crossings.
   const composite=link(`#version 300 es
     void main() {
       vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);
@@ -208,54 +228,153 @@ function run(gl, scene, initialSelection) {
     precision highp float;
     precision highp int;
     uniform highp sampler2D ink, owners, colors, weights;
-    uniform float ease,phase,backdrop;
-    uniform vec2 mapBounds;
+    uniform float ease,backdrop,bubbleFade;
+    uniform vec4 timelineBounds;
+    uniform vec3 grid;
     out vec4 pixel;
     void main() {
       ivec2 xy=ivec2(gl_FragCoord.xy);
       vec4 normal=texelFetch(ink,xy,0);
       ivec4 parts=ivec4(round(texelFetch(owners,xy,0)*255.));
       int item=parts.r+(parts.g<<8)+(parts.b<<16)-1;
-      if (item<0) { pixel=vec4(mix(normal.rgb,vec3(.965,.973,.973),.68*backdrop),1.); return; }
+      if (item<0) {
+        vec3 bg=mix(normal.rgb,vec3(.965,.973,.973),.68*backdrop);
+        if (all(greaterThanEqual(gl_FragCoord.xy,timelineBounds.xy)) && all(lessThan(gl_FragCoord.xy,timelineBounds.zw))) {
+          float x=(gl_FragCoord.x-grid.x)/grid.y;
+          float minor=abs(fract(x*4.+.5)-.5)*grid.y*.25, major=abs(fract(x+.5)-.5)*grid.y;
+          bg=mix(bg,vec3(.88,.91,.91),1.-smoothstep(0.,grid.z,minor));
+          bg=mix(bg,vec3(.74,.79,.80),1.-smoothstep(0.,grid.z,major));
+        }
+        pixel=vec4(bg,1.);return;
+      }
       ivec2 address=${address};
       vec4 state=texelFetch(weights,address,0);
       float hot=mix(state.b,state.a,ease);
       vec3 c=mix(mix(normal.rgb,vec3(.965),.68),normal.rgb,mix(state.r,state.g,ease));
       c=mix(c,vec3(.19,.37,.42),hot*normal.a);
       if (parts.a==7) c=mix(normal.rgb,vec3(.80,.89,.90),hot);
-      if ((parts.a==0 || parts.a==3) && phase>=0. && texelFetch(colors,address,0).a>.5) {
-        float beam=max(0.,1.-abs((gl_FragCoord.x-mapBounds.x)/mapBounds.y-phase)*4.);
-        c=mix(c,vec3(1.),.41*beam*beam);
-      }
+      if (parts.a==8) c=mix(c,vec3(.965,.973,.973),bubbleFade);
       pixel=vec4(c,1.);
     }`);
   gl.useProgram(composite);
   const compositeUniform=name=>gl.getUniformLocation(composite,name);
   for (const [slot,name] of ["colors","weights","ink","owners"].entries())
     gl.uniform1i(compositeUniform(name),slot);
-  const uEase=compositeUniform("ease"), uPhase=compositeUniform("phase"), uMapBounds=compositeUniform("mapBounds");
+  const uEase=compositeUniform("ease");
+  const uGrid=compositeUniform("grid"),uTimelineBounds=compositeUniform("timelineBounds");
+  const uBubbleFade=compositeUniform("bubbleFade");
   const uBackdrop=compositeUniform("backdrop");
+  // Each point uses the same two flat ends and cubic gutter as its copy ribbon.
+  // Clip in the owner texture so a stream disappears behind the front ribbon.
+  const mapFlow=link(`#version 300 es
+    in vec4 edges;
+    in vec2 band;
+    in float item;
+    uniform float scale,zoom,scroll,height,ease;
+    uniform highp sampler2D weights,flowTimes;
+    flat out int owner;
+    flat out float alpha,emphasis;
+    float hash(uint n) {
+      n ^= n >> 16u; n *= 0x7feb352du; n ^= n >> 15u; n *= 0x846ca68bu; n ^= n >> 16u;
+      return float(n >> 8u)/16777216.;
+    }
+    void main() {
+      int route=int(item), columns=textureSize(flowTimes,0).x;
+      int width=textureSize(weights,0).x;
+      vec4 state=texelFetch(weights,ivec2(route%width,route/width),0);
+      // Two populations drift on every ribbon. Two more fade in with its focus.
+      float visibility=gl_InstanceID<2?1.:mix(state.b,state.a,ease);
+      if (visibility<=0.) {
+        gl_Position=vec4(2.,2.,0.,1.);
+        gl_PointSize=1.;
+        return;
+      }
+      uint seed=uint(gl_VertexID)*8u+uint(gl_InstanceID)*0x9e3779b8u;
+      float phase=texelFetch(flowTimes,ivec2(route%columns,route/columns),0).r;
+      float u=fract(hash(seed)+phase*(.075+.08*hash(seed+1u)));
+      float x=mix(.005,.995,u);
+      float t=clamp((x-.345)/.31,0.,1.);
+      float blend=t*t*(3.-2.*t);
+      if (t>0. && t<1.) x=.345+.31*(1.5*t-1.5*t*t+t*t*t);
+      float lane=.09+.82*hash(seed+2u)+.055*sin(6.283*u+6.283*hash(seed+3u));
+      vec2 top=edges.xy+edges.zw*(zoom-1.);
+      float y=mix(top.x,top.y,blend)+mix(band.x,band.y,blend)*zoom*lane;
+      gl_Position=vec4(x*2.-1.,1.-2.*(y-scroll)/height,0.,1.);
+      gl_PointSize=scale*(2.2+2.4*hash(seed+4u));
+      owner=int(item)+1;
+      emphasis=mix(.32,1.,mix(state.r,state.g,ease));
+      alpha=visibility*(.42+.35*hash(seed+5u))
+        *smoothstep(0.,.026,min(u,1.-u));
+    }`,`#version 300 es
+    precision highp float;
+    precision highp int;
+    uniform highp sampler2D owners;
+    flat in int owner;
+    flat in float alpha,emphasis;
+    out vec4 pixel;
+    void main() {
+      ivec4 id=ivec4(round(texelFetch(owners,ivec2(gl_FragCoord.xy),0)*255.));
+      if (id.a!=0 || id.r+(id.g<<8)+(id.b<<16)!=owner) discard;
+      float edge=length(gl_PointCoord-.5)*2.;
+      pixel=vec4(mix(vec3(.965),vec3(1.),emphasis),alpha*(1.-smoothstep(.45,1.,edge)));
+    }`);
+  gl.useProgram(mapFlow);
+  const flowUniform=Object.fromEntries(["flowTimes","scale","zoom","scroll","height","ease","owners","weights"]
+    .map(name=>[name,gl.getUniformLocation(mapFlow,name)]));
+  gl.uniform1i(flowUniform.weights,1);gl.uniform1i(flowUniform.owners,3);
+  const flowVao=gl.createVertexArray(),flowBuffer=gl.createBuffer();
+  let flowCount=0,flowWidth=1,flowHeight=1,flowTimes,lastFlowFrame=0;
+  gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+  gl.uniform1i(flowUniform.flowTimes,4);
+  const idleSpeed=.16,focusSpeed=1.6,flowResponse=.12;
+  function advanceFlowClocks(now) {
+    const dt=Math.max(0,Math.min(.1,(now-lastFlowFrame)*.001));
+    lastFlowFrame=now;
+    const ease=-Math.expm1(-dt/flowResponse);
+    for (const r of routes) {
+      if (r.kind!=="copy") continue;
+      const target=weights[r.id*4+3]?focusSpeed:idleSpeed;
+      const gain=(target-r.flowSpeed)*ease;
+      r.flowPhase+=target*dt-gain*flowResponse;
+      r.flowSpeed+=gain;
+      flowTimes[r.id]=r.flowPhase;
+    }
+    gl.activeTexture(gl.TEXTURE4);
+    gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,flowWidth,flowHeight,gl.RED,gl.FLOAT,flowTimes);
+  }
+  gl.bindVertexArray(flowVao);gl.bindBuffer(gl.ARRAY_BUFFER,flowBuffer);
+  for (const [name,size,offset] of [["edges",4,0],["band",2,4],["item",1,6]]) {
+    const attr=gl.getAttribLocation(mapFlow,name);
+    gl.enableVertexAttribArray(attr);gl.vertexAttribPointer(attr,size,gl.FLOAT,false,28,offset*4);
+  }
   gl.useProgram(program);
   const uniform = name => gl.getUniformLocation(program,name);
   const uView=uniform("view"), uIds=uniform("ids"), uZoom=uniform("zoomDelta");
   const uScroll=uniform("scroll"), uBounds=uniform("bounds"), uDpr=uniform("dpr");
-  const weights = new Uint8Array(texWidth*texHeight*4);
-  const colors = new Uint8Array(weights.length);
-  all.forEach(({id,color,kind}) => {
-    const n = parseInt((color||"#116c64").slice(1),16);
-    colors.set([n>>16,(n>>8)&255,n&255,kind==="copy"?255:0],id*4);
-    weights.set([255,255,0,0],id*4);
-  });
-  function texture(slot, name, bytes) {
+  function itemTexture(slot,name) {
     gl.activeTexture(gl.TEXTURE0+slot);
     gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
-    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,texWidth,texHeight,0,gl.RGBA,gl.UNSIGNED_BYTE,bytes);
     gl.uniform1i(uniform(name),slot);
   }
-  texture(0,"colors",colors);
-  texture(1,"weights",weights);
+  itemTexture(0,"colors");
+  itemTexture(1,"weights");
+  function updateItemTextures() {
+    texWidth=Math.max(1,Math.min(all.length,maxTexture)); texHeight=Math.max(1,Math.ceil(all.length/texWidth));
+    weights=new Uint8Array(texWidth*texHeight*4); colors=new Uint8Array(weights.length);
+    for (const {id,color} of all) {
+      const n=parseInt((color||"#116c64").slice(1),16);
+      colors.set([n>>16,(n>>8)&255,n&255,255],id*4);
+      weights.set([255,255,0,0],id*4);
+    }
+    for (const [slot,bytes] of [colors,weights].entries()) {
+      gl.activeTexture(gl.TEXTURE0+slot);
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,texWidth,texHeight,0,gl.RGBA,gl.UNSIGNED_BYTE,bytes);
+    }
+  }
   const buffers=[2,3].map(slot=>{
     gl.activeTexture(gl.TEXTURE0+slot);
     const texture=gl.createTexture(), framebuffer=gl.createFramebuffer();
@@ -307,7 +426,7 @@ function run(gl, scene, initialSelection) {
     mesh.length = data.indices.length;
   }
   // A strip is two triangles per segment. The two flat end segments
-  // continue the same stripe, pulse and hit target into each folder.
+  // continue the same stripes, particles and hit target into each folder.
   function strip(data, xs, upper, lower, id, kind, bandOffsets) {
     const base=data.vertices.length/7;
     for (let k=0; k<xs.length; k++) {
@@ -324,10 +443,6 @@ function run(gl, scene, initialSelection) {
   }
   let zoomY=1, span=seconds, offset=0;
   const header=24, gap=5;
-  for (const list of Object.values(folders)) {
-    let sum=0;
-    list.forEach((f,i)=>{f.fixed=gap+i*(header+gap); f.bands=sum; sum+=f.height;});
-  }
   const topOf = (f,scale=zoomY)=>f.fixed+f.bands*scale;
   const folderButtons = [], shootButtons = [];
   const marker=document.createElement("span");
@@ -341,7 +456,8 @@ function run(gl, scene, initialSelection) {
     marker.hidden=!shoot || when===undefined || when<offset || when>offset+span;
     if (!marker.hidden) {
       marker.style.left=(100*(when-offset)/span)+"%";
-      marker.style.top=(shoot.row*62+48)+"px";
+      const visibleShoot=splitPlan?.source===shoot?splitPlan.parts[partFor(splitPlan,activeCapture)]:splitPlan?.others.get(shoot)||shoot;
+      marker.style.top=(visibleShoot.row*lanePitch+shootTop+shootHeight-15)+"px";
       timeline.append(marker);
     }
   }
@@ -352,19 +468,177 @@ function run(gl, scene, initialSelection) {
     parent.appendChild(button);
     return button;
   }
-  for (const side of ["source","destination"]) {
-    folders[side].forEach((f,i) => {
-      f.button=makeButton(byId("folders"),"folder "+side,f.name+" · "+f.summary,side+"-"+i);
-      folderButtons.push(f.button);
+  function shootWidth(label) {
+    return Math.min(220,Math.max(124,Math.ceil(textMeasure.measureText(label).width)+16));
+  }
+  function buildLabels() {
+    folderButtons.length=0;
+    byId("folders").replaceChildren();
+    for (const [side,list] of Object.entries(folders)) {
+      let sum=0;
+      list.forEach((f,i)=>{
+        f.fixed=gap+i*(header+gap); f.bands=sum; sum+=f.height;
+        f.button=makeButton(byId("folders"),"folder "+side,f.name+" · "+f.summary,side+"-"+i);
+        folderButtons.push(f.button);
+      });
+    }
+    for (const button of shootButtons) button.remove();
+    shootButtons.length=0;
+    shoots.forEach((s,i)=>{
+      s.key="shoot-"+i; s.members=new Set(s.routes); s.parents=new Set(s.sources);
+      s.incomingSet=new Set(s.incoming); s.photoSet=new Set(s.photos);
+      const label=s.name+" · "+plural(s.times.length,"file");
+      s.minWidth=shootWidth(label);
+      const button=makeButton(timeline,"shoot",label,s.key);
+      button.dataset.name=s.name;
+      shootButtons.push(button);
     });
   }
-  timeline.style.height=Math.min(210,82+Math.max(0,lanes.length-1)*62)+"px";
-  for (const s of shoots) {
-    const button=makeButton(timeline,"shoot",s.name,s.key);
-    button.style.top=(8+s.row*62)+"px"; shootButtons.push(button);
+  function packShoots(items,scale) {
+    const ends=[];
+    for (const s of items) {
+      const a=s.times[0],b=s.times.at(-1),duration=Math.min(seconds,Math.max(b-a,s.minWidth*scale));
+      s.start=Math.max(0,Math.min(seconds-duration,(a+b-duration)/2)); s.end=s.start+duration;
+      const row=ends.findIndex(end=>end+4*scale<=s.start);
+      s.row=row<0?ends.length:row; ends[s.row]=s.end;
+    }
+    return ends;
   }
+  function layoutShoots() {
+    const w=timeline.clientWidth;
+    if (!w || layoutScale===span/w) return;
+    finishEditMotion();
+    layoutScale=span/w;
+    if (transition) transition();
+    const lanes=packShoots(shoots,layoutScale);
+    originalRows=shoots.map(s=>s.row);
+    const rows=mergeRows(mode==="merge" && candidate?shootFor(candidate):null);
+    shootButtons.forEach((b,i)=>{
+      shoots[i].row=rows[i]; b.style.top=(shootTop+lanePitch*rows[i])+"px";
+    });
+    // Fit the pane once per mounted scan, as in Classic. Extra rows scroll inside it.
+    if (!timeline.style.height) timeline.style.height=Math.min(285,12+Math.max(1,lanes.length)*lanePitch)+"px";
+    binWidth=0;
+  }
+  // Only request images that still have a visible tile, with edge previews first.
+  const imageCache=new Map(), photoRatios=new Map(), waiting=new Map(), loading=new Set();
+  const photosToggle=byId("showPhotos");
+  let disposed=false, photosFrame=0;
+  if (photosToggle) {
+    photosToggle.checked=showPhotos ?? Boolean(scene?.thumbnails);
+    photosToggle.disabled=!scene?.version;
+    photosToggle.onchange=()=>{showPhotos=photosToggle.checked; refreshPhotos();};
+  }
+  function setImage(img,uri) {
+    const tile=img.parentElement;
+    if (!tile) return;
+    if (uri) {
+      img.onload=()=>{
+        if (!tile.isConnected) return;
+        tile.dataset.ratio=img.naturalWidth/img.naturalHeight;
+        photoRatios.set(Number(tile.dataset.file),Number(tile.dataset.ratio));
+        if (tile.classList.contains("focus-photo")) {
+          if (focusBand) {focusBand.dirty=true; splitGap();}
+        } else positionPhoto(tile,tile.parentElement);
+      };
+      img.src=uri;
+    }
+    else tile.classList.add("unavailable");
+  }
+  function pumpImages() {
+    for (const [id,images] of waiting) {
+      if (disposed || loading.size>=2) return;
+      if (loading.has(id)) continue;
+      if (!images.some(img=>img.isConnected)) { waiting.delete(id); continue; }
+      loading.add(id);
+      void (async ()=>{
+        let retry=false;
+        const revision=scene.version;
+        try {
+          const uri=await window.pywebview.api.photo(revision,id);
+          if (disposed) return;
+          // A queued decode can lose its old revision while the same scan is being edited.
+          if (!uri && scene.version!==revision) {retry=true; return;}
+          imageCache.set(id,uri);
+          if (imageCache.size>192) imageCache.delete(imageCache.keys().next().value);
+          for (const img of waiting.get(id)||[]) if (img.isConnected) setImage(img,uri);
+        } catch {
+          for (const img of waiting.get(id)||[]) if (img.isConnected) setImage(img,null);
+        } finally {if (!retry) waiting.delete(id); loading.delete(id); pumpImages();}
+      })();
+    }
+  }
+  function requestImage(tile,s,i,priority=false) {
+    const img=new Image(); img.alt="";
+    tile.append(img);
+    const id=s.files[i];
+    tile.dataset.file=id;
+    if (photoRatios.has(id)) tile.dataset.ratio=photoRatios.get(id);
+    if (imageCache.has(id)) {setImage(img,imageCache.get(id));return;}
+    const subscribers=waiting.get(id)||[];
+    subscribers.push(img);waiting.set(id,subscribers);
+    if (priority && !loading.has(id)) {
+      const previous=[...waiting]; waiting.clear(); waiting.set(id,subscribers);
+      for (const [k,v] of previous) waiting.set(k,v);
+    }
+    queueMicrotask(pumpImages);
+  }
+  function refreshPhotos() {
+    if (photosFrame || disposed) return;
+    photosFrame=requestAnimationFrame(layoutPhotos);
+  }
+  function layoutPhotos() {
+    cancelAnimationFrame(photosFrame); photosFrame=0;
+    const w=timeline.clientWidth,top=timeline.scrollTop,bottom=top+timeline.clientHeight;
+    shoots.forEach((s,n)=>{
+      const button=shootButtons[n], wanted=new Map();
+      const rows=splitPlan?.source===s?splitPlan.parts:[splitPlan?.others.get(s)||s];
+      if (photosToggle?.checked && s.photos?.length && !button.hidden &&
+          rows.some(v=>v.row*lanePitch<bottom && v.row*lanePitch+shootTop+shootHeight>top)) {
+        const l=Math.max(0,(s.start-offset)*w/span),r=Math.min(w,(s.end-offset)*w/span);
+        const slots=Math.max(1,Math.floor((r-l)/82));
+        const width=(r-l)/slots;
+        if (width>0) for (const i of s.photos) {
+          const x=(s.times[i]-offset)*w/span;
+          if (x<l-.01 || x>r+.01) continue;
+          const slot=Math.max(0,Math.min(slots-1,Math.floor((x-l)/width)));
+          // Reserve the full frame inside its interval. Adjacent captures on
+          // opposite sides of a bin boundary must never squeeze one another.
+          const center=width<80?x-l:Math.max(slot*width+40,Math.min((slot+1)*width-40,x-l));
+          const first=Math.max(l+slot*width,(s.times[0]-offset)*w/span);
+          const last=Math.min(l+(slot+1)*width,(s.times.at(-1)-offset)*w/span);
+          const distance=Math.abs(x-(first+last)/2);
+          const score=s.key===chosen && i===activeCapture?-1:distance;
+          const old=wanted.get(slot);
+          const count=(old?.count||0)+1;
+          if (!old || score<old.score) wanted.set(slot,{i,center,score,count,ordinal:count});
+          else old.count=count;
+        }
+      }
+      const tiles=new Map([...button.querySelectorAll(".film-photo:not(.focus-photo)")].map(tile=>[Number(tile.dataset.photo),tile]));
+      const viewport=button.clientWidth;
+      for (const {i,center,ordinal,count} of wanted.values()) {
+        let tile=tiles.get(i);
+        if (tile) tiles.delete(i);
+        else {
+          tile=document.createElement("span"); tile.className="film-photo";
+          tile.dataset.photo=i; tile.dataset.caption=s.names[i];
+          if (!s.incomingSet.has(i)) tile.classList.add("found");
+          button.append(tile);requestImage(tile,s,i);
+        }
+        tile.title=s.names[i]+" · "+captureDate(s.times[i])+" · Photo "+ordinal+" of "+count+" in this interval";
+
+        tile.dataset.viewport=viewport;
+        tile.dataset.center=center;
+        positionPhoto(tile,button);
+      }
+      for (const tile of tiles.values()) tile.remove();
+      button.classList.toggle("has-photos",wanted.size>0);
+    });
+  }
+
   function buildMap() {
-    const vertices = {vertices:[],indices:[]}, xs=[.005,.345], blend=[0,0];
+    const vertices = {vertices:[],indices:[]}, flow=[], xs=[.005,.345], blend=[0,0];
     for (const f of headings) {
       const top=topOf(f,1);
       strip(vertices,f.side==="source"?[.005,.345]:[.655,.995],[top,top],[top+header,top+header],
@@ -382,6 +656,11 @@ function run(gl, scene, initialSelection) {
       const upper=blend.map(t => r.a+(r.b-r.a)*t);
       const lower=upper.map((y,i)=>y+r.lh+(r.rh-r.lh)*blend[i]);
       const from=src.bands+r.left, to=dst.bands+r.right;
+      if (r.kind==="copy") {
+        r.flowPhase=0;r.flowSpeed=idleSpeed;
+        const count=Math.min(288,Math.ceil(16*Math.sqrt((r.lh+r.rh)/2)));
+        for (let i=0;i<count;i++) flow.push(r.a,r.b,from,to,r.lh,r.rh,r.id);
+      }
       strip(vertices,xs,upper,lower,r.id,r.kind==="copy"?0:3,blend.map(t=>from+(to-from)*t));
     }
     for (const end of ends) {
@@ -389,6 +668,15 @@ function run(gl, scene, initialSelection) {
       strip(vertices,end.side==="source"?[.005,.345]:[.655,.995],[top,top],[top+end.h,top+end.h],
         end.id,6,[band,band]);
     }
+    gl.bindBuffer(gl.ARRAY_BUFFER,flowBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(flow),gl.STATIC_DRAW);
+    flowCount=flow.length/7;
+    flowWidth=Math.max(1,Math.min(routes.length,maxTexture));
+    flowHeight=Math.max(1,Math.ceil(routes.length/flowWidth));
+    flowTimes=new Float32Array(flowWidth*flowHeight);
+    gl.activeTexture(gl.TEXTURE4);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.R32F,flowWidth,flowHeight,0,gl.RED,gl.FLOAT,flowTimes);
+    lastFlowFrame=performance.now();
     upload(ribbons,vertices);
     positionFolders();
   }
@@ -409,22 +697,93 @@ function run(gl, scene, initialSelection) {
   function buildTimeline() {
     // Group captures sharing a few horizontal pixels. The same buffers
     // cover pans and nearby zoom levels, including gaps between captures.
+    layoutShoots();
     const width=2**Math.floor(Math.log2(3*span/Math.max(1,timeline.clientWidth)));
     if (width===binWidth) return;
     binWidth=width;
     const vertices={vertices:[],indices:[]};
-    for (const s of shoots) {
-      const y=s.row*62;
-      strip(vertices,[s.start,s.end],[y+8,y+8],[y+65,y+65],s.id,s.found?4:1);
+    for (const s of editMotion?.items||splitPlan?.items||shoots) {
+      const y=s.row*lanePitch+shootTop;
+      strip(vertices,[s.start,s.end],[y,y],[y+shootHeight,y+shootHeight],s.id,joined.has(s.key)?8:s.found?4:1);
       for (let i=0; i<s.times.length;) {
         const first=i, boundary=(Math.floor(s.times[i]/width)+1)*width;
         do { i++; } while (i<s.times.length && s.times[i]<boundary);
         const x=(s.times[first]+s.times[i-1])/2, height=Math.min(13,3+2*Math.log2(i-first));
-        strip(vertices,[x,x],[y+60-height,y+60-height],[y+60,y+60],s.id,s.found?5:2);
+        const baseline=y+shootHeight-2;
+        let incoming=0;
+        for (let j=first;j<i;j++) if (s.incoming ? s.incomingSet.has(j) : !s.found) incoming++;
+        if (incoming<i-first) strip(vertices,[x,x],[baseline-height,baseline-height],[baseline,baseline],s.id,5);
+        if (incoming) {
+          const h=height*incoming/(i-first);
+          strip(vertices,[x,x],[baseline-h,baseline-h],[baseline,baseline],s.id,2);
+        }
       }
     }
     upload(marks,vertices);
   }
+  const axis=byId("times"), foot=byId("tickFoot"), panBar=byId("timeScroll"), elapsed=byId("elapsed");
+  let rulerView=null, syncedScroll=0;
+  const calendarDay=new Intl.DateTimeFormat(undefined,{timeZone:"UTC",month:"short",day:"numeric",weekday:"short"});
+  const calendarYear=new Intl.DateTimeFormat(undefined,{timeZone:"UTC",month:"short",day:"numeric",year:"numeric"});
+  const padTime=n=>String(n).padStart(2,"0");
+  function paintRuler() {
+    const width=timeline.clientWidth, relative=Boolean(elapsed?.checked);
+    if (!width || !(span>0)) return;
+    if (elapsed) elapsed.disabled=!captures;
+    if (!captures || !Number.isFinite(firstTime)) {
+      rulerView=null;axis.replaceChildren();foot.firstElementChild.removeAttribute("d");
+      panBar.firstElementChild.style.width="100%";panBar.setAttribute("aria-valuenow","0");
+      panBar.setAttribute("aria-disabled","true");panBar.removeAttribute("aria-valuetext");return;
+    }
+    rulerView=rulerScale(offset,span,width,firstTime,relative);
+    const {major,phase,step,firstMajor}=rulerView, labels=document.createDocumentFragment();
+    let previousDay="",previousRight=0;
+    for (let i=0,x=phase;x<=width+.001;x=phase+(++i)*step) {
+      const t=firstMajor+i*major,date=new Date(firstTime+t*1000);
+      const day=relative?"+"+Math.floor(t/86400)+"d":(span>=366*86400?calendarYear:calendarDay).format(date);
+      const clock=relative?[Math.floor(t/3600)%24,Math.floor(t/60)%60,t%60]:[date.getUTCHours(),date.getUTCMinutes(),date.getUTCSeconds()];
+      const time=clock.slice(0,major<60?3:2).map(padTime).join(":");
+      const label=document.createElement("time"); label.dateTime=date.toISOString();
+      label.textContent=major>=86400?day:(day===previousDay?"":day)+"\n"+time;
+      const labelWidth=Math.min(width,Math.max(...label.textContent.split("\n").map(line=>textMeasure.measureText(line).width))+4);
+      const left=Math.max(0,Math.min(width-labelWidth,x-labelWidth/2));
+      if (left+.5<previousRight) continue;
+      previousDay=day; previousRight=left+labelWidth+2;
+      label.style.left=left+"px"; label.style.width=labelWidth+"px"; labels.append(label);
+    }
+    axis.replaceChildren(labels); axis.style.width=foot.style.width=width+"px";
+    const ticks=[];
+    for (let i=Math.ceil(-phase/(step/16));phase+i*step/16<=width+.001;i++) {
+      const x=(phase+i*step/16).toFixed(2);
+      ticks.push("M"+x+" 0v"+(i%16===0?8:i%4===0?5:2));
+    }
+    foot.firstElementChild.setAttribute("d",ticks.join(""));
+    panBar.firstElementChild.style.width=Math.min(4000000,panBar.clientWidth*seconds/span)+"px";
+    const travel=panBar.scrollWidth-panBar.clientWidth, fraction=span<seconds?offset/(seconds-span):0;
+    panBar.scrollLeft=travel*fraction; syncedScroll=panBar.scrollLeft;
+    panBar.setAttribute("aria-valuenow",Math.round(fraction*100));
+    panBar.setAttribute("aria-valuetext",captures?captureDate(offset)+" – "+captureDate(offset+span):"");
+    panBar.setAttribute("aria-disabled",String(!travel));
+  }
+  function panTo(value) {
+    finishEditMotion();
+    if (fitFrame) fitFrame();
+    offset=Math.max(0,Math.min(seconds-span,value)); timelineLabels(); schedule();
+  }
+  panBar.onscroll=()=>{
+    const travel=panBar.scrollWidth-panBar.clientWidth;
+    if (travel && Math.abs(panBar.scrollLeft-syncedScroll)>.1) panTo(panBar.scrollLeft/travel*(seconds-span));
+  };
+  panBar.onkeydown=e=>{
+    const step={ArrowLeft:-.08,ArrowRight:.08,PageUp:-.85,PageDown:.85}[e.key];
+    if (step===undefined && !["Home","End"].includes(e.key)) return;
+    e.preventDefault(); panTo(step!==undefined?offset+step*span:e.key==="Home"?0:seconds-span);
+  };
+  axis.addEventListener("wheel",e=>{
+    if (span>=seconds) return;
+    e.preventDefault(); panTo(offset+(e.deltaX||e.deltaY)*(e.deltaMode===1?16:1)*span/timeline.clientWidth);
+  },{passive:false});
+  if (elapsed) elapsed.onchange=()=>{paintRuler();schedule();};
   function timelineLabels() {
     geometryDirty=true;
     shoots.forEach((s,i) => {
@@ -433,12 +792,20 @@ function run(gl, scene, initialSelection) {
       b.hidden=right<=left;
       b.style.left=100*left+"%"; b.style.width=100*Math.max(0,right-left)+"%";
     });
-    const date = s => captures ? timeFormat.format(firstTime+s*1000) : "";
-    byId("times").firstElementChild.textContent=date(offset);
-    byId("times").lastElementChild.textContent=date(offset+span);
+    paintRuler();
     markCapture();
+    refreshPhotos();
+    if (mode==="split") {
+      if (candidate && splitPointer!==null) {
+        const scale=span/timeline.clientWidth,boundary=cutAtPointer(offset+splitPointer*scale,scale);
+        if (boundary) cut=boundary; else candidate=null;
+        hint();
+      }
+      splitGap();
+    }
+    if (bubbles.size || streams.size) paintContours();
   }
-  let hovered=null, chosen=null, fadeStart=-1000, request=0, wake=0, geometry;
+  let hovered=null, chosen=null, fadeStart=-1000, request=0, geometry;
   let backdropFrom=0, backdropTo=0;
   let contextLost=false, pixelRatio;
   function matcher(key) {
@@ -466,9 +833,9 @@ function run(gl, scene, initialSelection) {
     const t=reduced.matches?1:Math.min(1,Math.max(0,(now-fadeStart)/100));
     return t*t*(3-2*t);
   }
-  function change(hover,selection=chosen) {
-    if (hover===hovered && selection===chosen) return;
-    const switchSelection=selection!==chosen;
+  function change(hover,selection=chosen,refresh=false) {
+    if (!refresh && hover===hovered && selection===chosen) return;
+    const switchSelection=refresh || selection!==chosen;
     hovered=hover; chosen=selection;
     markCapture();
     const now=performance.now(), t=ease(now);
@@ -476,7 +843,7 @@ function run(gl, scene, initialSelection) {
     backdropTo=hovered||chosen?1:0;
     const isHovered=matcher(hovered), isSelected=matcher(chosen), related=new Set();
     for (const item of all) {
-      const p=item.id*4, selected=isSelected(item), hot=isHovered(item)||selected||related.has(item.id);
+      const p=item.id*4, selected=isSelected(item) || pickedDestinations.has(item.dst) || (item.side==="destination" && pickedDestinations.has(item.node)), hot=isHovered(item)||selected||related.has(item.id);
       weights[p]+=Math.round((weights[p+1]-weights[p])*t);
       weights[p+2]+=Math.round((weights[p+3]-weights[p+2])*t);
       weights[p+1]=hot||(!hovered&&!chosen)?255:0;
@@ -484,20 +851,15 @@ function run(gl, scene, initialSelection) {
       if (hot && item.kind) {
         related.add(folders.source[item.src].id); related.add(folders.destination[item.dst].id);
       }
-      if (switchSelection) colors[p+3]=(chosen?selected:item.kind==="copy")?255:0;
     }
     fadeStart=now;
-    if (switchSelection) {
-      gl.activeTexture(gl.TEXTURE0);
-      gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,texWidth,texHeight,gl.RGBA,gl.UNSIGNED_BYTE,colors);
-      gl.activeTexture(gl.TEXTURE1);
-    }
+    gl.activeTexture(gl.TEXTURE1);
     gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,texWidth,texHeight,gl.RGBA,gl.UNSIGNED_BYTE,weights);
-    if (switchSelection) for (const b of [...folderButtons,...shootButtons])
-      b.setAttribute("aria-pressed",String(b.dataset.key===chosen));
+    if (switchSelection) paintSelection();
     if (switchSelection) document.dispatchEvent(new CustomEvent("carddesk-selection",
       {detail:{key:chosen, label:chosen ? description(chosen) : ""}}));
-    status.textContent=description(hovered||chosen);
+    if (mode) hint();
+    else status.textContent=picked.size>1 ? picked.size+" shoots selected · Alt + M to merge" : description(hovered||chosen);
     schedule();
   }
   function pickMap(x,y) {
@@ -524,15 +886,25 @@ function run(gl, scene, initialSelection) {
     return null;
   }
   function pointerKey(event,view) {
-    if (event.target.dataset.key) return event.target.dataset.key;
+    const button=event.target.closest("[data-key]");
+    if (button) return button.dataset.key;
     const box=view.getBoundingClientRect();
     const x=(event.clientX-box.left-view.clientLeft)/view.clientWidth;
     const y=event.clientY-box.top-view.clientTop;
     if (view===map) return pickMap(x,y+map.scrollTop);
     const when=offset+x*span;
     const rowY=y+timeline.scrollTop;
-    const s=shoots.find(s=>s.start<=when && s.end>=when && rowY>=s.row*62+8 && rowY<=s.row*62+65);
+    const s=shoots.find(s=>s.start<=when && s.end>=when && rowY>=s.row*lanePitch+shootTop && rowY<=s.row*lanePitch+shootTop+shootHeight);
     return s?.key||null;
+  }
+  function fitTimeRange(nextOffset,nextSpan) {
+    if (fitFrame) fitFrame();
+    const x=offset,w=span;
+    fitFrame=animate(170,f=>{
+      span=w+(nextSpan-w)*f;
+      offset=x+(nextOffset-x)*f;
+      buildTimeline(); timelineLabels(); schedule();
+    });
   }
   function setZoom(view,factor,anchor=.5,across=.5) {
     if (view===map) {
@@ -544,7 +916,9 @@ function run(gl, scene, initialSelection) {
       positionFolders();
       map.scrollTop=y+distance*(zoomY/old-1)-anchor*map.clientHeight;
     } else {
-      const next=factor?Math.min(seconds,Math.max(1,span/factor)):seconds;
+      if (!factor) {fitTimeRange(0,seconds); return;}
+      if (fitFrame) fitFrame();
+      const next=Math.min(seconds,Math.max(1,span/factor));
       offset=Math.max(0,Math.min(seconds-next,offset+anchor*(span-next))); span=next;
       buildTimeline(); timelineLabels();
     }
@@ -576,12 +950,14 @@ function run(gl, scene, initialSelection) {
       const [top,bottom]=mapBounds(chosen,low);
       map.scrollTop=(top+bottom-map.clientHeight)/2;
     } else if (view===timeline && times?.length) {
-      span=Math.min(seconds,Math.max(1,times[1]-times[0]));
-      offset=Math.min(times[0],seconds-span); buildTimeline(); timelineLabels();
+      const next=Math.min(seconds,Math.max(1,times[1]-times[0]));
+      fitTimeRange(Math.min(times[0],seconds-next),next);
     }
     schedule();
   }
   function captureAt(key,event) {
+    const tile=event.target.closest("[data-photo]");
+    if (tile) return Number(tile.dataset.photo);
     const times=shoots[Number(key.slice(6))].times;
     const time=offset+span*(event.clientX-timeline.getBoundingClientRect().left)/timeline.clientWidth;
     let low=0,high=times.length-1;
@@ -591,38 +967,707 @@ function run(gl, scene, initialSelection) {
     }
     return low && time-times[low-1]<=times[low]-time ? low-1 : low;
   }
-  function openActions(view,event,keyboard,dropdown=false) {
+  let picked=new Set(), anchor=null, mode=null, candidate=null, cut=0, cutTimes=[];
+  let transition=0, fitFrame=0;
+  const shootFor=key=>shoots.find(s=>s.key===key);
+  let lenses=[], focusBand=null, splitPointer=null, lensFrame=0;
+  function magnification(distance) {
+    return 1/(1+(distance/64)**2)**1.5;
+  }
+  let splitPlan=null,stopSplit=null,splitName="",editMotion=null;
+  function positionPhoto(tile,button) {
+    const ratio=Number(tile.dataset.ratio)||1.5;
+    let x=Number(tile.dataset.center), h=Math.min(44,80/ratio), w=h*ratio;
+    const band=focusBand?.button===button?focusBand:null;
+    const photo=Number(tile.dataset.photo);
+    if (splitPlan?.button===button)
+      tile.style.setProperty("--split-row",(splitPlan.parts[partFor(splitPlan,photo)].row-splitPlan.source.row)*lanePitch+"px");
+    tile.classList.toggle("magnified-elsewhere",Boolean(band && (photo===band.first || photo===band.last)));
+    if (band) {
+      h=18+40*magnification(Math.max(0,band.firstX-x,x-band.lastX));
+      w=h*ratio;
+      // Make space only beside a magnified photo. Distant captures retain their times.
+      let min=0,max=band.width;
+      if (photo>band.first && photo<band.last) {
+        // Already-found photos inside an incoming gap keep their own time positions.
+        min=band.innerLeft; max=band.innerRight;
+      } else {
+        const left=photo<band.first, anchor=left?band.firstX:band.lastX;
+        const shift=left?anchor-band.left:band.right-anchor;
+        const extent=left?anchor:band.width-anchor;
+        if (shift>0 && extent>0) {
+          const reach=Math.min(extent,Math.max(120,2*shift));
+          const u=Math.max(0,1-Math.abs(anchor-x)/reach);
+          const influence=reach<1.5*shift?u:u*u*(3-2*u);
+          x+=(left?-1:1)*shift*influence;
+          w*=1-influence*Math.min(1,shift/reach);
+        }
+        if (left) max=band.left; else min=band.right;
+      }
+      w=Math.min(w,Math.max(0,max-min)); h=w/ratio;
+      x=Math.max(min+w/2,Math.min(max-w/2,x));
+    }
+    tile.style.setProperty("--caption-opacity",Math.max(0,Math.min(1,(h-25)/11)));
+    const viewport=band?.width??Number(tile.dataset.viewport);
+    tile.style.left=(viewport<w?x:Math.max(w/2,Math.min(viewport-w/2,x)))+"px";
+    tile.style.width=w+"px"; tile.style.height=h+"px";
+  }
+  function clearSplitPhotos() {
+    closeSplit();
+    if (!lenses.length) return;
+    cancelAnimationFrame(lensFrame); lensFrame=0;
+    const button=lenses[0].parentElement;
+    focusBand=null;
+    for (const lens of lenses) {
+      lens.classList.remove("open");
+      if (reduced.matches) lens.remove(); else setTimeout(()=>lens.remove(),130);
+    }
+    lenses=[];
+    button.querySelectorAll(".film-photo:not(.focus-photo)").forEach(tile=>positionPhoto(tile,button));
+  }
+  function cutAtPointer(t,secondsPerPixel) {
+    const last=cutTimes.length-1;
+    if (t<cutTimes[0]-secondsPerPixel || t>cutTimes[last]+secondsPerPixel) return 0;
+    // The captures immediately before and after the pointer bound its gap.
+    // Coincident captures share a time coordinate and are individually reachable with arrows.
+    let lo=1,hi=last;
+    while (lo<hi) {
+      const m=(lo+hi)>>1;
+      if (cutTimes[m]<t) lo=m+1; else hi=m;
+    }
+    return lo;
+  }
+  let pickedDestinations=new Set();
+  function asShoot(key) {
+    if (key?.startsWith("shoot-")) return shootFor(key);
+    const [kind,num]=key?.split("-") || [];
+    const dst=kind==="destination"?Number(num):kind==="route" && routes[num]?.kind==="copy"?routes[num].dst:null;
+    return dst==null?null:editable.find(s=>s.dst===dst);
+  }
+  function rename(key) {
+    const s=asShoot(key);
+    if (s?.incoming?.length && !mode && picked.size<=1)
+      document.dispatchEvent(new CustomEvent("carddesk-rename",{detail:{name:s.name,key:s.key}}));
+  }
+  function paintSelection() {
+    pickedDestinations=new Set([...picked].map(k=>shootFor(k).dst));
+    const primary=asShoot(chosen);
+    for (const b of folderButtons) {
+      const dst=Number(b.dataset.key.split("-")[1]);
+      const active=b.classList.contains("destination") && (picked.size?pickedDestinations.has(dst):primary?.dst===dst);
+      b.classList.toggle("picked",active && picked.size>1);
+      b.setAttribute("aria-pressed",String(active || b.dataset.key===chosen));
+    }
+    shootButtons.forEach(b=>{
+      b.classList.toggle("picked",picked.size>1 && picked.has(b.dataset.key));
+      b.classList.toggle("merge-target",mode==="merge" && candidate===b.dataset.key);
+      b.setAttribute("aria-pressed",String(picked.size?picked.has(b.dataset.key):(primary?.key===b.dataset.key || b.dataset.key===chosen)));
+    });
+  }
+  function markPicked(key,event,view) {
+    const shoot=asShoot(key);
+    if (!shoot?.incoming?.length || !(event.shiftKey || event.ctrlKey || event.metaKey)) return false;
+    key=shoot.key;
+    const order=view===map?[...editable].sort((a,b)=>a.dst-b.dst):editable;
+    if (event.shiftKey && asShoot(anchor)?.incoming?.length) {
+      const indices=[asShoot(anchor).key,key].map(k=>order.findIndex(s=>s.key===k)).sort((a,b)=>a-b);
+      picked=new Set(order.slice(indices[0],indices[1]+1).map(s=>s.key));
+    } else if (event.ctrlKey || event.metaKey) {
+      if (!picked.size && asShoot(chosen)?.incoming?.length) picked.add(asShoot(chosen).key);
+      if (picked.has(key)) picked.delete(key); else picked.add(key);
+      anchor=key;
+    } else return false;
+    paintSelection();
+    change(key,picked.has(key)?key:[...picked].at(-1)||null,true);
+    paintSelection();
+    return true;
+  }
+  function animate(duration,draw) {
+    let frame;
+    const start=performance.now();
+    function tick(now) {
+      const f=reduced.matches?1:Math.max(0,Math.min(1,(now-start)/duration));
+      draw(1-(1-f)**3);
+      if (f<1) frame=requestAnimationFrame(tick);
+    }
+    tick(start);
+    return ()=>cancelAnimationFrame(frame);
+  }
+  function mergeRows(target) {
+    if (!target) return originalRows;
+    const rows=originalRows.slice(), lane=rows[shoots.indexOf(target)];
+    const members=shoots.filter((s,i)=>rows[i]===lane && (s===target || picked.has(s.key)));
+    if (members.length<2) return rows;
+    const first=Math.min(...members.map(s=>s.start)),last=Math.max(...members.map(s=>s.end));
+    for (const [i,s] of shoots.entries()) {
+      if (rows[i]!==lane || members.includes(s) || s.start<first || s.end>last) continue;
+      // Only clear the space between participants sharing this lane. Reuse the
+      // first lane with room for the shoot, including its minimum display width.
+      let free=0;
+      while (free===lane || shoots.some((other,j)=>rows[j]===free &&
+        s.start<other.end+4*layoutScale && s.end+4*layoutScale>other.start)) free++;
+      rows[i]=free;
+    }
+    return rows;
+  }
+  function arrangeRows(target) {
+    if (transition) transition();
+    const start=shoots.map(s=>s.row),rows=mergeRows(target);
+    if (rows.every((r,i)=>r===start[i])) return;
+    transition=animate(170,f=>{
+      shoots.forEach((s,i)=>{
+        s.row=start[i]+(rows[i]-start[i])*f;
+        shootButtons[i].style.top=(shootTop+lanePitch*s.row)+"px";
+      });
+      binWidth=0; buildTimeline(); geometryDirty=true; markCapture(); paintContours(); schedule();
+    });
+  }
+  // The shoot outlines and the particle streams use separate layers.
+  const ns="http://www.w3.org/2000/svg";
+  const svg=tag=>document.createElementNS(ns,tag);
+  const contours=svg("svg");
+  contours.classList.add("merge-contours");
+  contours.setAttribute("aria-hidden","true");
+  contours.innerHTML=`<defs>
+    <pattern id="joined-stripes" width="11" height="11" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="11" height="11" fill="#afcfc5"/><rect width="2" height="11" fill="#eff8f5"/>
+    </pattern>
+    <mask id="stream-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="100%" height="100%">
+      <rect width="100%" height="100%" fill="white"/><g fill="black"></g>
+    </mask></defs>`;
+  if (byId("shootActions")) timeline.append(contours);
+  const streamGroup=svg("g"), occluders=contours.querySelector("mask g");
+  streamGroup.setAttribute("mask","url(#stream-mask)");
+  contours.append(streamGroup);
+  const bubbleGroup=svg("g");
+  bubbleGroup.classList.add("merge-bubbles");
+  bubbleGroup.setAttribute("stroke","#427b70");
+  bubbleGroup.setAttribute("fill-opacity",".58");
+  bubbleGroup.setAttribute("fill","url(#joined-stripes)");
+  contours.append(bubbleGroup);
+  const bubbles=new Map(), joined=new Set(), streams=new Map();
+  let bubbleAmount=0, stopBubbles=null, committing=false;
+  let pullPoint=null, pullFrame=0;
+  let streamFrame=0;
+  function setBubbles(members) {
+    bubbleGroup.replaceChildren();
+    bubbles.clear(); joined.clear(); occluders.replaceChildren();
+    for (const s of members) {
+      const path=svg("path");
+      path.classList.toggle("source-bubble",picked.has(s.key));
+      path.id="contour-"+s.key;
+      bubbleGroup.append(path);
+      bubbles.set(s,path); joined.add(s.key);
+    }
+    // Mask bodies out of the particle layer, including shoots crossed en route.
+    if (members.length || streams.size) for (const [index,s] of shoots.entries()) {
+      const cover=svg(bubbles.has(s)?"use":"rect");
+      if (bubbles.has(s)) cover.setAttribute("href","#contour-"+s.key);
+      else {cover.setAttribute("height",shootHeight);cover.dataset.index=index;}
+      occluders.append(cover);
+    }
+    shootButtons.forEach(b=>b.classList.toggle("merge-member",joined.has(b.dataset.key)));
+    binWidth=0; buildTimeline(); geometryDirty=true; schedule();
+  }
+  function animateBubbles(end) {
+    stopBubbles?.();
+    const start=bubbleAmount;
+    stopBubbles=animate(200,f=>{
+      bubbleAmount=start+(end-start)*f;
+      bubbleGroup.style.opacity=bubbleAmount;
+      paintContours(); schedule();
+      if (f===1) {
+        if (!end) {setBubbles([]);paintContours();pullPoint=null;}
+      }
+    });
+  }
+  function movePull(event) {
+    pullPoint={x:event.clientX,y:event.clientY};
+    if (reduced.matches) {paintContours();return;}
+    if (!pullFrame) pullFrame=requestAnimationFrame(()=>{pullFrame=0; paintContours();});
+  }
+  function bubbleBox(s,width) {
+    const limit=x=>Math.max(-16,Math.min(width+16,(x-offset)*width/span));
+    const left=limit(s.start), right=Math.max(left+1,limit(s.end));
+    const top=s.row*lanePitch+shootTop, bottom=top+shootHeight;
+    return {left,right,top,bottom,radius:Math.min(8*bubbleAmount,(right-left)/2)};
+  }
+  function bubblePath(box,pull,pointer) {
+    const {left:l,right:r,top:t,bottom:b,radius:k}=box;
+    if (!pull || !pointer || reduced.matches)
+      return `M${l+k} ${t} H${r-k} Q${r} ${t} ${r} ${t+k} V${b-k} Q${r} ${b} ${r-k} ${b} H${l+k} Q${l} ${b} ${l} ${b-k} V${t+k} Q${l} ${t} ${l+k} ${t}Z`;
+    const ax=Math.max(l,Math.min(r,pointer.x)), ay=Math.max(t,Math.min(b,pointer.y));
+    // A pointer inside a shoot starts pulling as it approaches its perimeter.
+    const bias=(p,low,high)=>Math.max(-1,Math.min(1,(2*p-low-high)/(high-low)))**3;
+    const dx=pointer.x-ax+16*bias(ax,l,r), dy=pointer.y-ay+14*bias(ay,t,b);
+    const distance=Math.hypot(dx,dy);
+    // Displace only the nearby edge, outwards. The capture marks and hit areas stay fixed.
+    const gain=pull*bubbleAmount/(18+distance)/(1+distance/560);
+    const point=(x,y)=>{
+      const weight=gain*Math.exp(-((x-ax)**2+(y-ay)**2)/(2*65**2));
+      return [(x+14*dx*weight).toFixed(2),(y+5*dy*weight).toFixed(2)];
+    };
+    const edges=[[l+k,t,r-k,t,r,t,r,t+k],[r,t+k,r,b-k,r,b,r-k,b],
+      [r-k,b,l+k,b,l,b,l,b-k],[l,b-k,l,t+k,l,t,l+k,t]];
+    let path="M"+point(l+k,t);
+    for (const [x,y,endX,endY,cx,cy,nextX,nextY] of edges) {
+      const count=Math.max(1,Math.ceil(Math.hypot(endX-x,endY-y)/20));
+      for (let i=1;i<=count;i++) path+="L"+point(x+(endX-x)*i/count,y+(endY-y)*i/count);
+      path+="Q"+point(cx,cy)+" "+point(nextX,nextY);
+    }
+    return path+"Z";
+  }
+  function paintContours() {
+    if (!bubbles.size && !streams.size) return;
+    const width=timeline.clientWidth,rect=timeline.getBoundingClientRect();
+    const mask=occluders.parentElement;
+    mask.setAttribute("height",timeline.scrollHeight);
+    mask.firstElementChild.setAttribute("height",timeline.scrollHeight);
+    const pointer=pullPoint && {x:pullPoint.x-rect.left-timeline.clientLeft,y:pullPoint.y-rect.top-timeline.clientTop+timeline.scrollTop};
+    const visible=[];
+    for (const [s,path] of bubbles) {
+      const box=bubbleBox(s,width);
+      const distance=pointer?Math.hypot(Math.max(box.left-pointer.x,0,pointer.x-box.right),
+        Math.max(box.top-pointer.y,0,pointer.y-box.bottom)):Infinity;
+      const source=picked.has(s.key), proximity=Math.exp(-distance/80);
+      path.setAttribute("d",bubblePath(box,source?1:proximity,pointer));
+      if (s.start<=offset+span && s.end>=offset && box.bottom>=timeline.scrollTop &&
+          box.top<=timeline.scrollTop+timeline.clientHeight) visible.push({s,box,source,proximity});
+    }
+    for (const cover of occluders.querySelectorAll("rect")) {
+      const box=bubbleBox(shoots[cover.dataset.index],width);
+      cover.setAttribute("x",box.left);cover.setAttribute("width",box.right-box.left);
+      cover.setAttribute("y",box.top);
+    }
+    updateStreams(visible,pointer);
+  }
+  function centerOf(box) {return {x:(box.left+box.right)/2,y:(box.top+box.bottom)/2};}
+  // Intersect the aim ray with the shoot's rounded perimeter. In a corner
+  // the hit follows the quarter-circle continuously between the two sides.
+  function perimeter(box,aim) {
+    const c=centerOf(box), w=(box.right-box.left)/2,h=(box.bottom-box.top)/2;
+    let dx=aim.x-c.x,dy=aim.y-c.y;
+    if (!dx && !dy) dx=1;
+    const length=Math.hypot(dx,dy);dx/=length;dy/=length;
+    const ux=Math.abs(dx),uy=Math.abs(dy),r=box.radius;
+    let t=Math.min(ux?w/ux:Infinity,uy?h/uy:Infinity);
+    if (r && t*ux>w-r && t*uy>h-r) {
+      const x=w-r,y=h-r,along=x*ux+y*uy,across=x*uy-y*ux;
+      t=along+Math.sqrt(Math.max(0,r*r-across*across));
+    }
+    return {x:c.x+t*dx,y:c.y+t*dy,dx,dy};
+  }
+  function setStream(key,start,end,level) {
+    let stream=streams.get(key);
+    if (!stream) {
+      const group=svg("g");group.classList.add("merge-stream");group.dataset.origin=key;
+      streamGroup.append(group);
+      stream={group,grains:[],nextBirth:performance.now()};
+      streams.set(key,stream);
+    }
+    stream.level=level;
+    stream.path={x:start.x,y:start.y,dx:end.x-start.x,dy:end.y-start.y};
+    stream.path.length=Math.max(1,Math.hypot(stream.path.dx,stream.path.dy));
+  }
+  function updateStreams(visible,pointer) {
+    for (const stream of streams.values()) stream.level=0;
+    if (mode==="merge") {
+      const sources=[...picked].map(shootFor).map(s=>({s,box:bubbleBox(s,timeline.clientWidth)}));
+      if (candidate) {
+        const dest=bubbleBox(shootFor(candidate),timeline.clientWidth);
+        for (const {s,box} of sources) {
+          if (s.key===candidate) continue;
+          const aim=pointer && pointer.x>=dest.left && pointer.x<=dest.right && pointer.y>=dest.top &&
+            pointer.y<=dest.bottom?pointer:centerOf(dest);
+          const start=perimeter(box,aim),end=perimeter(dest,start);
+          setStream("link-"+s.key+"-to-"+candidate,start,end,.94);
+        }
+      } else for (const {s,box,source,proximity} of visible) {
+        const c=centerOf(box);
+        const neighbors=source?visible:sources;
+        let aim=source?pointer:null;
+        if (!aim) {
+          let closest=Infinity;
+          for (const other of neighbors) {
+            if (other.s===s) continue;
+            const p=centerOf(other.box),distance=Math.hypot(p.x-c.x,p.y-c.y);
+            if (distance<closest) {aim=p;closest=distance;}
+          }
+        }
+        aim??={x:box.right+50,y:c.y};
+        const edge=perimeter(box,aim);
+        const beyond=Math.max(0,(aim.x-edge.x)*edge.dx+(aim.y-edge.y)*edge.dy);
+        const reach=(source?18:10)+(source?62:35+54*proximity)*(1-Math.exp(-beyond/125));
+        const tip={x:edge.x+edge.dx*reach,y:edge.y+edge.dy*reach};
+        setStream("idle-"+s.key,source?edge:tip,source?tip:edge,source ? .72 : .35+.43*proximity);
+      }
+    }
+    for (const stream of streams.values()) {
+      const emitting=String(Boolean(stream.level));
+      if (stream.group.dataset.emitting!==emitting) stream.group.dataset.emitting=emitting;
+    }
+    if (reduced.matches) drawStreams(performance.now());
+    else if (streams.size && !streamFrame) streamFrame=requestAnimationFrame(drawStreams);
+  }
+  function emitGrain(stream,linked,birth) {
+    const random=Math.random, path=stream.path;
+    const dot=svg("circle");
+    dot.setAttribute("r",.95+random()*1.65);
+    dot.setAttribute("fill",random()<.78?"#227d75":"#53789a");
+    stream.group.append(dot);
+    // Each flight gets a fixed course, brightness and expiry at launch. A new
+    // target can redirect the emitter without moving or dimming a flying grain.
+    const width=Math.min(linked?47:29,13+path.length*.18);
+    const across=()=>width*(random()+random()-1);
+    const lifetime=(linked?1800+Math.min(path.length,950)*3:920+path.length*5)*(.7+.75*random());
+    return {dot,path,birth,lifetime,reach:linked && random()<.70?1:.51+.51*random(),
+      a:across(),b:across()*1.7,c:across()*1.7,d:across(),
+      fade:.56+.33*random(),brightness:.54+.46*random(),level:stream.level};
+  }
+  function drawGrain(g,u,path,level=g.level) {
+    const v=1-u, side=v*v*v*g.a+3*v*v*u*g.b+3*v*u*u*g.c+u*u*u*g.d;
+    const {x,y,dx,dy,length}=path;
+    g.dot.setAttribute("cx",x+dx*u*g.reach-dy/length*side);
+    g.dot.setAttribute("cy",y+dy*u*g.reach+dx/length*side);
+    g.dot.style.opacity=g.brightness*level*Math.min(1,u/.13,v/(1-g.fade));
+  }
+  function drawStreams(now) {
+    cancelAnimationFrame(streamFrame);streamFrame=0;
+    for (const [key,stream] of streams) {
+      const linked=key.startsWith("link-");
+      if (reduced.matches) {
+        if (stream.level) {
+          // A fixed trail still shows direction when animation is disabled.
+          if (!stream.static) {
+            stream.group.replaceChildren();stream.grains=[];
+            for (let i=0;i<28;i++) stream.grains.push(emitGrain(stream,linked,now));
+          }
+          stream.static=true;
+          stream.grains.forEach((g,i)=>drawGrain(g,(i+.5)/stream.grains.length,stream.path,stream.level));
+          continue;
+        }
+        stream.grains=[];
+      } else {
+        if (stream.static) {
+          stream.group.replaceChildren();stream.grains=[];stream.static=false;
+        }
+        stream.grains=stream.grains.filter(g=>{
+          const u=(now-g.birth)/g.lifetime;
+          if (u>=1) {g.dot.remove();return false;}
+          drawGrain(g,u,g.path);return true;
+        });
+        // Stagger births at the source. A recently reactivated emitter never
+        // catches up on births missed while the pointer was elsewhere.
+        if (stream.level) {
+          const interval=linked?42:26;
+          stream.nextBirth=Math.max(stream.nextBirth,now-2*interval);
+          while (stream.nextBirth<=now) {
+            const g=emitGrain(stream,linked,stream.nextBirth);
+            stream.grains.push(g);drawGrain(g,(now-g.birth)/g.lifetime,g.path);
+            stream.nextBirth+=interval*(.65+.7*Math.random());
+          }
+        } else stream.nextBirth=now;
+      }
+      if (!stream.level && !stream.grains.length) {stream.group.remove();streams.delete(key);}
+    }
+    if (!streams.size && !bubbles.size) occluders.replaceChildren();
+    if (!reduced.matches && streams.size) streamFrame=requestAnimationFrame(drawStreams);
+  }
+  function partFor(plan,index) {
+    return Number(index)>=plan.boundary && plan.source.incomingSet.has(Number(index))?1:0;
+  }
+  function paintSplit(plan) {
+    const width=timeline.clientWidth;
+    plan.items.forEach(item=>{
+      if (item.piece===undefined) {
+        shootButtons[item.buttonIndex].style.top=(shootTop+lanePitch*item.row)+"px";
+        return;
+      }
+      const label=plan.labels[item.piece];
+      const left=Math.max(0,(item.start-offset)*width/span),right=Math.min(width,(item.end-offset)*width/span);
+      label.hidden=right<=left;
+      const edge=item.piece?item.start:item.end;
+      label.classList.toggle("cut-edge",edge>=offset && edge<=offset+span);
+      label.style.left=left+"px"; label.style.width=Math.max(0,right-left)+"px";
+      label.style.top=(shootTop+lanePitch*item.row)+"px";
+    });
+    for (const tile of plan.button.querySelectorAll(".film-photo")) {
+      tile.style.setProperty("--split-row",(plan.parts[partFor(plan,tile.dataset.photo)].row-plan.source.row)*lanePitch+"px");
+    }
+    markCapture();binWidth=0;buildTimeline();geometryDirty=true;schedule();
+  }
+  function removeSplit() {
+    stopSplit?.();stopSplit=null;
+    if (!splitPlan) return;
+    const {button,labels}=splitPlan;
+    for (const label of labels) label.remove();
+    button.classList.remove("split-source");
+    for (const tile of button.querySelectorAll(".film-photo")) tile.style.removeProperty("--split-row");
+    splitPlan=null;
+    shootButtons.forEach((b,i)=>b.style.top=(shootTop+shoots[i].row*lanePitch)+"px");
+    markCapture();refreshPhotos();binWidth=0;buildTimeline();geometryDirty=true;schedule();
+  }
+  function morphSplit(plan,from,to,done) {
+    stopSplit?.();
+    stopSplit=animate(290,f=>{
+      plan.items.forEach((item,i)=>{
+        for (const field of ["start","end","row"]) item[field]=from[i][field]+(to[i][field]-from[i][field])*f;
+      });
+      paintSplit(plan);
+      if (f===1) {refreshPhotos();done?.();}
+    });
+  }
+  function previewSplit(s,button) {
+    const boundary=s.incoming[cut];
+    if (splitPlan?.boundary===boundary && splitPlan.source===s && splitPlan.scale===layoutScale && !splitPlan.closing) return;
+    const previous=splitPlan;
+    if (previous && previous.source!==s) removeSplit();
+    const parts=[s.name,splitName].map((name,piece)=>({...s,name,piece,times:[],files:[],incomingSet:new Set()}));
+    s.times.forEach((time,i)=>{
+      const incoming=s.incomingSet.has(i), part=parts[Number(incoming && i>=boundary)];
+      if (incoming) part.incomingSet.add(part.times.length);
+      part.times.push(time);part.files.push(s.files[i]);
+    });
+    const labels=splitPlan?.labels||parts.map(()=>{
+      const label=document.createElement("div");label.className="split-piece"; label.dataset.key=s.key;
+      label.setAttribute("aria-hidden","true");label.append(document.createElement("span"));timeline.append(label);return label;
+    });
+    for (const part of parts) {
+      const text=part.name+" · "+plural(part.times.length,"file");
+      part.minWidth=shootWidth(text); labels[part.piece].firstElementChild.textContent=text;
+      labels[part.piece].classList.toggle("later-piece",part.piece===1);
+    }
+    // The backend enumerates clusters in first-capture order, including already-found files.
+    const items=shoots.flatMap((v,buttonIndex)=>v===s?parts:[{...v,buttonIndex}]).sort((a,b)=>a.files[0]-b.files[0]);
+    packShoots(items,layoutScale);
+    const to=items.map(({start,end,row})=>({start,end,row}));
+    const mid=(cutTimes[cut-1]+cutTimes[cut])/2;
+    const from=items.map(item=>{
+      if (item.piece!==undefined) return previous?.source===s?{...previous.parts[item.piece]}:
+        {start:item.piece?mid:s.start,end:item.piece?s.end:mid,row:s.row};
+      const old=previous?.items.find(v=>v.buttonIndex===item.buttonIndex)||shoots[item.buttonIndex];
+      return {start:old.start,end:old.end,row:old.row};
+    });
+    const others=new Map(items.filter(item=>item.piece===undefined).map(item=>[shoots[item.buttonIndex],item]));
+    const plan={source:s,button,boundary,parts,items,labels,others,to,scale:layoutScale,mid};
+    splitPlan=plan;button.classList.add("split-source");
+    morphSplit(plan,from,to);
+  }
+  function closeSplit() {
+    if (!splitPlan || splitPlan.closing) return;
+    const plan=splitPlan,s=plan.source;
+    plan.closing=true;
+    const to=plan.items.map(item=>item.piece===undefined?shoots[item.buttonIndex]:
+      {start:item.piece?plan.mid:s.start,end:item.piece?s.end:plan.mid,row:s.row});
+    morphSplit(plan,plan.items.map(({start,end,row})=>({start,end,row})),to,removeSplit);
+  }
+  function splitGap() {
+    if (mode!=="split" || !cutTimes.length) return;
+    const s=shootFor([...picked][0]);
+    if (!candidate) {clearSplitPhotos();return;}
+    const button=shootButtons[shoots.indexOf(s)], width=button.clientWidth;
+    const scale=timeline.clientWidth/span, origin=button.offsetLeft;
+    const project=t=>(t-offset)*scale-origin;
+    const firstX=project(cutTimes[cut-1]),lastX=project(cutTimes[cut]);
+
+    if (focusBand?.button===button && focusBand.width===width && focusBand.cut===cut &&
+        !focusBand.dirty && focusBand.firstX===firstX && focusBand.lastX===lastX) return;
+    previewSplit(s,button);
+    const positions=[firstX,lastX].map((x,j)=>{
+      const final=splitPlan.to[splitPlan.items.indexOf(splitPlan.parts[j])];
+      const min=Math.max(-origin,project(final.start)),max=Math.min(timeline.clientWidth-origin,project(final.end));
+      const ratio=photoRatios.get(s.files[s.incoming[cut-1+j]])||1.5;
+      const w=Math.max(0,Math.min(61*ratio,122,max-min));
+      const center=Math.max(min+w/2,Math.min(max-w/2,x+(j?1:-1)*w/2));
+      return {center,w,height:w/ratio,visible:x>=-origin-1 && x<=timeline.clientWidth-origin+1};
+    });
+    const [before,after]=positions;
+    const left=before.visible?before.center-before.w/2:0, right=after.visible?after.center+after.w/2:width;
+    focusBand={button,width,cut,left,right,firstX,lastX,first:s.incoming[cut-1],last:s.incoming[cut],
+      innerLeft:before.visible?left+before.w:0, innerRight:after.visible?right-after.w:width};
+    if (!lenses.length) {
+      button.querySelectorAll(".focus-photo:not(.open)").forEach(lens=>lens.remove());
+      lenses=["left","right"].map(side=>{
+        const lens=document.createElement("span"); lens.className="film-photo focus-photo "+side;
+        lens.setAttribute("aria-hidden","true");
+        button.append(lens); return lens;
+      });
+    }
+    const previousHeights=new Map(lenses.map(lens=>[lens.dataset.photo,lens.getBoundingClientRect().height]));
+    lenses.forEach((lens,j)=>{
+      const i=s.incoming[cut-1+j];
+      const changed=lens.dataset.photo!==String(i);
+      if (changed) {
+        delete lens.dataset.ratio; lens.dataset.file=s.files[i]; lens.dataset.photo=i; lens.dataset.caption=s.names[i];
+        lens.classList.toggle("unavailable",!s.photoSet.has(i));
+        lens.replaceChildren();
+        if (s.photoSet.has(i) && imageCache.has(s.files[i])) requestImage(lens,s,i,true);
+      }
+      const {center,w,height,visible}=positions[j];
+      lens.hidden=!visible;
+      lens.style.left=center+"px"; lens.style.width=w+"px"; lens.style.height=height+"px";
+      lens.style.setProperty("--split-row",(splitPlan.parts[j].row-s.row)*lanePitch+"px");
+      lens.style.setProperty("--caption-opacity",Math.max(0,Math.min(1,(height-25)/11)));
+      lens.classList.add("open");
+      if (changed && visible && height && !reduced.matches) {
+        const sample=button.querySelector('.film-photo:not(.focus-photo)[data-photo="'+i+'"]');
+        const previous=previousHeights.get(String(i))||sample?.clientHeight||32;
+        const shift="translate(-50%,var(--split-row,0px))";
+        lens.getAnimations().filter(a=>a.id==="edge-growth").forEach(a=>a.cancel());
+        lens.animate([{transform:shift+" scale("+Math.min(1,previous/height)+")"},{transform:shift}],
+          {id:"edge-growth",duration:95,easing:"ease-out"});
+      }
+    });
+    // The edge photos follow every input. Only decode the pair still needed at paint.
+    if (!lensFrame) lensFrame=requestAnimationFrame(()=>{
+      lensFrame=0;
+      for (const lens of lenses) {
+        const i=Number(lens.dataset.photo);
+        if (!disposed && lens.isConnected && !lens.hidden && !lens.firstChild && s.photoSet.has(i)) requestImage(lens,s,i,true);
+      }
+    });
+    button.querySelectorAll(".film-photo:not(.focus-photo)").forEach(tile=>positionPhoto(tile,button));
+  }
+  function hint() {
+    const incoming=mode==="split" && candidate?shootFor(candidate).incoming:null;
+    const found=incoming?incoming[cut]-incoming[cut-1]-1:0;
+    status.textContent=(mode==="split" ? candidate ? "Split between "+captureDate(cutTimes[cut-1])+" and "+captureDate(cutTimes[cut])+
+      (found?" · "+found.toLocaleString()+" already found between them":"") : "Choose a gap to split the shoot" :
+      candidate ? "Merge "+[...picked].filter(k=>k!==candidate).map(k=>shootFor(k).name).join(", ")+" → "+shootFor(candidate).name :
+      "Choose the destination shoot")+" · ← / → to preview · Enter to apply · Esc to cancel";
+  }
+  function cancelEdit() {
+    if (fitFrame) fitFrame();
+    if (mode==="merge") {
+      document.removeEventListener("pointermove",movePull);
+      arrangeRows(null); animateBubbles(0);
+    }
+    if (picked.size===1) picked.clear();
+    mode=null; candidate=null; clearSplitPhotos(); timeline.classList.remove("editing");
+    paintSelection(); change(null,chosen); paintContours();
+    status.textContent=picked.size>1 ? picked.size+" shoots selected · Alt + M to merge" : description(chosen);
+  }
+  function allowed() {
+    return editable.filter(s=>picked.has(s.key)===(picked.size>1));
+  }
+  function targetEdit(key,event) {
+    if (committing) return;
+    let next=null;
+    const previousCut=cut;
+    if (mode==="merge" && allowed().some(s=>s.key===key)) next=key;
+    if (mode==="split" && picked.has(key)) {
+      next=key;
+      if (event) {
+        splitPointer=event.clientX-timeline.getBoundingClientRect().left-timeline.clientLeft;
+        const perPixel=span/timeline.clientWidth;
+        const boundary=cutAtPointer(offset+splitPointer*perPixel,perPixel);
+        if (boundary) cut=boundary; else next=null;
+      } else splitPointer=null;
+    }
+    if (mode==="merge" && next!==candidate) arrangeRows(shootFor(next));
+    if (mode==="merge" && next===candidate) return;
+    if (mode==="split" && candidate===next && previousCut===cut && focusBand?.cut===cut) {
+      splitGap(); return;
+    }
+    candidate=next;
+    if (mode==="merge") {change(next,chosen); paintSelection(); paintContours();}
+    else splitGap();
+    hint();
+  }
+  function beginEdit(action,key,capture,nextName) {
+    finishEditMotion(); removeSplit();
+    splitName=nextName;
+    if (mode) cancelEdit();
+    if (!picked.has(key)) picked=new Set([key]);
+    if (action==="split" && picked.size!==1) return;
+    const s=shootFor(key);
+    if (!s?.incoming?.length) return;
+    if (fitFrame) fitFrame();
+    mode=action; timeline.classList.add("editing");
+    const button=shootButtons[shoots.indexOf(s)];
+    (button.hidden?timeline:button).focus({preventScroll:true});
+    if (!button.hidden) button.scrollIntoView({block:"nearest"});
+    if (mode==="split") {
+      splitPointer=null;
+      cutTimes=s.incoming.map(i=>s.times[i]);
+      if (cutTimes.length<2) { cancelEdit(); return; }
+      cut=1;
+      for (let i=2;i<cutTimes.length;i++) if(cutTimes[i]-cutTimes[i-1]>cutTimes[cut]-cutTimes[cut-1]) cut=i;
+      if (s.incoming.includes(capture)) cut=Math.max(1,s.incoming.indexOf(capture));
+      const duration=Math.max(1,cutTimes.at(-1)-cutTimes[0]);
+      if (duration<span/3 || (span>=seconds && duration*1.12<span)) {
+        const next=Math.min(seconds,1.12*duration);
+        fitTimeRange(Math.max(0,Math.min(seconds-next,(cutTimes[0]+cutTimes.at(-1)-next)/2)),next);
+      } else if (cutTimes.at(-1)<offset || cutTimes[0]>offset+span) {
+        const mid=(cutTimes[cut-1]+cutTimes[cut])/2;
+        fitTimeRange(Math.max(0,Math.min(seconds-span,mid-span/2)),span);
+      }
+    }
+    if (mode==="merge") {
+      document.addEventListener("pointermove",movePull,{passive:true});
+      setBubbles(editable.filter(s=>picked.size===1 || picked.has(s.key)));
+      animateBubbles(1);
+    }
+    paintSelection(); hint();
+  }
+  function applyEdit() {
+    if (!candidate || committing) return;
+    committing=true;
+    const detail={action:mode,target:candidate,keys:[...new Set([...picked,candidate])],cut};
+    // Hold the preview until the confirmed plan is available.
+    // A rejected edit returns to the original, interactive plan.
+    detail.finish=()=>{
+      if (committing && !disposed) {committing=false; cancelEdit();}
+    };
+    document.dispatchEvent(new CustomEvent("carddesk-edit",{detail}));
+  }
+  function openActions(view,event,keyboard,dropdown=false,shortcut=null) {
+    if (committing) return;
     const target=dropdown ? chosen : keyboard ? keyboardTarget || event.target.dataset.key || chosen : pointerKey(event,view);
+    if (mode) {cancelEdit();return;}
     if (target) {
+      if (!picked.has(asShoot(target)?.key)) {picked.clear(); pickedDestinations.clear(); anchor=target;}
       if (target!==chosen) activeCapture=0;
       if (target.startsWith("shoot-") && !keyboard) activeCapture=captureAt(target,event);
       change(target,target);
-      markCapture();
+      markCapture(); paintSelection();
     }
     const trigger=dropdown ? event.currentTarget : event.target.closest("button") || view;
     const box=trigger.getBoundingClientRect();
     document.dispatchEvent(new CustomEvent("carddesk-menu",{detail:{
-      view:view.id,key:chosen,actions:Boolean(target)||dropdown,capture:activeCapture,trigger,
+      rename,beginEdit,shortcut,multiple:picked.size>1,view:view.id,key:chosen,actions:Boolean(target)||dropdown,capture:activeCapture,trigger,
       x:keyboard?box.left:event.clientX,y:keyboard?box.bottom:event.clientY,
       zoom:factor=>setZoom(view,factor), fit:times=>fitSelection(view,times),
       reveal:key=>{const b=folderButtons.find(b=>b.dataset.key===key); b?.focus(); b?.scrollIntoView({block:"nearest"});}
     }}));
   }
+  function dismissOutside(e) {
+    if (!mode || committing || timeline.contains(e.target)) return;
+    e.preventDefault(); e.stopPropagation(); cancelEdit();
+  }
+  document.addEventListener("click",dismissOutside,true);
   const actionsButton=byId("shootActions");
+  const renameKey=/Mac/.test(navigator.platform)?"Enter":"F2";
   if (actionsButton) actionsButton.onclick=e=>openActions(timeline,e,true,true);
   for (const view of [map,timeline]) {
     if (actionsButton) view.addEventListener("contextmenu",e=>{
       e.preventDefault(); openActions(view,e,false);
     });
-    view.addEventListener("pointermove",e=>{keyboardTarget=null; change(pointerKey(e,view));});
-    view.addEventListener("pointerleave",()=>change(null));
+    view.addEventListener("pointermove",e=>{keyboardTarget=null; if(mode && view===timeline) targetEdit(pointerKey(e,view),e); else change(pointerKey(e,view));});
+    view.addEventListener("pointerleave",()=>mode ? targetEdit(null) : change(null));
     view.addEventListener("focusin",e=>{keyboardTarget=null; change(e.target.dataset.key||null);});
     view.addEventListener("focusout",()=>change(null));
     view.addEventListener("click",e=>{
+      if (committing) return;
       const key=e.detail?pointerKey(e,view):e.target.dataset.key;
+      if (mode && view===timeline) {targetEdit(key,e.detail?e:null); if (candidate) applyEdit(); else cancelEdit(); return;}
+      if (mode) cancelEdit();
+      if (markPicked(key,e,view)) return;
+      const hadPicks=picked.size>0;
+      picked.clear(); pickedDestinations.clear(); anchor=key;
       activeCapture=key?.startsWith("shoot-") && e.detail ? captureAt(key,e) : 0;
-      change(key||null,key===chosen && !(e.detail && key?.startsWith("shoot-")) ? null : key||null);
-      markCapture();
+      change(key||null,key===chosen && !(e.detail && key?.startsWith("shoot-")) ? null : key||null,hadPicks);
+      markCapture(); paintSelection(); refreshPhotos();
     });
     view.addEventListener("wheel",e=>{
       const rect=view.getBoundingClientRect();
@@ -634,11 +1679,55 @@ function run(gl, scene, initialSelection) {
       } else if (view===timeline && span<seconds &&
                  (e.shiftKey || e.deltaX || timeline.scrollHeight<=timeline.clientHeight)) {
         e.preventDefault();
-        offset=Math.max(0,Math.min(seconds-span,offset+(delta||e.deltaX)*span/view.clientWidth));
-        timelineLabels(); schedule();
+        if (fitFrame) fitFrame();
+        panTo(offset+(delta||e.deltaX)*span/view.clientWidth);
       }
     },{passive:false});
     view.addEventListener("keydown",e=>{
+      if (committing) {e.preventDefault(); return;}
+      if (elapsed && !elapsed.disabled && e.altKey && e.key.toLowerCase()==="e") {e.preventDefault(); elapsed.click(); return;}
+      if (actionsButton && !mode && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key===renameKey) {
+        const focused=e.target.dataset.key;
+        const key=focused || chosen;
+        if (asShoot(key)?.incoming?.length && picked.size<=1 &&
+            (renameKey==="F2" || key===chosen && (!keyboardTarget || keyboardTarget===chosen))) {
+          e.preventDefault(); e.stopPropagation();
+          rename(key);
+          return;
+        }
+      }
+      if (mode && ["Escape","Enter","ArrowLeft","ArrowRight","ContextMenu","F10"].includes(e.key)) {
+        e.preventDefault(); e.stopPropagation();
+        if (e.key==="Enter") applyEdit();
+        else if (e.key.startsWith("Arrow")) {
+          const step=e.key==="ArrowLeft"?-1:1;
+          if (mode==="split") {
+            cut=Math.max(1,Math.min(cutTimes.length-1,cut+step));
+            const mid=(cutTimes[cut-1]+cutTimes[cut])/2;
+            if (mid<offset || mid>offset+span) {
+              offset=Math.max(0,Math.min(seconds-span,mid-span/2));
+              timelineLabels(); schedule();
+            }
+            targetEdit([...picked][0]);
+          } else {
+            const options=allowed(), i=options.findIndex(s=>s.key===candidate);
+            if (options.length) {
+              const next=options[((i<0?(step>0?-1:0):i)+step+options.length)%options.length];
+              if (next.end<offset || next.start>offset+span) {
+                offset=Math.max(0,Math.min(seconds-span,next.start));
+                timelineLabels(); schedule();
+              }
+              shootButtons[shoots.indexOf(next)].scrollIntoView({block:"nearest"});
+              targetEdit(next.key);
+            }
+          }
+        } else cancelEdit();
+        return;
+      }
+      if (actionsButton && e.altKey && ["m","s"].includes(e.key)) {
+        e.preventDefault(); e.stopPropagation();
+        openActions(view,e,true,true,e.key==="m"?"merge":"split"); return;
+      }
       if (actionsButton && ((e.shiftKey && e.key==="F10") || e.key==="ContextMenu")) {
         e.preventDefault(); openActions(view,e,true);
       } else if (view===map && (e.ctrlKey||e.metaKey) && e.key==="9") {
@@ -657,7 +1746,7 @@ function run(gl, scene, initialSelection) {
         e.preventDefault(); change(hovered,hovered);
       } else if ((e.ctrlKey||e.metaKey) && ["+","=","-","0"].includes(e.key)) {
         e.preventDefault(); setZoom(view,e.key==="0"?0:e.key==="-"?.5:2);
-      } else if (e.key==="Escape") change(null,null);
+      } else if (e.key==="Escape") { picked.clear(); pickedDestinations.clear(); anchor=null; change(null,null); paintSelection(); }
       else if (e.key==="Enter" && e.target===view) {
         activeCapture=0; change(hovered,hovered===chosen?null:hovered);
       }
@@ -687,15 +1776,16 @@ function run(gl, scene, initialSelection) {
   function resize() {
     const rect=stage.getBoundingClientRect(), scale=devicePixelRatio;
     pixelRatio=scale;
-    canvas.width=Math.round(rect.width*scale); canvas.height=Math.round(rect.height*scale);
-    allocateBuffers();
+    const width=Math.round(rect.width*scale),height=Math.round(rect.height*scale);
+    if (canvas.width!==width || canvas.height!==height || !geometry) {
+      canvas.width=width; canvas.height=height; allocateBuffers();
+    }
     geometry=[map,timeline].map(view=>{
       const r=view.getBoundingClientRect();
       return {x:r.left-rect.left+view.clientLeft,y:r.top-rect.top+view.clientTop,
               w:view.clientWidth,h:view.clientHeight};
     });
-    buildTimeline();
-    schedule();
+    buildTimeline(); timelineLabels(); schedule();
   }
   function draw(mesh, box, x, y, w, h, scale) {
     const left=Math.round(box.x*scale), top=Math.round(box.y*scale);
@@ -707,7 +1797,6 @@ function run(gl, scene, initialSelection) {
     gl.bindVertexArray(mesh.vao); gl.drawElements(gl.TRIANGLES,mesh.length,gl.UNSIGNED_INT,0);
   }
   function schedule() {
-    clearTimeout(wake);
     if (!request && !document.hidden && !contextLost) request=requestAnimationFrame(frame);
   }
   function rasterize(scale) {
@@ -809,16 +1898,28 @@ function run(gl, scene, initialSelection) {
     if (measuring && timer) {
       query=gl.createQuery(); gl.beginQuery(timer.TIME_ELAPSED_EXT,query);
     }
-    const scale=devicePixelRatio, cycle=(now%5000)/2500;
+    const scale=devicePixelRatio;
     if (geometryDirty) rasterize(scale);
     gl.useProgram(composite);
     gl.viewport(0,0,canvas.width,canvas.height);
     const progress=ease(now);
+    const box=geometry[1], bottom=canvas.height-(box.y+box.h)*scale;
+    gl.uniform4f(uTimelineBounds,box.x*scale,bottom,(box.x+box.w)*scale,rulerView?bottom+box.h*scale:bottom);
+    gl.uniform3f(uGrid,(box.x+(rulerView?.phase||0))*scale,(rulerView?.step||100)*scale,scale);
     gl.uniform1f(uEase,progress);
+    gl.uniform1f(uBubbleFade,bubbleAmount);
     gl.uniform1f(uBackdrop,backdropFrom+(backdropTo-backdropFrom)*progress);
-    gl.uniform2f(uMapBounds,geometry[0].x*scale,geometry[0].w*scale);
-    gl.uniform1f(uPhase,reduced.matches||cycle>=1?-1:cycle*1.5-.25);
     gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES,0,3);
+    if (flowCount && !reduced.matches) {
+      const box=geometry[0], h=Math.round(box.h*scale);
+      gl.viewport(Math.round(box.x*scale),canvas.height-Math.round(box.y*scale)-h,Math.round(box.w*scale),h);
+      gl.useProgram(mapFlow);gl.bindVertexArray(flowVao);
+      advanceFlowClocks(now);gl.uniform1f(flowUniform.scale,scale);
+      gl.uniform1f(flowUniform.zoom,zoomY);gl.uniform1f(flowUniform.scroll,map.scrollTop);
+      gl.uniform1f(flowUniform.height,box.h);gl.uniform1f(flowUniform.ease,progress);
+      gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+      gl.drawArraysInstanced(gl.POINTS,0,flowCount,4);gl.disable(gl.BLEND);
+    }
     if (query) {gl.endQuery(timer.TIME_ELAPSED_EXT); test.pending.push(query);}
     if (test) {
       if (measuring) test.cpu.push(performance.now()-start);
@@ -831,32 +1932,179 @@ function run(gl, scene, initialSelection) {
         trial=null; test.ended=performance.now(); change(null); setTimeout(()=>finishTest(test),0);
       }
     }
-    if (trial || (!reduced.matches && (ease(now)<1 || cycle<1))) schedule();
-    else if (!reduced.matches) wake=setTimeout(schedule,5000-now%5000);
+    if (trial || (!reduced.matches && (ease(now)<1 || flowCount>0))) schedule();
   }
   for (const view of [map,timeline]) view.addEventListener("scroll",()=>{
-    geometryDirty=true; schedule();
+    geometryDirty=true;refreshPhotos();
+    if (view===timeline && (bubbles.size || streams.size)) paintContours();
+    schedule();
   },{passive:true});
-  reduced.addEventListener("change",schedule);
+  function motionPreferenceChanged() {if (reduced.matches) finishEditMotion();paintContours();schedule();}
+  reduced.addEventListener("change",motionPreferenceChanged);
   document.addEventListener("visibilitychange",schedule);
   canvas.addEventListener("webglcontextlost",e=>{
     contextLost=true; trial=null;
-    e.preventDefault(); cancelAnimationFrame(request); clearTimeout(wake);
+    e.preventDefault(); cancelAnimationFrame(request);
     measure.disabled=true; report.textContent="The graphics connection was lost. Reopen the preview to reconnect.";
   });
-  buildMap(); timelineLabels(); resize();
+  function clearStreams() {
+    cancelAnimationFrame(streamFrame); streamFrame=0;
+    for (const stream of streams.values()) stream.group.remove();
+    streams.clear();
+  }
+  // Use capture IDs to follow the same files through commit, undo and redo.
+  // The plan and its hit targets update immediately. Only their presentation travels.
+  function visiblePhotos() {
+    const pictures=new Map(),surface=timeline.getBoundingClientRect();
+    for (const tile of timeline.querySelectorAll(".film-photo[data-file]")) {
+      if (tile.closest(".settling,[hidden],.magnified-elsewhere")) continue;
+      const opacity=Number(getComputedStyle(tile).opacity);
+      const r=tile.getBoundingClientRect();
+      if (!opacity || !r.width || !r.height || r.bottom<=surface.top || r.top>=surface.bottom) continue;
+      pictures.set(Number(tile.dataset.file),{tile,opacity,width:r.width,height:r.height,
+        x:r.left-surface.left-timeline.clientLeft,y:r.top-surface.top-timeline.clientTop+timeline.scrollTop});
+    }
+    return pictures;
+  }
+  function finishEditMotion() {
+    if (!editMotion) return;
+    const motion=editMotion;
+    editMotion=null; motion.stop?.(); motion.layer.remove();
+    for (const button of motion.buttons) {
+      button.classList.remove("settling");button.style.removeProperty("--arrived");
+    }
+    binWidth=0;buildTimeline();geometryDirty=true;schedule();
+  }
+  function settleEdit(before,beforePhotos,wasPreview) {
+    const owner=new Map();
+    for (const group of before) for (const file of group.files) owner.set(file,group);
+    const items=[], moving=[], byFile=new Map(), buttons=new Set();
+    const layer=document.createElement("div");
+    layer.className="edit-motion";layer.setAttribute("aria-hidden","true");
+    // A many-to-one merge can leave already-found files in a source shoot.
+    // Partition by both memberships so those files also follow their correct lane.
+    for (const [index,dest] of shoots.entries()) {
+      const groups=new Map();
+      for (const [i,file] of dest.files.entries()) {
+        const src=owner.get(file);
+        if (!src) continue;
+        if (!groups.has(src)) groups.set(src,[]);
+        groups.get(src).push(i);
+      }
+      for (const [src,indices] of groups) {
+        const unchanged=src.files.length===dest.files.length && indices.length===dest.files.length &&
+          src.row===dest.row && src.start===dest.start && src.end===dest.end;
+        if (unchanged && !(wasPreview && src.piece!==undefined)) {items.push(dest);continue;}
+        const files=indices.map(i=>dest.files[i]);
+        const part={...dest,files,times:indices.map(i=>dest.times[i]),
+          incomingSet:new Set(indices.flatMap((i,j)=>dest.incomingSet.has(i)?[j]:[]))};
+        const piece={src,dest,part};
+        for (const id of files) byFile.set(id,piece);
+        items.push(part);moving.push(piece);buttons.add(shootButtons[index]);
+      }
+    }
+    if (!moving.length) return;
+    const afterPhotos=visiblePhotos(), photos=[];
+    for (const piece of moving) {
+      const label=document.createElement("div");
+      label.className="edit-piece";layer.append(label);piece.label=label;
+      label.textContent=piece.src.name+" · "+plural(piece.src.files.length,"file");
+    }
+    for (const id of new Set([...beforePhotos.keys(),...afterPhotos.keys()])) {
+      const piece=byFile.get(id);
+      if (!piece) continue;
+      const old=beforePhotos.get(id),next=afterPhotos.get(id);
+      const dy=(piece.dest.row-piece.src.row)*lanePitch;
+      const from=old||{...next,y:next.y-dy,opacity:0},to=next||{...old,y:old.y+dy,opacity:0};
+      const picture=next?.tile.querySelector("img[src]")?next:old||next;
+      const tile=picture.tile.cloneNode(true);
+      tile.className="film-photo edit-photo"+(tile.classList.contains("found")?" found":"");
+      tile.removeAttribute("style");tile.dataset.file=id;layer.append(tile);
+      photos.push({from,to,tile});
+    }
+    timeline.append(layer);
+    for (const button of buttons) button.classList.add("settling");
+    const motion={layer,items,buttons};editMotion=motion;
+    motion.stop=animate(390,f=>{
+      const mix=(a,b)=>a+(b-a)*f;
+      for (const {src,dest,part,label} of moving) {
+        for (const key of ["row","start","end"]) part[key]=mix(src[key],dest[key]);
+        const x=Math.max(0,(part.start-offset)/layoutScale),end=Math.min(timeline.clientWidth,(part.end-offset)/layoutScale);
+        label.style.left=x+"px";label.style.width=Math.max(0,end-x)+"px";
+        label.style.top=(shootTop+part.row*lanePitch)+"px";
+        label.style.opacity=1-f;
+        label.style.borderRadius=(wasPreview?8*(1-f):0)+"px";
+      }
+      for (const {tile,from,to} of photos) {
+        tile.style.left=mix(from.x,to.x)+"px";tile.style.top=mix(from.y,to.y)+"px";
+        tile.style.width=mix(from.width,to.width)+"px";tile.style.height=mix(from.height,to.height)+"px";
+        tile.style.opacity=mix(from.opacity,to.opacity);
+      }
+      for (const b of buttons) b.style.setProperty("--arrived",f);
+      binWidth=0;buildTimeline();geometryDirty=true;schedule();
+      if (f===1) finishEditMotion();
+    });
+  }
+  function updateScene(next,selection) {
+    const before=!reduced.matches && next?.assignmentsOnly && shoots
+      ? (editMotion?.items||splitPlan?.items||shoots).map(s=>({...s})):null;
+    const beforePhotos=before && visiblePhotos(),wasPreview=Boolean(splitPlan || mode==="merge");
+    finishEditMotion();
+    if (transition) transition();
+    if (fitFrame) fitFrame();
+    document.removeEventListener("pointermove",movePull);
+    stopBubbles?.(); cancelAnimationFrame(pullFrame); pullFrame=0;
+    if (!next?.assignmentsOnly) clearStreams();
+    else for (const stream of streams.values()) {stream.level=0;stream.group.dataset.emitting=false;}
+    bubbles.clear(); joined.clear(); bubbleGroup.replaceChildren(); occluders.replaceChildren();
+    bubbleAmount=0; pullPoint=null; removeSplit(); clearSplitPhotos();
+    committing=false; mode=null; candidate=null; hovered=null; chosen=null; anchor=null; activeCapture=0;
+    keyboardTarget=null; picked.clear(); pickedDestinations.clear();
+    timeline.classList.remove("editing");
+    scene=next;
+    ({folders,routes,shoots,ends}=next||initialScene);
+    if (next?.assignmentsOnly) for (const s of shoots) {
+      s.names=[]; s.times=[]; s.photos=[]; s.incoming=[];
+      s.files.forEach((id,i)=>{
+        s.names.push(captureNames[id]); s.times.push(captureTimes[id]);
+        if (photoIds.has(id)) s.photos.push(i);
+        if (incomingIds.has(id)) s.incoming.push(i);
+      });
+    }
+    headings=[];
+    for (const [side,list] of Object.entries(folders)) list.forEach((f,node)=>{
+      f.side=side; f.node=node; headings.push(f);
+    });
+    all=[...routes,...shoots,...ends,...headings]; all.forEach((item,i)=>item.id=i);
+    editable=shoots.filter(s=>s.incoming?.length);
+    byId("summary").textContent=[plural(captures,scene?"capture":"sample capture"),
+      plural(folders.source.length,"source folder"),plural(shoots.length,"shoot")].join(" · ");
+    layoutScale=0;
+    const scroll=timeline.scrollTop, mapScroll=map.scrollTop;
+    buildLabels(); updateItemTextures(); buildMap(); buildTimeline(); timelineLabels(); resize();
+    timeline.scrollTop=scroll; map.scrollTop=mapScroll;
+    if (selection) change(null,selection,true);
+    if (streams.size) {setBubbles([]);paintContours();}
+    if (before) {layoutPhotos();settleEdit(before,beforePhotos,wasPreview);}
+  }
+  updateScene(scene,initialSelection);
   const observer = new ResizeObserver(resize);
   observer.observe(stage);
-  if (initialSelection) change(null, initialSelection);
-  return () => {
-    contextLost = true;
+  return {update:updateScene, dispose() {
+    finishEditMotion();
+    document.removeEventListener("click",dismissOutside,true);
+    stopSplit?.();
+    contextLost = true; disposed=true; waiting.clear(); cancelAnimationFrame(photosFrame); cancelAnimationFrame(lensFrame);
+    document.removeEventListener("pointermove",movePull);
+    stopBubbles?.(); cancelAnimationFrame(pullFrame); clearStreams();
+    if (transition) transition();
+    if (fitFrame) fitFrame();
     cancelAnimationFrame(request);
-    clearTimeout(wake);
     observer.disconnect();
-    reduced.removeEventListener("change", schedule);
+    reduced.removeEventListener("change",motionPreferenceChanged);
     document.removeEventListener("visibilitychange", schedule);
     gl.getExtension("WEBGL_lose_context")?.loseContext();
-  };
+  }};
 }
 </script>
 </html>

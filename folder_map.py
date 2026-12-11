@@ -4,9 +4,11 @@ import math
 import time
 import sys
 from collections import Counter, defaultdict
+from copy import copy
 from bisect import bisect_left, bisect_right
 from functools import lru_cache
 from pathlib import Path
+from random import Random
 from tkinter import font, ttk
 from timeline_navigation import AnimationClock, ViewMotion, wheel_steps
 
@@ -78,10 +80,28 @@ def motion_enabled():
     return True
 
 
+# A focused copy stream travels ten times as fast as its idle drift.
+FLOW_IDLE_SPEED = .16
+FLOW_FOCUS_SPEED = 1.6
+FLOW_RESPONSE = .12
+
+
+def advance_flow_clocks(clocks, routes, focused, dt):
+    """Integrate speed per ribbon so existing particles keep their positions on focus changes."""
+    ease = -math.expm1(-dt/FLOW_RESPONSE)
+    for route in routes:
+        phase, speed = clocks.get(route, (0., FLOW_IDLE_SPEED))
+        target = FLOW_FOCUS_SPEED if route in focused else FLOW_IDLE_SPEED
+        gain = (target-speed)*ease
+        clocks[route] = phase + target*dt - gain*FLOW_RESPONSE, speed + gain
+
+
 class HoverSurface:
     """Cache visible route IDs so hover changes need only a palette lookup."""
 
     def __init__(self,size,routes,gutter):
+        self.grains = {}
+        self.gutter = gutter
         self.ids = {route:n for n,route in enumerate(routes,1)}
         self.routes = [None, *routes]
         left,right = gutter
@@ -113,6 +133,50 @@ class HoverSurface:
             bottom = max(bottom_edge[first][1],bottom_edge[last][1])
             bounds.append((max(0,math.floor(top)-1),min(self.owners.height,math.ceil(bottom)+2)))
         self.rows[route] = bounds
+
+    def seed_particles(self, route, a, b, lh, rh):
+        # The seed identifies the route even when scrolling changes paint order.
+        rng = Random(str(route))
+        grains = []
+        self.grains[route] = grains
+        count = min(288, math.ceil(16*math.sqrt((lh+rh)/2)))
+        for _ in range(4*count):
+            lane = rng.uniform(.09,.91)
+            grains.append((a+lh*lane,b+rh*lane,
+                           rng.random(),rng.uniform(.075,.155),rng.choice((1,1,2)),
+                           rng.randint(115,195)))
+
+    def draw_particles(self, frame, y_offset, clocks):
+        """Blend flecks into the displayed colors, clipped to their visible copy ribbon."""
+        width,height = frame.size
+        left,right = self.gutter
+        owners = self.owners.load()
+        pen = ImageDraw.Draw(frame, "RGBA")
+        for route, grains in self.grains.items():
+            now, speed = clocks[route]
+            focus = min(1.,max(0.,(speed-FLOW_IDLE_SPEED)/(FLOW_FOCUS_SPEED-FLOW_IDLE_SPEED)))
+            owner = self.ids[route]
+            idle_count = len(grains)//2
+            for i,(a,b,phase,rate,radius,alpha) in enumerate(grains):
+                if i >= idle_count:
+                    if focus < 1/510:
+                        break
+                    alpha *= focus
+                u = (phase + now*rate) % 1
+                x = u*(width-1)
+                t = min(1,max(0,(x-left)/(right-left)))
+                if 0 < t < 1:
+                    x = left+(right-left)*(1.5*t-1.5*t*t+t*t*t)
+                x = round(x)
+                y = round(a+(b-a)*t*t*(3-2*t))
+                if not (radius <= x < width-radius and y_offset+radius <= y < y_offset+height-radius):
+                    continue
+                # Check the small sprite footprint at crossings and along rims.
+                if any(owners[xx,yy] != owner for xx in (x-radius,x,x+radius) for yy in (y-radius,y,y+radius)):
+                    continue
+                y -= y_offset
+                opacity = round(alpha*min(1,u/.026,(1-u)/.026))
+                pen.ellipse((x-radius,y-radius,x+radius,y+radius), fill=(246,248,248,opacity))
 
     def tiles(self, routes):
         for i,(left,right) in enumerate(self.columns):
@@ -180,8 +244,14 @@ class FolderMap:
         self.found=Counter()
         self.unsupported=Counter()
         self.rows=defaultdict(list)
+        relative = {}
+        self.item_sources = []
         for item in items:
-            folder=item.path.parent.relative_to(root)
+            parent = item.path.parent
+            if parent not in relative:
+                relative[parent] = parent.relative_to(root)
+            folder = relative[parent]
+            self.item_sources.append(folder)
             target=self.target.get(item.path)
             if target is None:
                 self.found[folder]+=1
@@ -210,11 +280,40 @@ class FolderMap:
             self.unsupported[folder]+=1
             self.rows[folder].append((root/rel,"Unsupported file type"))
         self.sources=sorted(set(self.rows)|self.excluded,key=lambda p:(p in self.excluded,str(p).casefold()))
-        self.destinations=sorted(set(existing)|set(self.incoming),key=lambda n:(n not in self.incoming,n.casefold()))
+        self._set_destinations()
+
+    def _set_destinations(self):
+        self.destinations=sorted(set(self.existing)|set(self.incoming),key=lambda n:(n not in self.incoming,n.casefold()))
         self.colors={name:COLORS[i%len(COLORS)] for i,name in enumerate(sorted(self.incoming))}
-        self.source=None
-        self.destination=None
-        self.band=None
+        self.source=self.destination=self.band=None
+
+    def with_groups(self,groups):
+        """Reassign incoming files within the same scan, sharing its immutable match inventory."""
+        updated = copy(self)
+        updated.target = {item.path:name for name,group in groups for item in group}
+        updated.incoming = Counter(updated.target.values())
+        updated.flows = defaultdict(Counter)
+        updated.rows = self.rows.copy()
+        for source,rows in self.rows.items():
+            revised = None
+            for index,(path,status) in enumerate(rows):
+                name = updated.target.get(path)
+                if name is None:
+                    continue
+                updated.flows[source][name] += 1
+                if self.target[path]!=name:
+                    if revised is None:
+                        revised = list(rows)
+                    revised[index] = path,"To "+name
+            if revised is not None:
+                updated.rows[source] = revised
+        updated._set_destinations()
+        return updated
+
+    def check_rename(self,current,name):
+        if name!=current and any(other.casefold()==name.casefold() and (other!=current or other in self.existing)
+                                 for other in self.destinations):
+            raise ValueError("That folder already exists. Choose another name.")
 
     def summary(self, side, key):
         if side == "destination":
@@ -337,7 +436,6 @@ class FolderFlowView(ttk.Frame):
         self.curve_image = None
         self.display_bitmap = None
         self.hover_surface = None
-        self.display_mask = None
         self.display_styles = {}
         self.target_styles = {}
         self.transition_timer = None
@@ -349,7 +447,6 @@ class FolderFlowView(ttk.Frame):
         self.hover = None
         self.leave_timer = None
         self.heading_text = {}
-        self.pulse_routes = set()
         self.selection = (None, None, None)
         self.selected_routes = set()
         self.timeline_selection = set()
@@ -357,10 +454,9 @@ class FolderFlowView(ttk.Frame):
         self.emphasized = set()
         self.allow_motion = motion_enabled()
         self.animate = Image is not None and self.allow_motion
-        self.pulse_start = None
-        self.pulse_timer = None
-        self.pulse_surface = None
-        self.pulse_gradient = self.pulse_image = None
+        self.flow_timer = self.flow_image = None
+        self.flow_clocks = {}
+        self.last_flow_frame = time.monotonic()
         self.heading_font = font.nametofont("TkDefaultFont", root=self)
         self.count_font = self.heading_font.copy()
         self.count_font.configure(size=8)
@@ -515,7 +611,8 @@ class FolderFlowView(ttk.Frame):
         self.zoom_motion.cancel()
         if self.model is None or self.model.root != model.root or not model.sources:
             self.zoom_scale = 1.0
-        self.stop_pulse()
+        self.stop_particles()
+        self.flow_clocks.clear()
         self.cancel_leave()
         self.hover = None
         self.heading_text.clear()
@@ -604,13 +701,8 @@ class FolderFlowView(ttk.Frame):
     def layout(self):
         self.scroll_motion.cancel()
         self.stop_transition()
-        # Geometry changes invalidate both the old ribbon image and its shine.
-        # Keep the pulse clock, but discard layers tied to the previous layout.
-        self.canvas.delete("pulse", "smooth")
-        self.pulse_surface = None
-        if self.pulse_timer is not None:
-            self.after_cancel(self.pulse_timer)
-            self.pulse_timer = None
+        self.stop_particles()
+        self.canvas.delete("smooth")
         self.display_bitmap = None
         self.hover_surface = None
         self.display_styles.clear()
@@ -824,6 +916,7 @@ class FolderFlowView(ttk.Frame):
         changed = selection != self.selection
         self.selection = selection
         selected_nodes = {("source", m.source), ("destination", m.destination)}
+        selected_nodes.update(("destination", dest) for _,dest,_ in self.timeline_selection if dest is not None)
         selected_nodes.update(("source", src) for src,dest,_ in self.timeline_selection if dest is None)
         hovered_sources = {src for src,dest,_ in self.timeline_hover if dest is None}
         related = set()
@@ -870,15 +963,9 @@ class FolderFlowView(ttk.Frame):
             self.target_styles = styles
         if Image is None or not self.display_styles:
             self.apply_styles(styles)
-        pulse_routes = self.selected_routes if any(value is not None for value in selection) else {
-            route for route in self.edges if route[2] == "copy"}
-        if changed or self.pulse_routes != pulse_routes:
-            self.stop_pulse()
-        self.pulse_routes = set(pulse_routes)
-        start_pulse = self.animate and self.pulse_routes and self.pulse_start is None and self.winfo_ismapped()
-        if start_pulse:
-            self.pulse_start = time.monotonic()
-        if styles_changed or start_pulse or self.display_bitmap is None:
+        if self.flow_timer is None and self.animate and self.hover_surface and self.hover_surface.grains and self.winfo_ismapped():
+            self.particle_frame()
+        if styles_changed or self.display_bitmap is None:
             self.schedule_render()
 
     def schedule_render(self):
@@ -904,7 +991,7 @@ class FolderFlowView(ttk.Frame):
         if self.transition_timer is not None:
             self.display_bitmap = self.hover_surface = None
         self.stop_transition()
-        self.stop_pulse()
+        self.stop_particles()
 
     def apply_styles(self, styles):
         for item, style in styles.items():
@@ -916,59 +1003,41 @@ class FolderFlowView(ttk.Frame):
                 self.canvas.itemconfigure(item, **style)
             self.display_styles[item] = style
 
-    def stop_pulse(self):
-        if self.pulse_timer is not None:
-            self.after_cancel(self.pulse_timer)
-        self.pulse_timer = self.pulse_start = self.pulse_surface = None
+    def stop_particles(self):
+        if self.flow_timer is not None:
+            self.after_cancel(self.flow_timer)
+        self.flow_timer = self.flow_image = None
         if self.canvas.winfo_exists():
-            self.canvas.delete("pulse")
-        self.pulse_image = None
+            self.canvas.delete("particles")
 
-    def pulse_frame(self):
-        self.pulse_timer = None
-        if self.pulse_surface is None or not self.winfo_ismapped():
-            self.stop_pulse()
+    def particle_frame(self):
+        self.flow_timer = None
+        cache = self.hover_surface
+        if not (self.animate and cache and cache.grains and self.winfo_ismapped()):
+            self.stop_particles()
             return
-        elapsed = (time.monotonic() - self.pulse_start) % 5.0
-        if elapsed >= 2.5:
-            self.canvas.delete("pulse")
-            self.pulse_timer = self.after(max(1, round(1000*(5.0-elapsed))), self.pulse_frame)
-            return
-        progress = elapsed / 2.5
-        bitmap, mask, left, top = self.pulse_surface
-        width, height = mask.size
-        radius = max(12, width // 4)
-        if self.pulse_gradient is None or self.pulse_gradient.width != 2*radius:
-            self.pulse_gradient = Image.new("L",(2*radius,1))
-            self.pulse_gradient.putdata([round(105*(1-abs(x)/radius)**2) for x in range(-radius,radius)])
-        center = round(progress * (width + 2*radius)) - radius
-        x1, x2 = max(0, center-radius), min(width, center+radius)
-        y1 = max(0,int(self.canvas.canvasy(0))-top)
-        y2 = min(height,y1+self.canvas.winfo_height())
-        if x2 > x1 and y2 > y1:
-            box = (x1, y1, x2, y2)
-            offset = x1-center+radius
-            gradient = self.pulse_gradient.crop((offset,0,offset+x2-x1,1))
-            stripe = bitmap.crop(box)
-            alpha = gradient.resize(stripe.size,Image.Resampling.NEAREST)
-            stripe.paste("white",mask=ImageChops.multiply(alpha,mask.crop(box)))
-            image = self.pulse_image
-            if image is not None and (image.width(),image.height()) == stripe.size:
-                image.paste(stripe)
+        left, top = cache.origin
+        y1 = max(0, int(self.canvas.canvasy(0)) - top)
+        y2 = min(cache.normal.height, y1 + self.canvas.winfo_height())
+        if y2 > y1:
+            frame = self.display_bitmap.crop((0, y1, cache.normal.width, y2))
+            now = time.monotonic()
+            dt = min(.1, now-self.last_flow_frame)
+            self.last_flow_frame = now
+            advance_flow_clocks(self.flow_clocks, cache.grains, self.emphasized, dt)
+            cache.draw_particles(frame, y1, self.flow_clocks)
+            if self.flow_image and (self.flow_image.width(), self.flow_image.height()) == frame.size:
+                self.flow_image.paste(frame)
             else:
-                image = ImageTk.PhotoImage(stripe, master=self.canvas)
-            layer = self.canvas.find_withtag("pulse")
+                self.flow_image = ImageTk.PhotoImage(frame, master=self.canvas)
+            layer = self.canvas.find_withtag("particles")
             if layer:
-                self.canvas.coords(layer[0],left+x1,top+y1)
-                if image is not self.pulse_image:
-                    self.canvas.itemconfigure(layer[0],image=image)
+                self.canvas.coords(layer[0],left,top+y1)
+                self.canvas.itemconfigure(layer[0],image=self.flow_image)
             else:
-                self.canvas.create_image(left+x1, top+y1, image=image, anchor="nw", tags="pulse")
-                self.canvas.tag_raise("pulse","smooth")
-            self.pulse_image = image
-        else:
-            self.canvas.delete("pulse")
-        self.pulse_timer = self.after(16, self.pulse_frame)
+                self.canvas.create_image(left,top+y1,image=self.flow_image,anchor="nw",tags="particles")
+                self.canvas.tag_raise("particles","smooth")
+        self.flow_timer = self.after(32, self.particle_frame)
 
     def render_curves(self):
         """Supersample the visible gutter, leaving the native shapes available for hit testing."""
@@ -981,7 +1050,7 @@ class FolderFlowView(ttk.Frame):
         width = right-left
         visible_top = int(self.canvas.canvasy(0))
         visible_height = self.canvas.winfo_height()
-        key = frozenset(self.selected_routes),frozenset(self.pulse_routes),self.pulse_start is not None
+        key = frozenset(self.selected_routes)
         if self.hover_surface is not None and self.hover_surface.key == key:
             cache = self.hover_surface
             if cache.origin[1] <= visible_top and visible_top+visible_height <= cache.origin[1]+cache.normal.height:
@@ -1016,7 +1085,6 @@ class FolderFlowView(ttk.Frame):
             selected_draw = ImageDraw.Draw(selected_face)
             selected_area = Image.new("L", bitmap.size)
             area_draw = ImageDraw.Draw(selected_area)
-        # With no selection, the pulse follows exactly the visible copy area.
         mask = Image.new("L", bitmap.size) if self.selected_routes else None
         mask_draw = ImageDraw.Draw(mask) if mask is not None else None
         steps = max(24, width//8)
@@ -1043,6 +1111,8 @@ class FolderFlowView(ttk.Frame):
                 upper_edge = [(0,a-top),*((left-start+x/factor,y/factor) for x,y in upper),(end-start,b-top)]
                 lower_edge = [(end-start,e-top),*((left-start+x/factor,y/factor) for x,y in lower),(0,c-top)]
                 cache.add(route,upper_edge,lower_edge)
+                if self.animate and route[2] == "copy":
+                    cache.seed_particles(route,a-top,b-top,c-a,e-b)
                 color = FOUND_COLOR if route[2]=="found" else self.model.colors[route[1]]
             else:
                 color = self.target_styles[item]["fill"]
@@ -1053,7 +1123,7 @@ class FolderFlowView(ttk.Frame):
                 draw.line(upper, fill=outline, width=factor)
                 draw.line(lower, fill=outline, width=factor)
             if mask_draw is not None:
-                mask_draw.polygon(face, fill=255 if route in self.pulse_routes else 0)
+                mask_draw.polygon(face, fill=255 if route in self.selected_routes else 0)
             if route in self.selected_routes:
                 selected_draw.polygon(face, fill=color)
                 selected_draw.line(upper, fill=outline, width=factor)
@@ -1068,8 +1138,7 @@ class FolderFlowView(ttk.Frame):
         bitmap.paste("white", mask=ImageChops.multiply(copy_area, stripes))
         dimmed_gutter = None
         if self.selected_routes:
-            # During selection the pulse mask also identifies the exposed
-            # selected faces. Reveal only their hidden portions.
+            # Reveal only the hidden portions of the selected faces.
             reveal = ImageChops.subtract(selected_area, mask).point(lambda p: p * 0.60)
             if cache is not None:
                 # A selected ribbon showing through a crossing keeps its color
@@ -1078,9 +1147,6 @@ class FolderFlowView(ttk.Frame):
                 dimmed_gutter.paste(selected_face,mask=reveal)
                 dimmed_gutter = dimmed_gutter.resize((width,height),Image.Resampling.LANCZOS)
             bitmap.paste(selected_face, mask=reveal)
-            mask = ImageChops.lighter(mask, reveal)
-        if mask is None and self.pulse_start is not None:
-            mask = copy_area
         bitmap = bitmap.resize((width, height), Image.Resampling.LANCZOS)
         # Compose an opaque frame before sending it to Tk. Sparse transparent
         # photos are expensive on Windows, especially for diagonal stripes.
@@ -1110,27 +1176,17 @@ class FolderFlowView(ttk.Frame):
             pen.line((x,height,x+height,0),fill=85,width=2)
         surface.paste("white",mask=ImageChops.multiply(marks,copy_ends))
         surface.paste(bitmap,(left-start,0))
-        if mask is not None:
-            gutter_mask = mask.resize(bitmap.size, Image.Resampling.LANCZOS)
-            mask = copy_ends
-            if self.selected_routes:
-                mask = Image.new("L", (end-start, height))
-                for route in self.pulse_routes:
-                    a, b, c, e = self.curves[route]
-                    mask.paste(255, (0, round(a-top), left-start, round(c-top)))
-                    mask.paste(255, (right-start, round(b-top), end-start, round(e-top)))
-            mask.paste(gutter_mask, (left-start, 0))
         origin = start, top
         self.hover_surface = cache
         if cache is not None:
-            cache.key,cache.mask,cache.origin = key,mask,origin
+            cache.key,cache.origin = key,origin
             cache.finish(surface,self.selected_routes,dimmed_gutter,left-start)
             cache.filtering,cache.hovered = self.hover_state()
             surface = cache.paint(cache.filtering,cache.hovered)
             # Keep the displayed pixels writable across interrupted fades.
             if surface is cache.normal or surface is cache.filtered:
                 surface = surface.copy()
-        self.present_surface(surface,mask,origin)
+        self.present_surface(surface,origin)
 
     def hover_state(self):
         filtering = (any(v is not None for v in self.selection) or self.hover is not None
@@ -1141,7 +1197,7 @@ class FolderFlowView(ttk.Frame):
         filtering,hovered = self.hover_state()
         if self.fading_surface:
             cache.filtering,cache.hovered = filtering,hovered
-            self.present_surface(cache.paint(filtering,hovered).copy(),cache.mask,cache.origin)
+            self.present_surface(cache.paint(filtering,hovered).copy(),cache.origin)
             return
         changed = (set(cache.ids) if filtering != cache.filtering else cache.hovered ^ hovered)
         cache.filtering,cache.hovered = filtering,hovered
@@ -1217,14 +1273,13 @@ class FolderFlowView(ttk.Frame):
             self.transition_timer = self.after(self.fade_clock.delay(now),frame)
         frame()
 
-    def present_surface(self,bitmap,mask,origin):
+    def present_surface(self,bitmap,origin):
         if (self.transition_duration and self.animate and self.winfo_ismapped() and self.display_bitmap is not None
                 and self.display_bitmap.size == bitmap.size and self.display_origin == origin
                 and self.display_styles.keys() == self.target_styles.keys()):
             # Rasterize the destination once. Interrupted fades start from the
             # last displayed frame, including its native controls and hit areas.
             source = self.display_bitmap
-            source_mask = self.display_mask
             dirty = ImageChops.difference(source,bitmap).getbbox()
             shown = source.copy() if dirty else source
             if dirty:
@@ -1234,9 +1289,6 @@ class FolderFlowView(ttk.Frame):
             self.fading_surface = True
             def paint(amount):
                 nonlocal patch
-                blended_mask = mask
-                if amount<1 and source_mask is not mask and source_mask is not None and mask is not None:
-                    blended_mask = Image.blend(source_mask, mask, amount)
                 if dirty:
                     pixels = final if amount>=1 else Image.blend(initial,final,amount)
                     shown.paste(pixels,dirty)
@@ -1246,16 +1298,16 @@ class FolderFlowView(ttk.Frame):
                         patch.paste(pixels)
                     self.tk.call(str(self.curve_image),"copy",str(patch),"-to",*dirty[:2])
                 self.fading_surface = amount < 1
-                self.set_display_frame(shown if self.fading_surface else bitmap,blended_mask,origin)
+                self.set_display_frame(shown if self.fading_surface else bitmap,origin)
 
             self.fade_styles(paint)
         else:
             self.fading_surface = False
             self.stop_transition()
             self.apply_styles(self.target_styles)
-            self.show_frame(bitmap, mask, origin)
+            self.show_frame(bitmap, origin)
 
-    def show_frame(self, bitmap, mask, origin):
+    def show_frame(self, bitmap, origin):
         left, top = origin
         image = ImageTk.PhotoImage(bitmap, master=self.canvas)
         layer = self.canvas.find_withtag("smooth")
@@ -1266,11 +1318,9 @@ class FolderFlowView(ttk.Frame):
             self.canvas.create_image(left, top, image=image, anchor="nw", tags="smooth")
             self.canvas.tag_lower("smooth","decoration")
         self.curve_image = image
-        self.set_display_frame(bitmap,mask,origin)
+        self.set_display_frame(bitmap,origin)
 
-    def set_display_frame(self,bitmap,mask,origin):
-        self.display_bitmap, self.display_mask, self.display_origin = bitmap, mask, origin
-        if self.pulse_start is not None and mask is not None:
-            self.pulse_surface = bitmap, mask, *origin
-            if self.pulse_timer is None:
-                self.pulse_frame()
+    def set_display_frame(self,bitmap,origin):
+        self.display_bitmap, self.display_origin = bitmap, origin
+        if self.flow_timer is None and self.animate and self.hover_surface and self.hover_surface.grains:
+            self.particle_frame()

@@ -4,8 +4,10 @@ import json
 import os
 import shutil
 import statistics
+import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -26,17 +28,29 @@ def run_smoke(api_type, create_window, engine):
         with io.BytesIO() as data:
             Image.new("RGB", (64, 48), "#177568").save(data, "JPEG")
             jpeg = data.getvalue()
+        with io.BytesIO() as data:
+            Image.new("RGB",(48,72),"#517489").save(data,"JPEG")
+            portrait = data.getvalue()
         for n in range(1200):
-            path = source / "DCIM" / str(n % 4) / f"{n:04}.jpg"
-            path.write_bytes(jpeg + n.to_bytes(4, "big"))
+            ext = ".arw" if n in (99,100) else ".mp4" if n==102 else ".jpg"
+            # Two photos straddle the middle of a video-heavy shoot by one second.
+            if 600<=n<800 and n not in (699,700):
+                ext=".mp4"
+            path = source / "DCIM" / str(n % 4) / f"{n:04}{ext}"
+            content = b"RAW preview\0"+jpeg if ext==".arw" else b"video fixture" if ext==".mp4" else portrait if n%3==1 else jpeg
+            path.write_bytes(content + n.to_bytes(4, "big"))
             stamp = 1767261600 + (n // 200) * 86400 + (n % 200) * 30
+            if n in (699,700):
+                stamp=1767261600+3*86400+2985+(n-699.5)
+            if 300 <= n < 400:
+                stamp += 7200
             os.utime(path, (stamp, stamp))
         staged = dest / "Photos to cull" / "Earlier shoot"
         staged.mkdir(parents=True)
         shutil.copyfile(path, staged / path.name)
         (staged / "library-only.txt").write_text("Existing file")
         (source / "DCIM/0/notes.txt").write_text("Unsupported source file")
-        api = api_type(Preferences(source=str(source), destination=str(dest)))
+        api = api_type(Preferences(source=str(source), destination=str(dest),shoot_thumbnails=True))
         window = create_window(api)
 
         def test():
@@ -58,6 +72,105 @@ def run_smoke(api_type, create_window, engine):
                 stats = json.loads(until("document.querySelector('#report').dataset.result"))
                 assert stats["readback"]["n"] == 60 and stats["interval"]["n"] == 180
                 print("Embedded sample:", json.dumps(stats), flush=True)
+                # Read the rendered pixels on three parallel ribbons. The middle
+                # ribbon is already found. Selecting it should dim both copy streams.
+                scene=dict(start="2026-12-05T00:00:00",seconds=60,captures=3,shoots=[],ends=[],
+                           folders={side:[dict(name=side,summary="3 files",height=96)]
+                                    for side in ("source","destination")},
+                           routes=[dict(src=0,dst=0,kind=kind,files=1,color=color,left=i*32,right=i*32,lh=32,rh=32)
+                                   for i,(kind,color) in enumerate((("copy","#177568"),("found","#afb8be"),("copy","#426bb2")))])
+                js(f"window.flowScene={json.dumps(scene)};document.dispatchEvent(new CustomEvent('carddesk-scene',{{detail:{{scene:flowScene}}}}))")
+                js("""window.readFlow=()=>{
+                    const map=document.querySelector('#map'),canvas=document.querySelector('#scene');
+                    const gl=canvas.getContext('webgl2'),r=map.getBoundingClientRect(),s=canvas.getBoundingClientRect();
+                    const scale=devicePixelRatio,x=Math.ceil((r.left-s.left+map.clientLeft+8)*scale);
+                    const width=Math.floor((map.clientWidth-16)*scale),height=Math.floor(28*scale);
+                    const previous=[],delta=[0,0,0];
+                    let coverage=0;
+                    window.flowDelta=null;
+                    function sample() {
+                      map.dispatchEvent(new Event('scroll'));
+                      requestAnimationFrame(()=>{
+                        for (let i=0;i<3;i++) {
+                          const y=canvas.height-Math.round((r.top-s.top+map.clientTop+31+i*32)*scale)-height;
+                          const rgba=new Uint8Array(4*width*height);
+                          gl.readPixels(x,y,width,height,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+                          if (previous[i]) for(let j=0;j<rgba.length;j+=4)
+                            delta[i]=Math.max(delta[i],Math.abs(previous[i][j]-rgba[j]));
+                          if (i===0) {
+                            // Along each diagonal this straight ribbon has one background
+                            // color. Count pixels lit by specks above its stripe pattern.
+                            const base=new Uint8Array(width+height).fill(255);
+                            for (let y=0;y<height;y++) for (let x=0;x<width;x++) {
+                              const d=x-y+height;
+                              base[d]=Math.min(base[d],rgba[4*(y*width+x)]);
+                            }
+                            for (let y=0;y<height;y++) for (let x=0;x<width;x++)
+                              if (rgba[4*(y*width+x)]>base[x-y+height]+5) coverage++;
+                          }
+                          previous[i]=rgba;
+                        }
+                        if (count--) setTimeout(sample,120);
+                        else {window.flowCoverage=coverage/4;window.flowDelta=delta;}
+                      });
+                    }
+                    let count=3;sample();
+                };window.readFlow()""")
+                bright = until("window.flowDelta")
+                idle_coverage = js("window.flowCoverage")
+                js("""const m=document.querySelector('#map'),r=m.getBoundingClientRect();
+                    m.dispatchEvent(new MouseEvent('click',{detail:1,bubbles:true,clientX:r.left+60,clientY:r.top+75}));""")
+                time.sleep(.18)
+                js("window.readFlow()")
+                dim = until("window.flowDelta")
+                if js("matchMedia('(prefers-reduced-motion: reduce)').matches"):
+                    assert bright==dim==[0,0,0],(bright,dim)
+                else:
+                    assert bright[1]==dim[1]==0 and all(0<dim[i]<bright[i]*.5 for i in (0,2)),(bright,dim)
+                    # Switch from hovering the first copy to selecting the last, then
+                    # clear both. Measure the phase driving each ribbon's point sprites.
+                    js("""window.atBand=(kind,i)=>{
+                        const m=document.querySelector('#map'),r=m.getBoundingClientRect();
+                        const args={detail:1,bubbles:true,clientX:r.left+60,clientY:r.top+45+i*32};
+                        m.dispatchEvent(kind==='click'?new MouseEvent(kind,args):new PointerEvent(kind,args));
+                    };window.atBand('pointermove',0)""")
+                    def phase_ratio(expected):
+                        until(f"Math.abs(flowScene.routes[0].flowSpeed/flowScene.routes[2].flowSpeed-{expected})<{expected}*.06")
+                        phases = "[flowScene.routes[0].flowPhase,flowScene.routes[2].flowPhase]"
+                        a,b = js(phases)
+                        time.sleep(.15)
+                        c,d = js(phases)
+                        ratio = (c-a)/(d-b)
+                        assert abs(ratio-expected)<expected*.08,(ratio,expected)
+                        return ratio
+                    hover = phase_ratio(10)
+                    js("window.readFlow()")
+                    until("window.flowDelta")
+                    density = js("window.flowCoverage")/idle_coverage
+                    # Some spots overlap on screen, especially in the denser stream.
+                    assert 1.5 < density < 2.5,density
+                    print(f"Focused/idle particle coverage {density:.2f}x",flush=True)
+                    js("""window.atBand('click',2);
+                        document.querySelector('#map').dispatchEvent(new PointerEvent('pointerleave'));""")
+                    selected = phase_ratio(.1)
+                    js("document.querySelector('#map').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
+                    cleared = phase_ratio(1)
+                    print(f"Upper/lower copy travel ratio on hover {hover:.2f}, selection {selected:.2f}, cleared {cleared:.2f}",flush=True)
+                print("Ribbon motion (two copy bands around one found band), full and dim:",bright,dim,flush=True)
+                from timeline_navigation import ruler
+                first=datetime(2026,11,1,1,59,53,tzinfo=timezone.utc)
+                for duration in (12,86400,86400*1100):
+                    sample=dict(start=first.isoformat(),seconds=duration,captures=2,shoots=[],ends=[],routes=[],
+                                folders={"source":[dict(name="Card",summary="2 files",height=12)],"destination":[]})
+                    js(f"document.dispatchEvent(new CustomEvent('carddesk-scene',{{detail:{{scene:{json.dumps(sample)}}}}}))")
+                    width=js("document.querySelector('#timeline').clientWidth")
+                    for relative in (False,True):
+                        if relative:
+                            js("document.querySelector('#elapsed').click()")
+                        actual=js("[...document.querySelectorAll('#times time')].map(t=>Date.parse(t.dateTime)/1000)")
+                        ticks=ruler(first.replace(tzinfo=None),duration,width,first.replace(tzinfo=None),relative)
+                        expected=[round(first.timestamp()+frac*duration) for frac,_ in ticks]
+                        assert len(actual)>=2 and all(t in expected for t in actual),(actual,expected)
                 js("""
                     window.earlyPhotos = false;
                     const obs = new MutationObserver(() => {
@@ -108,6 +221,15 @@ def run_smoke(api_type, create_window, engine):
                     timeline.dispatchEvent(new KeyboardEvent('keydown',{key:'+',ctrlKey:true,bubbles:true}));
                 """)
                 until("document.querySelector('#times').innerText !== window.originalTimes")
+                js("""const t=document.querySelector('#timeline'); t.dispatchEvent(new KeyboardEvent('keydown',
+                    {key:'e',altKey:true,bubbles:true}));""")
+                until("document.querySelector('#times').innerText.includes('+') && document.querySelector('#elapsed').checked")
+                js("document.querySelector('#elapsed').click()")
+                assert js("document.querySelector('#tickFoot path').getAttribute('d').includes('v8')")
+                js("""const b=document.querySelector('#timeScroll'); b.scrollLeft=b.scrollWidth;""")
+                until("document.querySelector('#timeScroll').getAttribute('aria-valuenow')==='100'")
+                js("""document.querySelector('#timeScroll').dispatchEvent(new KeyboardEvent('keydown',{key:'Home',bubbles:true}));""")
+                until("document.querySelector('#timeScroll').getAttribute('aria-valuenow')==='0'")
                 js("""
                     const map = document.querySelector('#map');
                     const bands = document.querySelector('#folders');
@@ -117,6 +239,38 @@ def run_smoke(api_type, create_window, engine):
                 until("document.querySelector('#folders').offsetHeight > window.originalHeight")
                 js("document.querySelector('#timeline').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
                 until("!document.querySelector('#files li')")
+                def web_input(method, **params):
+                    from System import Action
+                    view = window.native.webview
+                    jobs = []
+                    def send():
+                        jobs.append(view.CoreWebView2.CallDevToolsProtocolMethodAsync("Input."+method,json.dumps(params)))
+                    view.Invoke(Action(send))
+                    jobs[0].GetAwaiter().GetResult()
+
+                def real_key(key,code,alt=False):
+                    if engine!="edgechromium":
+                        js(f"""const target=document.activeElement, key={json.dumps(key)};
+                            const event=new KeyboardEvent('keydown',{{key,bubbles:true,cancelable:true,altKey:{json.dumps(alt)}}});
+                            if (target.dispatchEvent(event) && target.closest('#renameForm')) {{
+                              if (key==='Enter') target.form.requestSubmit();
+                              if (key==='Escape') document.querySelector('#renameDialog').close();
+                            }}""")
+                        return
+                    for kind in ("keyDown","keyUp"):
+                        web_input("dispatchKeyEvent",type=kind,key=key,code=("Key"+key.upper() if alt else key),
+                                  windowsVirtualKeyCode=code,nativeVirtualKeyCode=code,modifiers=int(alt),
+                                  text="\r" if key=="Enter" and kind=="keyDown" else "")
+
+                def real_click(selector):
+                    if engine!="edgechromium":
+                        js(f"const b=document.querySelector({json.dumps(selector)}); b.focus(); b.click()")
+                        return
+                    x,y=js(f"""const b=document.querySelector({json.dumps(selector)}); b.scrollIntoView({{block:'nearest'}});
+                        const r=b.getBoundingClientRect(); [r.x+r.width/2,r.y+r.height/2]""")
+                    for kind in ("mousePressed","mouseReleased"):
+                        web_input("dispatchMouseEvent",type=kind,x=x,y=y,button="left",clickCount=1)
+
                 def menu(selector, keyboard=False):
                     js(f"""const target=document.querySelector({json.dumps(selector)});
                         target.focus();
@@ -128,18 +282,289 @@ def run_smoke(api_type, create_window, engine):
                     js(f"""const b=[...document.querySelectorAll('#reviewMenu button')].find(b=>b.textContent==={json.dumps(label)});
                         if (!b || b.disabled) throw Error('Missing action'); b.click();""")
 
+                until("document.querySelector('.film-photo img')?.naturalWidth")
+                js("document.querySelector('#timeline').dispatchEvent(new KeyboardEvent('keydown',{key:'0',ctrlKey:true,bubbles:true}))")
+                until("document.querySelector('#times').innerText===window.originalTimes && document.querySelector('#timeScroll').getAttribute('aria-disabled')==='true'")
+                widths=js("[...document.querySelectorAll('.shoot:not([hidden])')].map(b=>b.clientWidth)")
+                assert min(widths)>=123,widths
+                assert js("[...document.querySelectorAll('.film-photo')].every(t=>t.parentElement.clientHeight-t.offsetTop-t.offsetHeight>=14)")
+                until("document.querySelector('.film-photo[data-caption$=\".arw\"] img')?.naturalWidth")
+                assert not js("!!document.querySelector('.film-photo[data-caption$=\".mp4\"]')")
+                until("""[...document.querySelectorAll('.shoot:not([hidden])')]
+                    .filter(b=>b.offsetTop<document.querySelector('#timeline').clientHeight)
+                    .every(b=>b.querySelector('.film-photo img')?.naturalWidth)""")
+                frames=js("""[...document.querySelectorAll('.shoot:not([hidden])')].filter(b=>b.offsetTop<document.querySelector('#timeline').clientHeight)
+                    .map(b=>[b.clientWidth,...[...b.querySelectorAll('.film-photo img')].filter(i=>i.naturalWidth).map(i=>{
+                      const r=i.parentNode.getBoundingClientRect();return [r.width,r.height,i.naturalWidth/i.naturalHeight]})])""")
+                assert any(len(shoot)>1 for shoot in frames),frames
+                assert all(abs(w-r*h)<1 for _,*tiles in frames for w,h,r in tiles),frames
+                js("document.querySelector('#showPhotos').click()")
+                until("!document.querySelector('.film-photo')")
+                js("document.querySelector('#showPhotos').click()")
+                crowded='.shoot[data-key="shoot-3"]'
+                until(f"document.querySelector('{crowded}').querySelectorAll('.film-photo img').length===1")
+                js("""const b=document.querySelector('.shoot[data-key="shoot-3"]'),r=b.getBoundingClientRect();
+                    const chart=document.querySelector('#timeline');
+                    window.zoomCrowded=()=>chart.dispatchEvent(new WheelEvent('wheel',{ctrlKey:true,
+                      deltaY:-100,bubbles:true,cancelable:true,clientX:r.left+r.width/2,clientY:r.top+10}));""")
+                for _ in range(24):
+                    js("zoomCrowded()")
+                    time.sleep(.025)
+                    if js(f"document.querySelector('{crowded}').querySelectorAll('.film-photo img').length===2"):
+                        break
+                until(f"""[...document.querySelector('{crowded}').querySelectorAll('.film-photo img')].filter(i=>i.naturalWidth).length===2""")
+                dimensions=js(f"""[...document.querySelector('{crowded}').querySelectorAll('.film-photo')].map(t=>
+                    [t.offsetLeft,t.offsetWidth,t.offsetHeight,t.firstChild.naturalWidth/t.firstChild.naturalHeight])""")
+                assert all(h==44 and abs(w-r*h)<1 for _,w,h,r in dimensions),dimensions
+                assert dimensions[1][0]-dimensions[0][0]>=(dimensions[0][1]+dimensions[1][1])/2-1,dimensions
+                print("Adjacent portrait and landscape frames:",dimensions,flush=True)
+                js("document.querySelector('#timeline').dispatchEvent(new KeyboardEvent('keydown',{key:'0',ctrlKey:true,bubbles:true}))")
+                until("document.querySelector('#times').innerText===window.originalTimes && document.querySelector('#timeScroll').getAttribute('aria-disabled')==='true'")
+                # Short shoots in adjacent lanes can overlap horizontally at overview
+                # zoom. A cross-lane merge must leave the earlier shoot in place.
+                js("""const t=document.querySelector('#timeline');
+                    window.fitNarrow=width=>{
+                      t.style.width=width;
+                      for (const key of ['+','0']) t.dispatchEvent(new KeyboardEvent('keydown',{key,ctrlKey:true,bubbles:true}));
+                    };
+                    window.rows=()=>[...document.querySelectorAll('.shoot')].map(b=>b.offsetTop);
+                    fitNarrow('600px');""")
+                until("document.querySelector('#timeScroll').getAttribute('aria-disabled')==='true'")
+                rows=js("rows()")
+                assert rows[0]==rows[4] and rows[1]!=rows[4],rows
+                pane=js("document.querySelector('#timeline').clientHeight")
+                for source_index in (1,0):
+                    menu(f'.shoot[data-key="shoot-{source_index}"]')
+                    action("Merge shoots")
+                    until("document.querySelector('#timeline.editing')")
+                    js("""const b=document.querySelector('.shoot[data-key="shoot-4"]');
+                        b.dispatchEvent(new PointerEvent('pointermove',{bubbles:true}));""")
+                    until("document.querySelector('.merge-target')?.dataset.key==='shoot-4'")
+                    time.sleep(.23)
+                    preview_rows=js("rows()")
+                    if source_index==1:
+                        assert rows==preview_rows,(rows,preview_rows)
+                    else:
+                        assert preview_rows[2]!=rows[2] and preview_rows[0]==rows[0] and preview_rows[4]==rows[4],preview_rows
+                    assert js("document.querySelector('#timeline').clientHeight")==pane
+                    js("document.querySelector('#timeline').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
+                    until("!document.querySelector('.merge-contours path')")
+                js("fitNarrow('')")
+                until("document.querySelector('#timeScroll').getAttribute('aria-disabled')==='true'")
+                # A two-hour break in the second shoot. Crossing the empty interval keeps
+                # the same two full-size edge previews throughout the selected gap.
+                second='.shoot[data-key="shoot-1"]'
+                menu(second)
+                action("Zoom to selection")
+                time.sleep(.3)
+                menu(second)
+                action("Split shoot")
+                until("document.querySelector('#timeline.editing')")
+                samples=js("""const b=document.querySelector('.shoot[data-key="shoot-1"]'),r=b.getBoundingClientRect();
+                    [.38,.5,.62].map(f=>{
+                      b.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,clientX:r.left+r.width*f,clientY:r.top+10}));
+                      const pair=[...b.querySelectorAll('.focus-photo.open')];
+                      return [pair.map(t=>t.dataset.caption),pair.map(t=>parseFloat(t.style.left)/r.width),
+                        pair.map(t=>parseFloat(t.style.height)),document.querySelector('#status').textContent];
+                    })""")
+                for names, positions, heights, hint in samples:
+                    assert names==["0299.jpg","0300.jpg"] and positions[0]<.25 and positions[1]>.75, samples
+                    assert hint.startswith("Split between") and " and " in hint, hint
+                assert all(heights==[61,61] for _,_,heights,_ in samples), samples
+                time.sleep(.34)
+                preview=js("""[...document.querySelectorAll('.split-piece')].map(b=>
+                    [b.textContent,b.offsetLeft,b.offsetWidth,b.offsetTop])""")
+                assert preview[0][1]+preview[0][2]<preview[1][1]-100, preview
+                assert js("document.querySelectorAll('.split-piece.cut-edge').length===2 && !document.querySelector('.split-gap')")
+                js("""window.edits=[];new MutationObserver(records=>{
+                    if(records.some(r=>[...r.addedNodes].some(n=>n.classList?.contains('edit-motion')))){
+                      const first=document.querySelector('.edit-piece');
+                      if(first) {
+                        const frames=[];edits.push(frames);
+                        const sample=()=>{if(first.isConnected){
+                          frames.push([first.offsetWidth,first.offsetTop,Number(first.style.opacity)]);requestAnimationFrame(sample);}};
+                        sample();
+                      }
+                    }
+                  }).observe(document.querySelector('#timeline'),{childList:true});""")
+                js("""const b=document.querySelector('.shoot[data-key="shoot-1"]'),r=b.getBoundingClientRect();
+                    b.dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1,clientX:r.left+r.width*.5,clientY:r.top+20}));""")
+                until("!document.querySelector('.split-piece') && !document.querySelector('#undo').disabled")
+                for label,x,width,y in preview:
+                    committed=js(f"""const b=[...document.querySelectorAll('.shoot')].find(b=>b.textContent.startsWith({json.dumps(label)}));
+                        b && [b.offsetLeft,b.offsetWidth,b.offsetTop]""")
+                    assert committed and max(abs(a-b) for a,b in zip(committed,[x,width,y]))<=1,(label,preview,committed)
+                reduced=js("matchMedia('(prefers-reduced-motion:reduce)').matches")
+                def settled(count):
+                    until("!document.querySelector('.edit-motion')")
+                    if not reduced:
+                        assert js(f"edits.length==={count} && edits.at(-1).some(f=>f[2]>0 && f[2]<1)"),js("edits")
+
+                settled(1)
+                js("document.querySelector('#undo').click()")
+                until("!document.querySelector('#redo').disabled")
+                settled(2)
+                if not reduced:
+                    assert js("new Set(edits.at(-1).map(f=>f[0])).size>1"),js("edits.at(-1)")
+                js("document.querySelector('#timeline').dispatchEvent(new KeyboardEvent('keydown',{key:'0',ctrlKey:true,bubbles:true}))")
+                until("document.querySelector('#times').innerText===window.originalTimes && document.querySelector('#timeScroll').getAttribute('aria-disabled')==='true'")
                 menu(".shoot")
-                action("Split shoot…")
-                until("document.querySelector('#reviewDialog').open && document.querySelector('#dialogFiles').selectedIndex>0")
-                until("!document.querySelector('#dialogPhoto').hidden")
-                js("document.querySelector('#folderName').value='Split test'; document.querySelector('#dialogApply').click()")
-                until("[...document.querySelectorAll('.destination')].some(b=>b.textContent.startsWith('Split test'))")
-                js("document.querySelector('#shootActions').click()")
-                until("!document.querySelector('#reviewMenu').hidden")
+                action("Zoom to selection")
+                until("document.querySelector('.shoot').querySelectorAll('.film-photo').length>2")
+                time.sleep(.25)  # Let the fit animation settle before zooming off-center.
+                js("""const t=document.querySelector('#timeline'),r=t.getBoundingClientRect();
+                    t.dispatchEvent(new WheelEvent('wheel',{ctrlKey:true,deltaY:-360,bubbles:true,cancelable:true,
+                        clientX:r.left+r.width*.3,clientY:r.top+20}));""")
+                zoomed=js("document.querySelector('#times').innerText")
+                menu(".shoot")
+                action("Split shoot")
+                until("document.querySelector('#timeline.editing')")
+                across_tile=js("""const tile=[...document.querySelector('.shoot').querySelectorAll('.film-photo')][1];
+                    const r=tile.getBoundingClientRect(), seen=new Set();
+                    for(let x=r.left+1;x<r.right-1;x+=2) {
+                      tile.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,clientX:x,clientY:r.top+6}));
+                      seen.add(document.querySelector('.focus-photo.right').dataset.caption);
+                    }
+                    seen.size""")
+                assert across_tile>=3, across_tile
+                # Jump between distant cuts before a paint. Both bounding photos must
+                # already occupy their latest target, even with intermediate decodes pending.
+                swipe=js("""const b=document.querySelector('.shoot'),r=b.getBoundingClientRect();
+                    const move=f=>b.dispatchEvent(new PointerEvent('pointermove',
+                        {bubbles:true,clientX:r.left+r.width*f,clientY:r.top+8}));
+                    move(.25); const start=b.querySelector('.focus-photo.right').dataset.caption;
+                    move(.75);
+                    const cut=[...b.querySelectorAll('.focus-photo.open')];
+                    const error=Math.max(...cut.map(e=>Math.abs(parseFloat(getComputedStyle(e).left)-parseFloat(e.style.left))));
+                    const heights=[...b.querySelectorAll('.film-photo:not(.focus-photo)')].map(e=>parseFloat(e.style.height));
+                    const growth=cut.some(e=>e.getAnimations().some(a=>a.id==='edge-growth'));
+                    [start,b.querySelector('.focus-photo.right').dataset.caption,error,Math.min(...heights),growth]""")
+                assert swipe[4]!=js("matchMedia('(prefers-reduced-motion:reduce)').matches"),swipe
+                assert swipe[0]!=swipe[1] and swipe[2]<1 and 0<swipe[3]<=20, swipe
+                until("[...document.querySelectorAll('.focus-photo.open')].every(t=>t.querySelector('img')?.naturalWidth)")
+                assert js("document.querySelector('#times').innerText")==zoomed
+                js("""const t=document.querySelector('#timeline'),r=t.getBoundingClientRect();
+                    t.dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1,clientX:r.left+2,clientY:r.top+1}));""")
+                until("!document.querySelector('#timeline.editing') && !document.querySelector('.focus-photo')")
+                js("document.querySelector('#timeline').dispatchEvent(new KeyboardEvent('keydown',{key:'0',ctrlKey:true,bubbles:true}))")
+                until("document.querySelector('#times').innerText===window.originalTimes && document.querySelector('#timeScroll').getAttribute('aria-disabled')==='true'")
+                framing = js("[document.querySelector('#times').innerText,document.querySelectorAll('.shoot:not([hidden])').length]")
+                menu(".shoot")
+                before = js("document.querySelectorAll('.shoot').length")
+                action("Split shoot")
+                until("document.querySelector('#timeline.editing')")
+                def timeline_key(key, modifiers=""):
+                    js(f"document.querySelector('#timeline').dispatchEvent(new KeyboardEvent('keydown',{{key:{json.dumps(key)},bubbles:true,{modifiers}}}))")
+                time.sleep(.22)
+                timeline_key("ArrowRight")
+                until("document.querySelectorAll('.focus-photo.open').length===2 && [...document.querySelectorAll('.focus-photo.open')].every(t=>t.classList.contains('unavailable') || t.querySelector('img')?.naturalWidth)")
+                assert js("document.querySelector('#times').innerText")!=framing[0]
+                assert js("document.querySelector('#timeScroll').scrollWidth>document.querySelector('#timeScroll').clientWidth")
+                timeline_key("Enter")
+                until(f"document.querySelectorAll('.shoot').length==={before+1}")
+                js("document.querySelector('#undo').click()")
+                until(f"document.querySelectorAll('.shoot').length==={before}")
+                js("document.querySelector('#redo').click()")
+                until(f"document.querySelectorAll('.shoot').length==={before+1}")
+                js("document.querySelector('#timeline').dispatchEvent(new KeyboardEvent('keydown',{key:'0',ctrlKey:true,bubbles:true}))")
+                until("document.querySelector('#times').innerText===window.originalTimes && document.querySelector('#timeScroll').getAttribute('aria-disabled')==='true'")
+                # Exercise both pointer workflows, including reversible lane displacement.
+                js("""window.pickShoot=(i,mod={})=>document.querySelectorAll('.shoot')[i]
+                    .dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1,...mod}));
+                    window.hoverShoot=i=>document.querySelectorAll('.shoot')[i]
+                    .dispatchEvent(new PointerEvent('pointermove',{bubbles:true}));
+                    window.pickShoot(0);""")
+                js("document.querySelector('.shoot').focus()")
+                report=js("document.querySelector('#report').textContent")
+                real_key("m",77,alt=True)
+                until("document.querySelector('#timeline.editing')")
+                until("document.querySelector('.merge-contours .source-bubble') && !document.querySelector('.merge-target')")
+                until("document.querySelector('.merge-bubbles').style.opacity==='1'")
+                until("document.querySelectorAll('.merge-stream[data-emitting=true]').length>=3")
+                until("document.querySelectorAll('[data-origin=idle-shoot-0] circle').length>=12")
+                assert js("!!document.querySelector('.merge-stream').parentElement.getAttribute('mask')")
+                rest=js("""window.sourceBubble=document.querySelector('.merge-contours .source-bubble');
+                    sourceBubble.getBoundingClientRect().right""")
+                js("""const a=document.querySelector('.shoot'),r=a.getBoundingClientRect();
+                    document.querySelector('#timeline').dispatchEvent(new PointerEvent('pointermove',
+                        {bubbles:true,clientX:r.right+25,clientY:r.top+r.height/2}));""")
+                if not js("matchMedia('(prefers-reduced-motion:reduce)').matches"):
+                    until(f"sourceBubble.getBoundingClientRect().right>{rest}+2")
+                height=js("document.querySelector('#timeline').clientHeight")
+                js("""window.idleDots=[...document.querySelectorAll('[data-origin=idle-shoot-0] circle')];
+                    window.hoverShoot(3);""")
+                link = ".merge-stream[data-origin=link-shoot-0-to-shoot-3]"
+                until(f"document.querySelector('.merge-target') && document.querySelector('{link}[data-emitting=true]')")
+                assert js("document.querySelectorAll('.merge-stream[data-emitting=true]').length===1")
+                assert js("document.querySelector('#timeline').clientHeight")==height
+                if not reduced:
+                    # The disconnected stream has stopped spawning. Its individual grains
+                    # remain visible long past the old whole-stream fade, then retire.
+                    time.sleep(.36)
+                    assert js("""idleDots.some(c=>c.isConnected && c.style.opacity>.15 &&
+                        getComputedStyle(c.parentElement).opacity>.9)""")
+                    until("idleDots.every(c=>!c.isConnected)")
+                    until(f"document.querySelectorAll('{link} circle').length>=15")
+                    js(f"""window.linkDots=[...document.querySelectorAll('{link} circle')];
+                        window.flight=linkDots.at(-4);window.lastX=flight.getAttribute('cx');
+                        document.querySelector('#timeline').dispatchEvent(new PointerEvent('pointerleave'));""")
+                    time.sleep(.36)
+                    assert js("""flight.isConnected && flight.getAttribute('cx')!==lastX &&
+                        flight.style.opacity>.1 && getComputedStyle(flight.parentElement).opacity>.9""")
+                    until("linkDots.every(c=>!c.isConnected)")
+                    js("window.hoverShoot(3)")
+                    until(f"document.querySelector('{link} circle')")
+                assert js("sourceBubble===document.querySelector('.merge-contours .source-bubble')")
+                assert js("!document.querySelector('#measure').disabled && document.querySelector('#report').textContent==="+json.dumps(report))
+                # A click elsewhere dismisses even when a destination was hovered.
+                js("document.querySelector('#summary').click()")
+                until("!document.querySelector('#timeline.editing') && !document.querySelector('.merge-contours path')")
+                assert js("!document.querySelector('.shoot.picked') && document.activeElement.id!=='timeline'")
+                js("""const headings=[...document.querySelectorAll('.destination')].filter(b=>!b.textContent.startsWith('Earlier shoot'));
+                    function pick(b,mod){b.dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1,...mod}));}
+                    pick(headings[0],{}); pick(headings[2],{shiftKey:true}); pick(headings[1],{ctrlKey:true});""")
+                assert js("document.querySelectorAll('.destination.picked').length")==2
+                assert js("document.querySelectorAll('.shoot.picked').length")==2
+                menu(".destination.picked")
+                action("Merge shoots")
+                js("window.targetShoot=[...document.querySelectorAll('.shoot')].findIndex(b=>b.classList.contains('picked')); window.hoverShoot(window.targetShoot)")
+                until("document.querySelector('.merge-target') && document.querySelector('.merge-stream circle')")
+                edit_count=js("edits.length")
+                js("""const t=document.querySelector('#timeline');
+                    t.dispatchEvent(new KeyboardEvent('keydown',{key:'+',ctrlKey:true,bubbles:true}));
+                    window.editedCanvas=document.querySelector('#scene'); window.editedTimes=document.querySelector('#times').innerText;
+                    window.pickShoot(window.targetShoot);""")
+                until(f"document.querySelectorAll('.shoot').length==={before}")
+                assert js("document.querySelector('#scene')===window.editedCanvas && document.querySelector('#times').innerText===window.editedTimes")
+                settled(edit_count+1)
+                js("document.querySelector('#undo').click()")
+                until(f"document.querySelectorAll('.shoot').length==={before+1}")
+                settled(edit_count+2)
+                js("document.querySelector('#redo').click()")
+                until(f"document.querySelectorAll('.shoot').length==={before}")
+                settled(edit_count+3)
+                print("Verified split and merge completion, undo and redo in WebView2.",flush=True)
+                real_click(".shoot:not([hidden])")
+                rename_key=("Enter",13) if sys.platform=="darwin" else ("F2",113)
+                selected_name = js("document.querySelector('.shoot[aria-pressed=true]').dataset.name")
+                real_key(*rename_key)
+                until("document.querySelector('#renameDialog').open")
+                assert js("document.activeElement.id")=="shootName"
+                assert js("document.activeElement.value")==selected_name
+                assert js("document.activeElement.selectionEnd-document.activeElement.selectionStart")==len(selected_name)
+                js("document.activeElement.value='Renamed test'")
+                real_key("Enter",13)
+                until("document.activeElement.classList.contains('destination') && document.activeElement.textContent.startsWith('Renamed test')")
+                assert js("document.querySelector('#scene')===window.editedCanvas && document.querySelector('#times').innerText===window.editedTimes")
+                menu(".destination[aria-pressed=true]")
                 action("Change folder…")
-                until("document.querySelector('#reviewDialog').open")
-                js("document.querySelector('#folderName').value='Renamed test'; document.querySelector('#dialogApply').click()")
-                until("[...document.querySelectorAll('.destination')].some(b=>b.textContent.startsWith('Renamed test'))")
+                until("document.querySelector('#reviewDialog').open && !document.querySelector('#renameDialog').open")
+                js("document.querySelector('#dialogCancel').click()")
+                # Destination bands focus the map surface, while the heading stays selected.
+                js("document.querySelector('#map').focus()")
+                real_key(*rename_key)
+                until("document.querySelector('#renameDialog').open && document.activeElement.value==='Renamed test'")
+                real_key("Escape",27)
                 js("document.querySelectorAll('.destination').forEach(b=>{if(b.textContent.startsWith('Earlier shoot')) b.id='existingTest'})")
                 menu("#existingTest",keyboard=True)
                 action("Browse destination folder…")
@@ -155,7 +580,7 @@ def run_smoke(api_type, create_window, engine):
                     b.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
                     b.dispatchEvent(new KeyboardEvent('keydown',{key:'F10',shiftKey:true,bubbles:true}));""")
                 until("!document.querySelector('#reviewMenu').hidden")
-                assert js("[...document.querySelectorAll('#reviewMenu button')].find(b=>b.textContent==='Split shoot…').disabled")
+                assert js("[...document.querySelectorAll('#reviewMenu button')].find(b=>b.textContent==='Split shoot').disabled")
                 action("Browse source files…")
                 until("document.querySelector('#reviewDialog').open && document.querySelector('#dialogFiles').length===1")
                 js("document.querySelector('#dialogCancel').click()")
@@ -169,11 +594,18 @@ def run_smoke(api_type, create_window, engine):
                 js("document.querySelector('#dialogCancel').click()")
                 menu("#timeline")
                 action("Fit")
-                js("document.querySelector('#scan').click()")
-                until("!document.querySelector('#cancelScan').hidden && !!document.querySelector('.shoot')")
-                js("""const cancel=document.querySelector('#cancelScan'); cancel.focus();
-                    cancel.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));""")
-                until("document.querySelector('#scanMessage').textContent === 'Scan cancelled.'")
+                # On a warm cache the rescan can finish between two bridge calls.
+                # Keep the early plan visible until the UI sends its cancellation.
+                def wait_for_cancel(*_):
+                    if not api._cancel.wait(15):
+                        raise TimeoutError("Cancel shortcut did not reach the scanner")
+                    return []
+                with patch.object(sys.modules[api_type.__module__],"outside_scan",wait_for_cancel):
+                    js("document.querySelector('#scan').click()")
+                    until("!document.querySelector('#cancelScan').hidden && !!document.querySelector('.shoot')")
+                    js("""const cancel=document.querySelector('#cancelScan'); cancel.focus();
+                        cancel.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));""")
+                    until("document.querySelector('#scanMessage').textContent === 'Scan cancelled.'")
                 assert js("document.activeElement.id === 'scan' && !document.querySelector('.shoot') && !document.querySelector('#files img')")
                 print("Cancelled a WebGL re-scan after early results and restored scan focus.", flush=True)
                 (source / "DCIM").rename(source / "held")

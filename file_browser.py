@@ -14,35 +14,53 @@ IMAGE_TYPES = {".jpg",".jpeg",".png",".webp",".bmp",".gif",".tif",".tiff"}
 RAW_TYPES = {".arw",".dng",".nef",".cr2",".cr3",".raf",".rw2",".orf",".pef"}
 
 
-def thumbnail(path):
+def thumbnail(path, *, preview_size=None):
     from PIL import Image, ImageOps
+    bounds = preview_size or (620, 420)
+
     def render(image):
-        image.draft("RGB",(620,420))
-        image.thumbnail((620,420))
+        image.draft("RGB", bounds)
+        image.thumbnail(bounds)
         return ImageOps.exif_transpose(image).convert("RGB")
     ext=path.suffix.lower()
     if ext in IMAGE_TYPES:
         with Image.open(path) as img:
             return render(img)
-    if ext in RAW_TYPES:
-        # Prefer the largest readable embedded JPEG within the first 12 MiB.
-        with path.open("rb") as stream:
-            data=stream.read(12*1024*1024)
-        pos=0
-        best=None
-        while True:
-            start=data.find(b"\xff\xd8\xff",pos)
-            if start<0: break
-            pos=start+3
+    if ext not in RAW_TYPES:
+        return None
+
+    def embedded_preview(data, first_fit=False):
+        pos = 0
+        best = None
+        best_area = 0
+        while (start := data.find(b"\xff\xd8\xff", pos)) >= 0:
+            pos = start + 3
             try:
                 with Image.open(io.BytesIO(data[start:])) as img:
-                    if img.format=="JPEG" and (best is None or img.width*img.height>best[0]):
-                        area=img.width*img.height
-                        best=(area,render(img))
-            except (ValueError,OSError,Image.DecompressionBombError):
-                pass
-        if best: return best[1]
-    return None
+                    if img.format != "JPEG":
+                        continue
+                    if first_fit:
+                        if max(img.size) >= max(bounds) and min(img.size) >= min(bounds):
+                            return render(img)
+                    elif img.width * img.height > best_area:
+                        area = img.width * img.height
+                        best = render(img)
+                        best_area = area
+            except (ValueError, OSError, Image.DecompressionBombError):
+                continue
+        return best
+
+    limit = 12 * 1024 * 1024
+    with path.open("rb") as stream:
+        data = b""
+        if preview_size:
+            # Many camera RAWs store a complete, screen-sized JPEG near the front.
+            data = stream.read(512 * 1024)
+            preview = embedded_preview(data, first_fit=True)
+            if preview is not None:
+                return preview
+        data += stream.read(limit - len(data))
+    return embedded_preview(data)
 
 
 def directory_files(folder):
@@ -100,10 +118,11 @@ class FileBrowser:
             self.win.after_cancel(self.timer)
 
     def start(self,key,fn):
+        events = self.events  # The decoder may outlive the Tk window.
         def worker():
             try: result=fn()
             except Exception: result=None
-            self.events.put((key,result))
+            events.put((key,result))
         threading.Thread(target=worker,daemon=True).start()
 
     def fill(self,rows):

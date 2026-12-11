@@ -9,6 +9,61 @@
   button:disabled { opacity:.55; cursor:default }
   #scan { background:#176b60; color:white; border-color:#176b60 }
   #scan:hover:enabled { background:#11584f }
+  .shoot:focus-visible, #timeline:focus-visible { outline:1px dashed #244f62; outline-offset:-1px }
+  .shoot.picked { outline:2px solid #285779; outline-offset:-3px }
+  .shoot { z-index:1; transition:outline-color .18s }
+  .editing .shoot.merge-member { outline-color:transparent }
+  .shoot.merge-member::before { content:""; position:absolute; inset:0; pointer-events:none;
+    background:radial-gradient(ellipse at center,#4fbfa84a 0%,transparent 74%); opacity:0; transition:opacity .16s }
+  .editing .shoot.merge-member[aria-pressed=true]::before { opacity:.55 }
+  .editing .shoot.merge-target::before, .editing .shoot.merge-target[aria-pressed=true]::before { opacity:1 }
+  .editing { cursor:crosshair }
+  .editing .shoot { cursor:inherit }
+  .merge-contours { position:absolute; inset:0; width:100%; height:100%; overflow:visible; pointer-events:none }
+  .folder.picked { border:2px solid #285779 }
+  .capture-marker { z-index:2 }
+  .has-photos { text-align:left; padding:0 4px 61px; line-height:16px }
+  .film-photo { position:absolute; overflow:hidden; text-align:center; background:#d5e6e1 }
+  .film-photo { height:44px; bottom:16px; transform:translateX(-50%); border-radius:3px }
+  .film-photo img { height:100%; width:100%; object-fit:contain; object-position:center bottom; display:block }
+  .film-photo.found img { opacity:.65 }
+  .film-photo::after { content:attr(data-caption); position:absolute; inset:auto 0 0;
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:10px/13px "Segoe UI",sans-serif;
+    color:white; background:#152a2dcc; padding:0 3px; opacity:var(--caption-opacity,1) }
+  .editing .film-photo { pointer-events:none; transition:opacity .1s }
+  .film-photo.magnified-elsewhere { opacity:0 }
+  .film-photo.focus-photo { transform-origin:center bottom; height:44px; width:60px; opacity:0; border-radius:3px; pointer-events:none;
+    transition:opacity .1s }
+  .film-photo.focus-photo.open { height:61px; opacity:1 }
+  @media(prefers-reduced-motion:no-preference) {
+    .editing .film-photo, .shoot:has(.focus-photo) .film-photo {
+      transition:width 95ms ease-out,height 95ms ease-out,opacity .1s }
+    .shoot:has(.focus-photo):not(:has(.focus-photo.open)) .film-photo:not(.focus-photo) {
+      transition:left .12s ease-out,width .12s ease-out,height .12s ease-out,opacity .1s }
+  }
+  .focus-photo img { object-fit:contain }
+  .unavailable::before { content:"No preview"; font-size:10px; color:#40544f }
+  .unavailable img { display:none }
+  .split-source { overflow:visible; color:transparent; outline-color:transparent !important }
+  .split-piece { position:absolute; z-index:2; height:78px; box-sizing:border-box; overflow:hidden; white-space:nowrap;
+    text-overflow:ellipsis; padding:1px 4px; font:13px "Segoe UI",system-ui,sans-serif;
+    border:1px solid #54887b; pointer-events:auto; color:#243c3a }
+  .split-piece span { background:#e2efebeb; padding:0 2px }
+  .split-piece.later-piece { text-align:right }
+  .split-source .film-photo { transform:translate(-50%,var(--split-row,0px)) }
+  .split-piece.cut-edge { border-right:2px solid #165d55 }
+  .split-piece.later-piece.cut-edge { border-right-width:1px; border-right-color:#54887b; border-left:2px solid #165d55 }
+  .cut-edge::after { content:""; position:absolute; right:0; top:0; width:8px; height:9px;
+    background:#165d55; clip-path:polygon(0 0,100% 0,100% 100%) }
+  .later-piece.cut-edge::after { left:0; right:auto; transform:scaleX(-1) }
+  .edit-motion { position:absolute; inset:0; pointer-events:none; z-index:2 }
+  .edit-piece { position:absolute; height:78px; box-sizing:border-box; overflow:hidden; white-space:nowrap;
+    text-overflow:ellipsis; padding:1px 4px; font:13px "Segoe UI",system-ui,sans-serif; border:1px solid #54887b }
+  .edit-photo { transform:none; bottom:auto; pointer-events:none }
+  .shoot.settling { opacity:var(--arrived,0) }
+  .shoot.settling .film-photo { visibility:hidden }
+  .shoot { user-select:none }
+  @media(prefers-reduced-motion:reduce) { .shoot,.shoot.merge-member::before,.editing .film-photo,.film-photo.focus-photo {transition:none} }
   #scanMessage { margin:7px 0 12px }
   #charts { border-top:1px solid #bdcbcc; padding-top:8px }
   #map { height:clamp(170px, 32vh, 440px) }
@@ -16,10 +71,15 @@
   #reviewMenu { position:fixed; z-index:5; padding:4px; border:1px solid #97a6ab; border-radius:4px;
     background:white; box-shadow:0 3px 12px #20343b30; max-height:95vh; overflow:auto }
   #reviewMenu button { display:block; width:100%; text-align:left; border:0 }
+  #renameDialog { width:min(23rem,90vw); border:1px solid #97a6ab; border-radius:6px }
+  #renameDialog label { display:grid; gap:4px }
+  #shootName { width:100%; padding:5px; font:inherit }
+  #renameError:empty { display:none }
+  #renameError { color:#973a28 }
   #reviewDialog { width:min(38rem,85vw); max-height:85vh; overflow:auto; border:1px solid #97a6ab; border-radius:6px }
   #reviewDialog select, #reviewDialog input { width:100%; font:inherit; box-sizing:border-box }
   #reviewDialog img { display:block; max-width:100%; max-height:30vh; margin:8px auto }
-  #reviewDialog footer { display:flex; justify-content:flex-end; gap:8px; margin-top:12px }
+  dialog footer { display:flex; justify-content:flex-end; gap:8px; margin-top:12px }
   #paging { display:flex; align-items:center; gap:8px }
   #files { display:grid; grid-template-columns:repeat(auto-fill,minmax(145px,1fr)); gap:8px;
     padding:0; list-style:none }
@@ -43,6 +103,14 @@
 <p id="scanMessage" role="status">Opening the preview…</p>
 <!-- gallery -->
 <div id="reviewMenu" role="menu" aria-label="Review actions" hidden></div>
+<dialog id="renameDialog" aria-labelledby="renameTitle">
+  <form id="renameForm">
+    <h2 id="renameTitle">Rename shoot</h2>
+    <label>Shoot name <input id="shootName" maxlength="160" required></label>
+    <p id="renameError" role="alert"></p>
+    <footer><button id="cancelRename" type="button">Cancel</button> <button>Rename</button></footer>
+  </form>
+</dialog>
 <dialog id="reviewDialog" aria-labelledby="dialogTitle">
   <h2 id="dialogTitle"></h2>
   <label id="filesLabel" for="dialogFiles">Files</label>
@@ -55,6 +123,10 @@
   <p id="dialogError" role="alert"></p>
   <footer><button id="dialogCancel">Close</button><button id="dialogApply">Apply</button></footer>
 </dialog>
+<div role="group" aria-label="Shoot edit history">
+  <button id="undo" aria-label="Undo shoot edit" title="Ctrl / ⌘ + Z to undo" disabled>↶</button>
+  <button id="redo" aria-label="Redo shoot edit" title="Ctrl / ⌘ + Shift + Z to redo" disabled>↷</button>
+</div>
 <section id="gallery" aria-labelledby="galleryTitle">
   <div class="section-title"><h2 id="galleryTitle">Source files</h2>
     <div id="paging" hidden>
@@ -99,6 +171,10 @@ document.addEventListener("carddesk-menu",async ({detail:d})=>{
     if (!busy && revision>0 && d.key) a=await api.actions(revision,d.key,d.capture);
   } catch { return; }
   if (request!==menuRequest || revision!==version) return;
+  if (d.shortcut) {
+    if (a[d.shortcut] && !(d.multiple && d.shortcut==="split")) d.beginEdit(d.shortcut,a.shoot,d.key===a.shoot?d.capture:null,a.splitName);
+    return;
+  }
   menu.replaceChildren();
   function add(label,enabled,fn) {
     const b=document.createElement("button");
@@ -106,8 +182,14 @@ document.addEventListener("carddesk-menu",async ({detail:d})=>{
     b.onclick=()=>{dismissMenu(); fn();}; menu.append(b);
   }
   if (d.actions) {
-    for (const [id,label] of [["source","Browse source files…"],["rename","Change folder…"],["split","Split shoot…"],["destination","Browse destination folder…"]]) {
+    add("Rename shoot…",a.rename && !d.multiple,()=>d.rename(a.shoot));
+    menu.lastChild.title=(/Mac/.test(navigator.platform)?"Return":"F2")+" to rename";
+    for (const [id,label] of [["source","Browse source files…"],["rename","Change folder…"],["destination","Browse destination folder…"]]) {
       if (id!=="destination" || a.destination) add(label,a[id],()=>openDialog(revision,d,id));
+    }
+    for (const [id,label] of [["split","Split shoot"],["merge","Merge shoots"]]) {
+      add(label,a[id] && !(id==="split" && d.multiple),()=>d.beginEdit(id,a.shoot,d.key===a.shoot?d.capture:null,a.splitName));
+      menu.lastChild.title=id==="split"?"Alt + S to split":"Alt + M to merge";
     }
     if (d.view==="timeline") add("Show in plan",a.plan,()=>d.reveal(a.plan));
   }
@@ -119,12 +201,60 @@ document.addEventListener("carddesk-menu",async ({detail:d})=>{
   menu.style.top=Math.max(0,Math.min(d.y,innerHeight-menu.offsetHeight))+"px";
   menu.querySelector("button:enabled")?.focus({preventScroll:true});
 });
+const renameDialog=el("renameDialog"), nameField=el("shootName");
+let renameTarget=null;
+document.addEventListener("carddesk-rename",({detail})=>{
+  if (!api || busy || version<=0 || renameDialog.open) return;
+  renameTarget={...detail,version};
+  nameField.value=detail.name;
+  el("renameError").textContent="";
+  renameDialog.showModal(); nameField.focus(); nameField.select();
+});
+el("cancelRename").onclick=()=>renameDialog.close();
+el("renameForm").onsubmit=async event=>{
+  event.preventDefault();
+  const target=renameTarget;
+  if (!target || applying || version!==target.version) return;
+  applying=true;
+  try {
+    const state=await api.apply_edit(version,"shoot_name",target.key,0,nameField.value);
+    const key=state.selection;
+    renameDialog.close(); render(state,key);
+    document.querySelector('[data-key="'+key+'"]')?.focus({preventScroll:true});
+  } catch (error) {
+    el("renameError").textContent=error.message || String(error);
+    nameField.focus();
+  } finally { applying=false; }
+};
+let applying=false;
+async function applyPlan(command,finish) {
+  if (applying || busy) {finish?.();return;}
+  applying=true;
+  const revision=version;
+  try {
+    const state=await command(revision);
+    render(state,state.selection);
+    el("timeline").focus({preventScroll:true});
+  } catch (error) {
+    el("scanMessage").textContent=error.message || String(error);
+  } finally { applying=false; finish?.(); }
+}
+document.addEventListener("carddesk-edit",({detail:d})=>applyPlan(rev=>api.apply_edit(rev,d.action,d.target,0,d.action==="merge"?d.keys:null,d.cut),d.finish));
+for (const key of ["undo","redo"]) el(key).onclick=()=>applyPlan(rev=>api.apply_edit(rev,key));
+document.addEventListener("keydown",e=>{
+  if (!e.target.closest?.("#charts,#undo,#redo") || !(e.ctrlKey||e.metaKey)) return;
+  const key=e.key.toLowerCase();
+  if (key==="z" || key==="y") {
+    e.preventDefault();
+    el(key==="y"||e.shiftKey?"redo":"undo").click();
+  }
+});
 async function openDialog(revision,d,action) {
   const request=menuRequest;
   try {
     const data=await api.dialog(revision,d.key,d.capture,action);
     if (revision!==version || request!==menuRequest) return;
-    const editing=action==="rename" || action==="split";
+    const editing=action==="rename";
     editTarget={revision,d,action,data};
     el("dialogTitle").textContent=action==="destination"?"Destination folder · "+data.title:data.title;
     const files=document.createDocumentFragment();
@@ -132,13 +262,14 @@ async function openDialog(revision,d,action) {
     el("dialogFiles").replaceChildren(files);
     el("dialogFiles").selectedIndex=data.selected;
     el("editScope").hidden=el("folderField").hidden=el("dialogApply").hidden=!editing;
-    el("dialogApply").textContent=action==="split"?"Split shoot":"Apply to selected files";
+    el("dialogApply").textContent="Apply to selected files";
     el("dialogCancel").textContent=editing?"Cancel":"Close";
     el("folderName").value=action==="rename"?data.name:"";
     el("folderChoices").replaceChildren(...data.choices.map(n=>new Option(n,n)));
     el("dialogError").textContent="";
     dialog.showModal();
-    (action==="rename"?el("folderName"):el("dialogFiles")).focus();
+    (editing?el("folderName"):el("dialogFiles")).focus();
+    if (editing) el("folderName").select();
     el("dialogFiles").onchange();
   } catch (error) { el("scanMessage").textContent=error.message || String(error); }
 }
@@ -148,7 +279,6 @@ el("dialogFiles").onchange=async ()=>{
   img.hidden=true;
   el("dialogStatus").textContent=row?.status || "No files in this folder.";
   if (!row) return;
-  if (action==="split" && !el("folderName").value) el("folderName").value=row.status.slice(0,10)+"-";
   try {
     const uri=await api.dialog_photo(revision,data.token,index);
     if (seq===photoRequest) {
@@ -167,10 +297,10 @@ el("dialogApply").onclick=async ()=>{
   const {revision,d,action}=editTarget;
   el("dialogApply").disabled=true;
   try {
-    const key=await api.edit(revision,d.key,d.capture,action,el("folderName").value,el("dialogFiles").selectedIndex);
-    const state=await api.state(revision);
+    const state=await api.apply_edit(revision,action,d.key,d.capture,el("folderName").value,el("dialogFiles").selectedIndex);
+    const key=state.selection;
     dialog.close(); render(state,key);
-    document.querySelector('[data-key="'+key+'"]')?.focus();
+    document.querySelector('[data-key="'+key+'"]')?.focus({preventScroll:true});
   } catch (error) {el("dialogError").textContent=error.message || String(error);}
   finally {el("dialogApply").disabled=false;}
 };
@@ -247,6 +377,8 @@ for (const [id, step] of [["previous",-1], ["next",1]])
   el(id).onclick = () => selected && showFiles(selected.key, selected.label, page+step);
 
 function render(state,preferred=null) {
+  if (state.version<version) return;
+  for (const key of ["undo","redo"]) el(key).disabled=state.busy || !state[key];
   el("classic").hidden = !state.switchable;
   const started = !busy && state.busy;
   const returnToScan = busy && !state.busy && (document.activeElement === el("cancelScan") || state.message === "Scan cancelled.");
@@ -270,12 +402,13 @@ function render(state,preferred=null) {
   if (version === state.version) return;
   dismissMenu(false);
   if (dialog.open) dialog.close();
+  if (renameDialog.open) renameDialog.close();
   version = state.version;
   if (version === 0) return; // The bundled sample is available before the first scan.
   const selection = preferred || state.remap?.[selected?.key] || null;
   const chartFocus = el("charts").contains(document.activeElement);
   showFiles(null, "");
-  document.dispatchEvent(new CustomEvent("carddesk-scene", {detail:{scene:state.scene, selection}}));
+  document.dispatchEvent(new CustomEvent("carddesk-scene", {detail:{scene:state.scene, selection, edit:"selection" in state}}));
   if (chartFocus || (focusResults && document.activeElement === document.body && (state.scene?.captures || !busy))) {
     const target = selection && el("charts").querySelector('[data-key="'+selection+'"]');
     (target || (state.scene?.captures ? el("map") : el("scan"))).focus({preventScroll:true});

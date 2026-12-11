@@ -25,7 +25,8 @@ from filmstrip import CaptureTimeline, FilmstripFlow, bind_context_menu
 from timeline_navigation import TimelinePanes
 from updates import Updates
 from intake_settings import Layout, Preferences, device, inside
-from review import attach_hint, Timeline, combine_shoots, folder_list, merge_groups, exif_labels, outside_scan
+from shoot_editor import ShootEditor
+from review import attach_hint, Timeline, PlanHistory, folder_list, merge_groups, exif_labels, outside_scan
 from folder_map import FolderFlowView, FolderMap
 from file_browser import FileBrowser
 from dataclasses import replace
@@ -606,6 +607,7 @@ class Desk:
     def __init__(self,root,switch=None,allow_updates=True):
         self.root=root
         self.events=queue.Queue()
+        self.history = PlanHistory()
         self.groups=[]
         self.items=[]
         self.busy=False
@@ -954,6 +956,7 @@ class Desk:
         self.status.set("Cache cleared. The next scan may take longer.")
 
     def clear(self):
+        self.history = PlanHistory()
         self.groups=[]
         self.items=[]
         self.ignored=[]
@@ -1122,6 +1125,7 @@ class Desk:
 
     def scanned(self,result):
         self.items,self.ignored,self.excluded,self.destinations=result
+        self.history = PlanHistory()
         self.groups = shoot_groups(self.items, self.destinations)
         stage=inside(Path(self.brick.get()),self.prefs.layout.staging)
         self.folder_panel.configure(text=str(stage))
@@ -1265,12 +1269,14 @@ class Desk:
         field.pack(padx=18,pady=6)
         field.focus_set()
         field.icursor("end")
+        field.selection_range(0,"end")
         def save(*_):
             try: new=folder_name(field.get())
             except ValueError as error:
                 messagebox.showerror("Folder name",str(error),parent=win)
                 return
             if new!=name:
+                self.history.record(self.groups,name)
                 if len(subset)!=len(g):
                     moved={x.path for x in subset}
                     self.groups[i]=(name,[x for x in g if x.path not in moved])
@@ -1373,6 +1379,8 @@ class CardDesk(Desk):
 
     def __init__(self, root, switch=None, allow_updates=True):
         super().__init__(root, switch, allow_updates)
+        self.editor = ShootEditor(self)
+        self.rename_key = "Return" if root.tk.call("tk","windowingsystem")=="aqua" else "F2"
         self.timeline.desk = self
         self.timeline.flow = self.folder_flow
         self.folder_flow.timeline = self.timeline
@@ -1380,8 +1388,10 @@ class CardDesk(Desk):
         bind_context_menu(self.folder_flow.canvas,self.map_menu)
         self.timeline.plan_button.configure(state="disabled")
         self.browse_source_btn.configure(command=self.browse_selection)
-        self.edit_buttons[1].configure(command=self.split_selection)
+        self.edit_buttons[1].configure(text="Split shoot",command=self.split_selection)
         t=self.timeline
+        t.plot.bind(f"<{self.rename_key}>",self.timeline_rename)
+        self.folder_flow.canvas.bind(f"<{self.rename_key}>",lambda _: self.rename_shoot())
         t.action_bar.pack_forget()
         for button,label in ((t.zoom_buttons["Zoom in"],"+"),(t.zoom_buttons["Zoom out"],"−"),
                              (t.file_steps[0],"‹"),(t.file_steps[1],"›")):
@@ -1389,12 +1399,33 @@ class CardDesk(Desk):
         t.zoom_selection.pack_forget()
         menu_button=ttk.Menubutton(t.toolbar,text="Shoot actions")
         menu_button.pack(side="right",padx=3)
+        toggle = "⌘" if sys.platform=="darwin" else "Ctrl"
+        attach_hint(menu_button,f"Shift-click to select a range. {toggle}-click to select individual shoots.")
         self.browse_source_btn.configure(text="Browse source files…")
         self.edit_buttons[2].configure(text="Browse destination folder…")
         self.action_menu=self.review_menu(menu_button,"timeline",include_actions=True)
         menu_button.configure(menu=self.action_menu)
-        self.merge_button = ttk.Button(t.toolbar,text="Merge shoots…",command=self.merge_shoots,state="disabled")
-        t.plot.bind("<Alt-m>",lambda _: self.merge_button.invoke())
+        self.merge_button = ttk.Button(t.toolbar,text="Merge shoots",command=lambda:self.editor.start("merge"),state="disabled")
+        self.history_buttons = []
+        mod = "Command" if sys.platform=="darwin" else "Control"
+        mod_label = "⌘" if sys.platform=="darwin" else "Ctrl"
+        for redo,icon,label,key in ((False,"↶","undo","z"),(True,"↷","redo","Shift-Z")):
+            cmd = lambda r=redo:self.restore_edit(r)
+            button = ttk.Button(self.bottom_hint.master,text=icon,width=3,command=cmd,state="disabled")
+            button.pack(side="right",before=self.bottom_hint)
+            self.history_buttons.append(button)
+            attach_hint(button,f"{mod_label} + {'Shift + Z' if redo else 'Z'} to {label}")
+            def history_key(event,action=cmd):
+                in_review = str(event.widget).startswith(str(t.master)+".")
+                if in_review or event.widget in self.history_buttons:
+                    action()
+                    return "break"
+            self.root.bind(f"<{mod}-{key}>",history_key,add="+")
+            if redo and sys.platform!="darwin":
+                self.root.bind("<Control-y>",history_key,add="+")
+        for widget in (t.plot,menu_button,self.folder_flow.canvas):
+            widget.bind("<Alt-m>",lambda _:self.merge_button.invoke())
+            widget.bind("<Alt-s>",lambda _:self.edit_buttons[1].invoke())
         self.timeline_background=self.review_menu(t.plot,"timeline",include_actions=False)
         self.map_actions=self.review_menu(self.folder_flow,"map",include_actions=True)
         self.map_background=self.review_menu(self.folder_flow,"map",include_actions=False)
@@ -1412,9 +1443,13 @@ class CardDesk(Desk):
             menu.delete(0,"end")
             def add_button(button,label=None):
                 menu.add_command(label=label or button.cget("text"),command=button.invoke,
+                                 accelerator=({self.merge_button:"Alt + M",
+                                               self.edit_buttons[1]:"Alt + S"}.get(button,"")),
                                  state="disabled" if self.busy or button.instate(["disabled"]) else "normal")
             t=self.timeline
             if include_actions:
+                menu.add_command(label="Rename shoot…",accelerator=self.rename_key,command=self.rename_shoot,
+                                 state="normal" if self.can_rename_shoot() else "disabled")
                 for button in (self.browse_source_btn,self.edit_buttons[0],self.edit_buttons[1],self.merge_button):
                     add_button(button)
                 if self.map and self.map.destination in self.destinations:
@@ -1435,17 +1470,56 @@ class CardDesk(Desk):
         menu.configure(postcommand=populate)
         return menu
 
+    def can_rename_shoot(self):
+        return (self.map and not self.busy and not self.editor.mode and len(self.editor.selected)<=1
+                and not self.edit_buttons[0].instate(["disabled"]))
+
+    def rename_shoot(self):
+        if not self.can_rename_shoot():
+            return "break"
+        i = self.selected()
+        name = self.groups[i][0]
+        proposed = name
+        while True:
+            proposed = simpledialog.askstring("Rename shoot","Shoot name",initialvalue=proposed,parent=self.root)
+            if proposed is None:
+                return "break"
+            try:
+                new = folder_name(proposed)
+                if new==name:
+                    return "break"
+                self.map.check_rename(name,new)
+            except ValueError as error:
+                messagebox.showerror("Rename shoot",str(error),parent=self.root)
+                continue
+            self.history.record(self.groups,name)
+            self.assign(i,new)
+            self.folder_flow.nodes["destination",new][0].focus_set()
+            return "break"
+
+    def timeline_rename(self,event):
+        t = self.timeline
+        if t.selected and not self.editor.mode and len(self.editor.selected)<=1 and self.map.incoming[self.map.destination]:
+            self.rename_shoot()
+        elif event.keysym=="Return":
+            t.action(t.inspect)
+        return "break"
+
     def timeline_menu(self,event):
         if self.busy:
             return "break"
         t=self.timeline
+        if self.editor.mode:
+            self.editor.cancel()
+            return "break"
         selected=bool(t.selected)
         if event.type != tk.EventType.KeyPress:
             selected=False
             if t.layer.get() in t.shoot_views:
                 hit=t.hit(event)
                 if hit:
-                    t.select_file(t.pointed_file(event,hit[1]))
+                    if t.routes[hit[2][0]][1] not in self.editor.selected:
+                        t.select_file(t.pointed_file(event,hit[1]))
                     selected=True
             elif t.ranges:
                 row=int(t.plot.canvasy(event.y)//t.row_height)
@@ -1460,12 +1534,15 @@ class CardDesk(Desk):
         return self.post_review_menu(event,self.action_menu if selected else self.timeline_background)
 
     def map_menu(self,event,target=None):
+        if self.editor.mode:
+            self.editor.cancel()
+            return "break"
         if self.busy:
             return "break"
         flow=self.folder_flow
         if target is None and event.type != tk.EventType.KeyPress:
             target=flow.hit_targets.get(flow.hit_item(event))
-        if target:
+        if target and not (target[1] in self.editor.selected and (target[0]=="destination" or len(target)==3 and target[2]=="copy")):
             if len(target)==3:
                 self.choose_flow(*target)
             else:
@@ -1498,7 +1575,12 @@ class CardDesk(Desk):
         self.root.minsize(min(self.root.winfo_screenwidth(),t.toolbar.winfo_reqwidth()+60),
                           outside+chrome+plan_min+88)
 
+    def refresh(self):
+        self.editor.reset()
+        super().refresh()
+
     def update_selection(self):
+        self.editor.reset()
         self.timeline.selected = None
         self.folder_flow.timeline_selection.clear()
         super().update_selection()
@@ -1508,16 +1590,16 @@ class CardDesk(Desk):
     def update_review_actions(self):
         t = self.timeline
         paths = self.map.paths()
-        self.merge_button.configure(state="normal" if len(self.groups)>1 and self.map.destination in self.map.incoming and self.map.band!="found" else "disabled")
+        self.merge_button.configure(state="normal" if len(self.groups)>1 and not self.edit_buttons[0].instate(["disabled"]) else "disabled")
         can_browse = bool(t.selected or paths)
         self.browse_source_btn.configure(state="normal" if can_browse else "disabled")
         self.timeline.plan_button.configure(state="normal" if t.selected else "disabled")
         self.edit_buttons[1].configure(state="normal" if not self.edit_buttons[0].instate(["disabled"])
-                                       and self.map.incoming[self.map.destination]>1 else "disabled")
+                                       and len(self.editor.selected)<=1 and self.map.incoming[self.map.destination]>1 else "disabled")
         if t.selected:
             t.zoom_selection.configure(state="normal")
-            if self.items[t.current].match:
-                self.edit_buttons[1].configure(state="disabled")
+        for button,stack in zip(self.history_buttons,(self.history.undo,self.history.redo)):
+            button.configure(state="normal" if stack and not self.busy else "disabled")
 
     def browse_selection(self):
         if self.busy:
@@ -1531,59 +1613,22 @@ class CardDesk(Desk):
             rows = [(x.path,x.match or str(x.when)) for x in self.items if x.path in paths]
             FileBrowser(self.root,self.map.destination,rows)
 
-    def merge_shoots(self):
-        target = self.selected()
-        if target is None or self.merge_button.instate(["disabled"]):
-            return
-        name = self.groups[target][0]
-        others = [i for i in range(len(self.groups)) if i != target]
-        win = tk.Toplevel(self.root)
-        win.title("Merge shoots")
-        win.transient(self.root)
-        win.grab_set()
-        panel = ttk.Frame(win,padding=12)
-        panel.pack(fill="both",expand=True)
-        ttk.Label(panel,text=f"Choose shoots to merge into {name}.",wraplength=420).pack(anchor="w")
-        ttk.Label(panel,text="Shift-click for a range. Ctrl-click to select individual shoots.").pack(anchor="w",pady=(2,8))
-        rows = ttk.Frame(panel)
-        rows.pack(fill="both",expand=True)
-        choices = tk.Listbox(rows,width=48,height=min(12,len(others)),selectmode="extended",exportselection=False)
-        scroll = ttk.Scrollbar(rows,command=choices.yview)
-        scroll.pack(side="right",fill="y")
-        choices.configure(yscrollcommand=scroll.set)
-        choices.pack(fill="both",expand=True)
-        choices.insert("end",*(self.groups[i][0] for i in others))
-        choices.activate(0)
-        def close():
-            win.destroy()
-            self.timeline.plot.focus_set()
-        def apply():
-            picked = {others[i] for i in choices.curselection()}
-            if not picked:
-                return
-            merged = combine_shoots(self.groups,target,picked)
-            self.refresh()
-            self.select_group(merged)
-            close()
-        actions = ttk.Frame(panel)
-        actions.pack(anchor="e",pady=(8,0))
-        ttk.Button(actions,text="Cancel",command=close).pack(side="left",padx=4)
-        merge = ttk.Button(actions,text="Merge shoots",command=apply,state="disabled")
-        merge.pack(side="left")
-        choices.bind("<<ListboxSelect>>",lambda _: merge.state(["!disabled" if choices.curselection() else "disabled"]))
-        choices.bind("<Return>",lambda _: merge.invoke())
-        win.bind("<Escape>",lambda _: close())
-        win.protocol("WM_DELETE_WINDOW",close)
-        choices.focus_set()
-
-    def split_selection(self):
+    def restore_edit(self,redo=False):
         if self.busy:
             return
-        t = self.timeline
-        if t.selected and not self.items[t.current].match:
-            self.split_at(self.items[t.current])
-        else:
-            self.split()
+        snapshot = self.history.restore(self.groups,self.map.destination if self.map else None,redo)
+        if snapshot:
+            before = self.editor.capture_layout()
+            self.groups,name = snapshot
+            self.refresh()
+            i = next((j for j,(n,_) in enumerate(self.groups) if n==name),None)
+            if i is not None:
+                self.select_group(i)
+            self.editor.settle(before)
+            self.timeline.plot.focus_set()
+
+    def split_selection(self):
+        self.editor.start("split")
 
     def browse_item(self, item):
         timeline = self.timeline
