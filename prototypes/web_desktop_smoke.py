@@ -157,6 +157,26 @@ def run_smoke(api_type, create_window, engine):
                     cleared = phase_ratio(1)
                     print(f"Upper/lower copy travel ratio on hover {hover:.2f}, selection {selected:.2f}, cleared {cleared:.2f}",flush=True)
                 print("Ribbon motion (two copy bands around one found band), full and dim:",bright,dim,flush=True)
+                # Two differently coloured bands cross at the midpoint. Select the
+                # rear band at the left end and sample the front band at the crossing.
+                js("""window.crossScene={...flowScene,routes:[
+                    {src:0,dst:0,kind:'found',files:1,color:'#ff0000',left:0,right:32,lh:32,rh:32},
+                    {src:0,dst:0,kind:'found',files:1,color:'#0000ff',left:32,right:0,lh:32,rh:32}]};
+                    document.dispatchEvent(new CustomEvent('carddesk-scene',{detail:{scene:crossScene}}));
+                    window.crossPixel=()=>{
+                      const m=document.querySelector('#map'),c=document.querySelector('#scene'),g=c.getContext('webgl2');
+                      const r=m.getBoundingClientRect(),v=c.getBoundingClientRect(),p=new Uint8Array(4);
+                      m.dispatchEvent(new Event('scroll'));
+                      requestAnimationFrame(()=>{g.readPixels((r.left+m.clientLeft+m.clientWidth*.5-v.left)*devicePixelRatio,
+                        c.height-(r.top+m.clientTop+61-v.top)*devicePixelRatio,1,1,g.RGBA,g.UNSIGNED_BYTE,p);
+                        window.crossColor=[...p];});
+                    };crossPixel()""")
+                before=until("window.crossColor")
+                js("""const m=document.querySelector('#map'),r=m.getBoundingClientRect();
+                    m.dispatchEvent(new MouseEvent('click',{detail:1,bubbles:true,clientX:r.left+70,clientY:r.top+45}));
+                    window.crossColor=null;setTimeout(crossPixel,250);""")
+                after=until("window.crossColor")
+                assert before[2]>before[0] and after[0]>after[2],(before,after)
                 from timeline_navigation import ruler
                 first=datetime(2026,11,1,1,59,53,tzinfo=timezone.utc)
                 for duration in (12,86400,86400*1100):
@@ -211,9 +231,15 @@ def run_smoke(api_type, create_window, engine):
                 js("""
                     const t = document.querySelector('#timeline');
                     t.focus();
-                    for (const key of ['ArrowRight','Enter']) t.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true}));
+                    t.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
                 """)
                 until("document.querySelector('.shoot[aria-pressed=true]') && document.querySelector('#files img')?.naturalWidth")
+                assert js("document.querySelector('#previousFile').disabled")
+                js("""document.querySelector('#timeline').dispatchEvent(new KeyboardEvent('keydown',
+                    {key:'ArrowRight',altKey:true,bubbles:true}));""")
+                until("!document.querySelector('#previousFile').disabled && document.querySelector('#status').textContent.includes('0001.jpg')")
+                js("document.querySelector('#previousFile').click()")
+                until("document.querySelector('#previousFile').disabled")
                 print("Thumbnail visible during scan:", js("window.earlyPhotos"), flush=True)
                 js("""
                     const timeline = document.querySelector('#timeline');
@@ -599,7 +625,7 @@ def run_smoke(api_type, create_window, engine):
                 until("document.querySelector('#reviewDialog').open && document.querySelector('#dialogFiles').length===1")
                 js("document.querySelector('#dialogCancel').click()")
                 js("""const b=document.querySelector('.source'); b.focus();
-                    for(let i=0;i<20 && !document.querySelector('#status').textContent.includes('unsupported');i++)
+                    for(let i=0;i<20 && document.querySelector('#status').textContent!=='1 unsupported';i++)
                         b.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
                     b.dispatchEvent(new KeyboardEvent('keydown',{key:'F10',shiftKey:true,bubbles:true}));""")
                 until("!document.querySelector('#reviewMenu').hidden")
@@ -662,6 +688,17 @@ def run_smoke(api_type, create_window, engine):
                 assert any(p.read_bytes()==original.read_bytes() for p in folder.rglob("*.jpg"))
                 scan_for_import()
                 until("document.querySelector('#scanMessage').textContent.includes('0 to copy')")
+                js("document.querySelector('.source').click();document.querySelector('.destination').click()")
+                until("document.querySelectorAll('.folder[aria-pressed=true]').length===2")
+                js("document.querySelector('.source').click()")
+                assert js("document.querySelector('.destination').getAttribute('aria-pressed')==='true' && document.querySelector('.source').getAttribute('aria-pressed')==='false'")
+                js("""window.oldCanvas=document.querySelector('#scene');
+                    document.querySelector('#map').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+                    document.querySelector('.source').click();
+                    const loss=oldCanvas.getContext('webgl2').getExtension('WEBGL_lose_context');
+                    oldCanvas.addEventListener('webglcontextlost',()=>setTimeout(()=>loss.restoreContext(),100),{once:true});
+                    loss.loseContext();""")
+                until("oldCanvas!==document.querySelector('#scene') && document.querySelector('.source[aria-pressed=true]')")
                 js("document.querySelector('#settingsButton').click()")
                 until("document.querySelector('#settingsDialog').open")
                 with patch.object(sys.modules[api_type.__module__],"open_local") as opened:

@@ -87,6 +87,10 @@ class WebReview:
                 self.members[self.keys["destination", dest]].append(i)
             if route in route_ids:
                 self.members[self.keys[route]].append(i)
+                pair = source, dest, None
+                if pair not in self.keys:
+                    self._register(f"pair-{indices['source'][source]}-{indices['destination'][dest]}",pair)
+                self.members[self.keys[pair]].append(i)
             elif dest is None:
                 self.members[self.keys[source,None,"unlinked"]].append(i)
         for source,rows in model.rows.items():
@@ -94,7 +98,21 @@ class WebReview:
                 if status == "Unsupported file type":
                     self.extra_paths[self.keys["source",source]].append(path)
                     self.extra_paths[self.keys[source,None,"unsupported"]].append(path)
-        self.scene = dict(folders=folders, routes=[r for _, r in routes], ends=ends, shoots=shoots,
+        for n, source in enumerate(model.sources):
+            folders["source"][n]["caption"] = (f"{sum(model.flows.get(source, {}).values()):,} to copy · "
+                f"{model.found[source]:,} already found · {model.unsupported[source]:,} unsupported"
+                if source not in model.excluded else "Outside scan")
+        for n, dest in enumerate(model.destinations):
+            caption = f"{model.existing.get(dest, 0):,} existing · {model.incoming[dest]:,} incoming"
+            members = self.members[self.keys["destination", dest]]
+            incoming = [self.items[i] for i in members if not self.items[i].match]
+            if incoming:
+                caption += (f" · {incoming[0].when} – {incoming[-1].when}"
+                            f" · {sum(item.size for item in incoming)/2**30:.2f} GiB planned")
+            folders["destination"][n]["caption"] = caption
+        self.scene = dict(folders=folders, routes=[r for _, r in routes], ends=ends, shoots=shoots, staging=model.staging,
+                          paths=previous.scene["paths"] if previous else [str(item.path.relative_to(model.root)) for item in self.items],
+                          matches=previous.scene["matches"] if previous else [str(item.match or "") for item in self.items],
                           start=first.isoformat() + "Z" if first else None,
                           seconds=max(1, (self.items[-1].when - first).total_seconds()) if first else 1,
                           captures=len(self.items))

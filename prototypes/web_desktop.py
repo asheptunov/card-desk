@@ -518,6 +518,8 @@ class ReviewAPI:
             state = self.state(version)
             if "scene" in state:
                 # These IDs index the same scan. Capture names, times and copy/found status stay fixed.
+                for field in ("paths", "matches"):
+                    del state["scene"][field]
                 state["scene"]["shoots"] = [
                     {field:shoot[field] for field in ("name","dst","sources","routes","found","files")}
                     for shoot in self._review.scene["shoots"]]
@@ -544,7 +546,7 @@ def desktop_page():
     controls, gallery = shell.split("<!-- gallery -->")
     chart = chart.replace("<h1>Import preview</h1>", "<h2>Import preview</h2>")
     chart = chart.replace('<h2 id="timelineTitle">Capture timeline</h2>',
-                          '<h2 id="timelineTitle">Capture timeline</h2><label><input type="checkbox" id="showPhotos"> Show thumbnails</label><label title="Alt + E to toggle elapsed time"><input type="checkbox" id="elapsed" aria-keyshortcuts="Alt+E"> Elapsed time</label><button id="shootActions" aria-haspopup="menu" title="Shift-click to select a range. Ctrl-click to select individual shoots.">Shoot actions</button>')
+                          '<h2 id="timelineTitle">Capture timeline</h2><button id="previousFile" title="Alt + ← to select the previous file">Previous file</button><button id="nextFile" title="Alt + → to select the next file">Next file</button><label><input type="checkbox" id="showPhotos"> Show thumbnails</label><label title="Alt + E to toggle elapsed time"><input type="checkbox" id="elapsed" aria-keyshortcuts="Alt+E"> Elapsed time</label><button id="shootActions" aria-haspopup="menu" title="Shift-click to select a range. Ctrl-click to select individual shoots.">Shoot actions</button>')
     return chart.replace("<!-- desktop controls -->", controls).replace("<!-- desktop gallery -->", gallery)
 
 

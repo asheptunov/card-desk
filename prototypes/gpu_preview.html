@@ -20,7 +20,17 @@
   #timeline { height: 82px; overflow-x: hidden; overflow-y: auto; scrollbar-gutter: stable }
   #folders { position: relative }
   .folder { position: absolute; width: 34%; height: 24px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; border-radius: 0; padding: 1px 6px; background: transparent; font-size: 13px }
-  .source { left: .5% } .destination { right: .5% }
+  .source,.map-source { left: .5% } .destination,.map-destination { right: .5% }
+  .folder { display:flex; align-items:center }
+  .folder-path { overflow:hidden; text-overflow:ellipsis; direction:rtl; text-align:left }
+  .folder-summary { white-space:pre; flex:none }
+  .folder-frame,.end-count { position:absolute; width:34%; pointer-events:none }
+  .folder-frame { border:1px solid #9aa9ab }
+  .folder:hover + .folder-frame,.folder:focus-visible + .folder-frame,.folder[aria-pressed=true] + .folder-frame { border:2px solid #206586 }
+  .end-count { text-align:center; font-size:12px; line-height:16px; color:#182d32; text-shadow:0 0 3px white }
+  .map-columns { display:flex; justify-content:space-between; color:#465c63; font-size:13px }
+  #chartTip { position:fixed; z-index:4; pointer-events:none; padding:4px 8px; max-width:min(30rem,90vw);
+    background:#fff; border:1px solid #809096; border-radius:4px; font-size:13px; overflow-wrap:anywhere }
   .shoot { position: absolute; top: 7px; height: 78px; border: 0; border-radius: 0; background: transparent; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px }
   .capture-marker { position:absolute; height:12px; width:2px; background:#172f32; pointer-events:none }
   #times, #status, .help { color: #465c63; font-size: 13px }
@@ -40,7 +50,12 @@
   <p id="summary">6,000 sample captures · 12 source folders · 12 shoots</p>
   <div id="stage">
     <canvas id="scene" aria-hidden="true"></canvas>
-    <div class="section-title"><h2 id="mapTitle">Folder connections</h2><span class="help">Ctrl + wheel to zoom</span></div>
+    <div class="section-title"><h2 id="mapTitle">Folder connections</h2><div aria-label="Folder map zoom">
+      <button id="mapMinus" aria-label="Zoom out on the folder map" title="Ctrl + − to zoom out">−</button>
+      <button id="mapPlus" aria-label="Zoom in on the folder map" title="Ctrl + + to zoom in">+</button>
+      <button id="mapReset" title="Ctrl + 0 to reset map zoom">Reset</button>
+    </div></div>
+    <div class="map-columns"><span>Source folders</span><span id="destColumn">Destination folders</span></div>
     <div id="map" tabindex="0" role="group" aria-labelledby="mapTitle" aria-describedby="keys"><div id="folders"></div></div>
     <div class="section-title"><h2 id="timelineTitle">Capture timeline</h2><span class="help">Shift + wheel to pan</span></div>
     <div id="times" aria-label="Time ruler"></div>
@@ -49,6 +64,7 @@
     <div id="timeScroll" tabindex="0" role="scrollbar" aria-label="Pan capture timeline" aria-orientation="horizontal" aria-controls="timeline" aria-valuemin="0" aria-valuemax="100"><div></div></div>
   </div>
   <p id="status" role="status">Select a folder, ribbon or shoot.</p>
+  <div id="chartTip" aria-hidden="true" hidden></div>
   <p class="help" id="keys">← / → to browse ribbons or shoots · Enter to select · Esc to clear · Ctrl + / − to zoom · Ctrl + 0 to fit</p>
   <output id="report" aria-live="polite"></output>
   </section>
@@ -84,16 +100,19 @@ let showPhotos;
 const blankCharts = byId("charts").cloneNode(true);
 const snapshot = byId("snapshot");
 let chart = mountChart(snapshot ? JSON.parse(snapshot.textContent) : null);
+function rebuild(scene,selection,visible) {
+  chart?.dispose();
+  const charts=blankCharts.cloneNode(true);
+  byId("charts").replaceWith(charts);
+  charts.hidden=!visible;
+  chart=visible?mountChart(scene,selection):null;
+}
 document.addEventListener("carddesk-scene", ({detail}) => {
   if (detail.edit && chart?.update) {
     chart.update(detail.scene,detail.selection);
     return;
   }
-  chart?.dispose();
-  const charts = blankCharts.cloneNode(true);
-  byId("charts").replaceWith(charts);
-  charts.hidden = !detail.scene || !Object.values(detail.scene.folders).some(list=>list.length);
-  chart = charts.hidden ? null : mountChart(detail.scene, detail.selection);
+  rebuild(detail.scene,detail.selection,detail.scene && Object.values(detail.scene.folders).some(list=>list.length));
 });
 
 // Match the Classic ruler's camera wall-time origin, intervals and subdivisions.
@@ -231,6 +250,9 @@ function run(gl, scene, initialSelection) {
     uniform float ease,backdrop,bubbleFade;
     uniform vec4 timelineBounds;
     uniform vec3 grid;
+    uniform int selectedRibbon;
+    uniform vec4 selectedEdges;
+    uniform vec3 mapPosition;
     out vec4 pixel;
     void main() {
       ivec2 xy=ivec2(gl_FragCoord.xy);
@@ -254,6 +276,22 @@ function run(gl, scene, initialSelection) {
       c=mix(c,vec3(.19,.37,.42),hot*normal.a);
       if (parts.a==7) c=mix(normal.rgb,vec3(.80,.89,.90),hot);
       if (parts.a==8) c=mix(c,vec3(.965,.973,.973),bubbleFade);
+      if (selectedRibbon>=0 && item>selectedRibbon && (parts.a==0 || parts.a==3)) {
+        float x=(gl_FragCoord.x-mapPosition.x)/mapPosition.y;
+        if (x>.345 && x<.655) {
+          float lo=0.,hi=1.;
+          for (int i=0;i<12;i++) {
+            float t=(lo+hi)*.5;
+            if (.345+.31*(1.5*t-1.5*t*t+t*t*t)<x) lo=t; else hi=t;
+          }
+          float u=smoothstep(0.,1.,(lo+hi)*.5);
+          float y=mapPosition.z-gl_FragCoord.y;
+          float edge=min(y-mix(selectedEdges.x,selectedEdges.y,u),mix(selectedEdges.z,selectedEdges.w,u)-y);
+          int width=textureSize(colors,0).x;
+          vec3 reveal=texelFetch(colors,ivec2(selectedRibbon%width,selectedRibbon/width),0).rgb;
+          c=mix(c,reveal,.60*smoothstep(-.5,.5,edge));
+        }
+      }
       pixel=vec4(c,1.);
     }`);
   gl.useProgram(composite);
@@ -264,6 +302,7 @@ function run(gl, scene, initialSelection) {
   const uGrid=compositeUniform("grid"),uTimelineBounds=compositeUniform("timelineBounds");
   const uBubbleFade=compositeUniform("bubbleFade");
   const uBackdrop=compositeUniform("backdrop");
+  const uSelected=compositeUniform("selectedRibbon"),uEdges=compositeUniform("selectedEdges"),uMap=compositeUniform("mapPosition");
   // Each point uses the same two flat ends and cubic gutter as its copy ribbon.
   // Clip in the owner texture so a stream disappears behind the front ribbon.
   const mapFlow=link(`#version 300 es
@@ -309,17 +348,20 @@ function run(gl, scene, initialSelection) {
     precision highp float;
     precision highp int;
     uniform highp sampler2D owners;
+    uniform int selectedRibbon;
     flat in int owner;
     flat in float alpha,emphasis;
     out vec4 pixel;
     void main() {
       ivec4 id=ivec4(round(texelFetch(owners,ivec2(gl_FragCoord.xy),0)*255.));
-      if (id.a!=0 || id.r+(id.g<<8)+(id.b<<16)!=owner) discard;
+      int front=id.r+(id.g<<8)+(id.b<<16);
+      bool revealed=owner==selectedRibbon+1 && front>owner && (id.a==0 || id.a==3);
+      if (!revealed && (id.a!=0 || front!=owner)) discard;
       float edge=length(gl_PointCoord-.5)*2.;
-      pixel=vec4(mix(vec3(.965),vec3(1.),emphasis),alpha*(1.-smoothstep(.45,1.,edge)));
+      pixel=vec4(mix(vec3(.965),vec3(1.),emphasis),alpha*(revealed?.6:1.)*(1.-smoothstep(.45,1.,edge)));
     }`);
   gl.useProgram(mapFlow);
-  const flowUniform=Object.fromEntries(["flowTimes","scale","zoom","scroll","height","ease","owners","weights"]
+  const flowUniform=Object.fromEntries(["flowTimes","scale","zoom","scroll","height","ease","owners","weights","selectedRibbon"]
     .map(name=>[name,gl.getUniformLocation(mapFlow,name)]));
   gl.uniform1i(flowUniform.weights,1);gl.uniform1i(flowUniform.owners,3);
   const flowVao=gl.createVertexArray(),flowBuffer=gl.createBuffer();
@@ -449,10 +491,16 @@ function run(gl, scene, initialSelection) {
   marker.className="capture-marker"; marker.hidden=true; marker.setAttribute("aria-hidden","true");
   timeline.append(marker);
   let activeCapture=0;
+  let orderedFiles=[];
   let keyboardTarget=null;
   function markCapture() {
     const shoot=chosen?.startsWith("shoot-") && shoots[Number(chosen.slice(6))];
     const when=shoot && shoot.times[activeCapture];
+    const current=shoot?.files?.[activeCapture];
+    if (byId("previousFile")) {
+      byId("previousFile").disabled=!orderedFiles.length || current===0;
+      byId("nextFile").disabled=!orderedFiles.length || current===orderedFiles.length-1;
+    }
     marker.hidden=!shoot || when===undefined || when<offset || when>offset+span;
     if (!marker.hidden) {
       marker.style.left=(100*(when-offset)/span)+"%";
@@ -474,13 +522,28 @@ function run(gl, scene, initialSelection) {
   function buildLabels() {
     folderButtons.length=0;
     byId("folders").replaceChildren();
+    byId("destColumn").textContent=scene?.staging?"Destination · "+scene.staging:"Destination folders";
     for (const [side,list] of Object.entries(folders)) {
       let sum=0;
       list.forEach((f,i)=>{
         f.fixed=gap+i*(header+gap); f.bands=sum; sum+=f.height;
         f.button=makeButton(byId("folders"),"folder "+side,f.name+" · "+f.summary,side+"-"+i);
+        const path=document.createElement("span"), name=document.createElement("bdi"), summary=document.createElement("span");
+        path.className="folder-path"; name.textContent=f.name; path.append(name);
+        summary.className="folder-summary"; summary.textContent=" · "+f.summary;
+        f.button.replaceChildren(path,summary);
+        f.button.title=f.name+" · "+(f.caption||f.summary);
+        f.frame=document.createElement("span"); f.frame.className="folder-frame map-"+side;
+        byId("folders").append(f.frame);
         folderButtons.push(f.button);
       });
+    }
+    for (const end of ends) {
+      end.countLabel=document.createElement("span");
+      end.countLabel.className="end-count map-"+end.side;
+      end.countLabel.textContent=end.label;
+      end.countLabel.setAttribute("aria-hidden","true");
+      byId("folders").append(end.countLabel);
     }
     for (const button of shootButtons) button.remove();
     shootButtons.length=0;
@@ -493,6 +556,24 @@ function run(gl, scene, initialSelection) {
       button.dataset.name=s.name;
       shootButtons.push(button);
     });
+    orderedFiles=[];
+    for (const shoot of shoots) shoot.files?.forEach((id,index)=>{orderedFiles[id]={shoot,index};});
+  }
+  function stepFile(step) {
+    if (!orderedFiles.length) return;
+    const current=chosen?.startsWith("shoot-")?shoots[Number(chosen.slice(6))].files?.[activeCapture]:null;
+    const entry=orderedFiles[current==null?0:Math.max(0,Math.min(orderedFiles.length-1,current+step))];
+    const {shoot,index}=entry, time=shoot.times[index];
+    if (time<offset || time>offset+span) panTo(time-span/2);
+    activeCapture=index; picked.clear(); pickedDestinations.clear();
+    change(shoot.key,shoot.key);
+    markCapture(); paintSelection(); refreshPhotos();
+    shootButtons[shoots.indexOf(shoot)].scrollIntoView({block:"nearest"});
+    status.textContent=(shoot.names?.[index]||shoot.name)+" · "+captureDate(time);
+  }
+  if (byId("previousFile")) {
+    byId("previousFile").onclick=()=>stepFile(-1);
+    byId("nextFile").onclick=()=>stepFile(1);
   }
   function packShoots(items,scale) {
     const ends=[];
@@ -689,7 +770,13 @@ function run(gl, scene, initialSelection) {
     let bottom=0;
     for (const list of Object.values(folders)) for (const f of list) {
       f.button.style.top=topOf(f)+"px";
+      f.frame.style.top=topOf(f)+"px";
+      f.frame.style.height=(header+f.height*zoomY)+"px";
       bottom=Math.max(bottom,topOf(f)+header+f.height*zoomY+gap);
+    }
+    for (const end of ends) {
+      end.countLabel.hidden=end.h*zoomY<16;
+      end.countLabel.style.top=(topOf(folders[end.side][end.node])+header+(end.y+end.h/2)*zoomY-8)+"px";
     }
     byId("folders").style.height=bottom+"px";
   }
@@ -805,21 +892,32 @@ function run(gl, scene, initialSelection) {
     }
     if (bubbles.size || streams.size) paintContours();
   }
-  let hovered=null, chosen=null, fadeStart=-1000, request=0, geometry;
+  let hovered=null, chosen=null, fadeStart=-1000, fadeDuration=100, request=0, geometry;
   let backdropFrom=0, backdropTo=0;
   let contextLost=false, pixelRatio;
   function matcher(key) {
     if (!key) return ()=>false;
     const [kind,num]=key.split("-"), n=Number(num);
+    if (kind==="pair") {
+      const dst=Number(key.split("-")[2]);
+      const ids=new Set(routes.filter(r=>r.src===n && r.dst===dst).map(r=>r.id));
+      return item=>ids.has(item.id) || (item.members && [...ids].some(id=>item.members.has(id)));
+    }
     if (kind==="end") return item=>item===ends[n];
     if (kind==="route") return item=>item.id===n || !!item.members?.has(n);
-    if (kind==="shoot") return item=>item===shoots[n] || shoots[n].members.has(item.id);
+    if (kind==="shoot") return item=>item===shoots[n] || shoots[n].members.has(item.id) ||
+      (item.button && item.side==="source" && shoots[n].parents.has(item.node));
     return item=>item.side ? item.side===kind && item.node===n :
       kind==="source" ? item.src===n || !!item.parents?.has(n) : item.dst===n;
   }
   function description(key) {
     if (!key) return "Select a folder, ribbon or shoot.";
     const [kind,num]=key.split("-"), n=Number(num);
+    if (kind==="pair") {
+      const dst=Number(key.split("-")[2]);
+      return folders.source[n].name+" → "+folders.destination[dst].name+" · "+
+        routes.filter(r=>r.src===n && r.dst===dst).map(r=>r.files+(r.kind==="copy"?" to copy":" already found")).join(" · ");
+    }
     if (kind==="route") {
       const r=routes[n];
       return folders.source[r.src].name+" → "+folders.destination[r.dst].name+" · "+r.files+
@@ -827,10 +925,10 @@ function run(gl, scene, initialSelection) {
     }
     if (kind==="shoot") return shoots[n].name+" · "+plural(shoots[n].times.length,"file");
     if (kind==="end") return ends[n].label;
-    const f=folders[kind][n]; return f.name+" · "+f.summary;
+    const f=folders[kind][n]; return f.name+" · "+(f.caption||f.summary);
   }
   function ease(now) {
-    const t=reduced.matches?1:Math.min(1,Math.max(0,(now-fadeStart)/100));
+    const t=reduced.matches?1:Math.min(1,Math.max(0,(now-fadeStart)/fadeDuration));
     return t*t*(3-2*t);
   }
   function change(hover,selection=chosen,refresh=false) {
@@ -853,6 +951,7 @@ function run(gl, scene, initialSelection) {
       }
     }
     fadeStart=now;
+    fadeDuration=switchSelection?200:100;
     gl.activeTexture(gl.TEXTURE1);
     gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,texWidth,texHeight,gl.RGBA,gl.UNSIGNED_BYTE,weights);
     if (switchSelection) paintSelection();
@@ -927,6 +1026,11 @@ function run(gl, scene, initialSelection) {
   function mapBounds(key,scale) {
     if (!key) return null;
     const [kind,index]=key.split("-"), n=Number(index);
+    if (kind==="pair") {
+      const dst=Number(key.split("-")[2]);
+      const bounds=routes.filter(r=>r.src===n && r.dst===dst).map(r=>mapBounds("route-"+r.id,scale));
+      return [Math.min(...bounds.map(b=>b[0])),Math.max(...bounds.map(b=>b[1]))];
+    }
     const part=(f,y,h)=>[topOf(f,scale)+header+y*scale,topOf(f,scale)+header+(y+h)*scale];
     if (kind==="end") {
       const e=ends[n]; return part(folders[e.side][e.node],e.y,e.h);
@@ -965,7 +1069,9 @@ function run(gl, scene, initialSelection) {
       const mid=(low+high)>>1;
       if (times[mid]<time) low=mid+1; else high=mid;
     }
-    return low && time-times[low-1]<=times[low]-time ? low-1 : low;
+    let index=low && time-times[low-1]<=times[low]-time ? low-1 : low;
+    while (index>0 && times[index-1]===times[index]) index--;
+    return index;
   }
   let picked=new Set(), anchor=null, mode=null, candidate=null, cut=0, cutTimes=[];
   let transition=0, fitFrame=0;
@@ -1056,7 +1162,7 @@ function run(gl, scene, initialSelection) {
       const dst=Number(b.dataset.key.split("-")[1]);
       const active=b.classList.contains("destination") && (picked.size?pickedDestinations.has(dst):primary?.dst===dst);
       b.classList.toggle("picked",active && picked.size>1);
-      b.setAttribute("aria-pressed",String(active || b.dataset.key===chosen));
+      b.setAttribute("aria-pressed",String(active || b.dataset.key===chosen || pairIncludes(chosen,b.dataset.key)));
     }
     shootButtons.forEach(b=>{
       b.classList.toggle("picked",picked.size>1 && picked.has(b.dataset.key));
@@ -1623,7 +1729,8 @@ function run(gl, scene, initialSelection) {
   }
   function openActions(view,event,keyboard,dropdown=false,shortcut=null) {
     if (committing) return;
-    const target=dropdown ? chosen : keyboard ? keyboardTarget || event.target.dataset.key || chosen : pointerKey(event,view);
+    let target=dropdown ? chosen : keyboard ? keyboardTarget || event.target.dataset.key || chosen : pointerKey(event,view);
+    if (pairIncludes(chosen,target)) target=chosen;
     if (mode) {cancelEdit();return;}
     if (target) {
       if (!picked.has(asShoot(target)?.key)) {picked.clear(); pickedDestinations.clear(); anchor=target;}
@@ -1641,6 +1748,19 @@ function run(gl, scene, initialSelection) {
       reveal:key=>{const b=folderButtons.find(b=>b.dataset.key===key); b?.focus(); b?.scrollIntoView({block:"nearest"});}
     }}));
   }
+  function keyboardZoom(view,factor) {
+    let anchor=.5;
+    if (view===timeline && chosen?.startsWith("shoot-")) {
+      const time=shoots[Number(chosen.slice(6))].times[activeCapture];
+      if (time>=offset && time<=offset+span) anchor=(time-offset)/span;
+    } else if (view===map) {
+      const bounds=mapBounds(keyboardTarget||chosen,zoomY);
+      if (bounds) anchor=Math.max(0,Math.min(1,((bounds[0]+bounds[1])/2-map.scrollTop)/map.clientHeight));
+    }
+    setZoom(view,factor,anchor);
+  }
+  for (const [id,factor] of [["mapMinus",.5],["mapPlus",2],["mapReset",0]])
+    byId(id).onclick=()=>keyboardZoom(map,factor);
   function dismissOutside(e) {
     if (!mode || committing || timeline.contains(e.target)) return;
     e.preventDefault(); e.stopPropagation(); cancelEdit();
@@ -1648,12 +1768,50 @@ function run(gl, scene, initialSelection) {
   document.addEventListener("click",dismissOutside,true);
   const actionsButton=byId("shootActions");
   const renameKey=/Mac/.test(navigator.platform)?"Enter":"F2";
+  function pairIncludes(pair,key) {
+    if (!pair?.startsWith("pair-")) return false;
+    const [,src,dst]=pair.split("-");
+    return key==="source-"+src || key==="destination-"+dst;
+  }
+  function folderSelection(key) {
+    if (key===chosen) return null;
+    const [side,index]=key.split("-");
+    const other=side==="source"?"destination":"source";
+    const parts=chosen?.split("-")||[];
+    const route=parts[0]==="route"?routes[Number(parts[1])]:null;
+    const opposite=route?(side==="source"?route.dst:route.src):
+      parts[0]==="pair"?Number(parts[side==="source"?2:1]):parts[0]===other?Number(parts[1]):null;
+    if (opposite===null) return key;
+    if (pairIncludes(chosen,key)) return other+"-"+opposite;
+    const [src,dst]=side==="source"?[Number(index),opposite]:[opposite,Number(index)];
+    return routes.some(r=>r.src===src && r.dst===dst)?"pair-"+src+"-"+dst:key;
+  }
   if (actionsButton) actionsButton.onclick=e=>openActions(timeline,e,true,true);
   for (const view of [map,timeline]) {
     if (actionsButton) view.addEventListener("contextmenu",e=>{
       e.preventDefault(); openActions(view,e,false);
     });
-    view.addEventListener("pointermove",e=>{keyboardTarget=null; if(mode && view===timeline) targetEdit(pointerKey(e,view),e); else change(pointerKey(e,view));});
+    const tip=byId("chartTip");
+    view.addEventListener("pointermove",e=>{
+      keyboardTarget=null;
+      const key=pointerKey(e,view);
+      if(mode && view===timeline) targetEdit(key,e); else change(key);
+      tip.hidden=true;
+      if (mode || !key) return;
+      if (key.startsWith("end-")) tip.textContent=description(key);
+      else if (key.startsWith("shoot-") && scene) {
+        const shoot=shootFor(key), index=captureAt(key,e), id=shoot.files?.[index];
+        const path=scene.paths?.[id]||shoot.names?.[index]||shoot.name;
+        const target=scene.matches?.[id]||shoot.name;
+        tip.textContent=description(key)+" · "+captureDate(shoot.times[0])+" – "+captureDate(shoot.times.at(-1))+
+          " · "+path+" · "+target+" · "+captureDate(shoot.times[index]);
+      } else return;
+      tip.hidden=false;
+      tip.style.left=Math.max(0,Math.min(innerWidth-tip.offsetWidth,e.clientX+12))+"px";
+      tip.style.top=Math.max(0,Math.min(innerHeight-tip.offsetHeight,e.clientY+16))+"px";
+    });
+    view.addEventListener("pointerleave",()=>{tip.hidden=true;});
+    view.addEventListener("pointerdown",()=>{tip.hidden=true;});
     view.addEventListener("pointerleave",()=>mode ? targetEdit(null) : change(null));
     view.addEventListener("focusin",e=>{keyboardTarget=null; change(e.target.dataset.key||null);});
     view.addEventListener("focusout",()=>change(null));
@@ -1666,7 +1824,9 @@ function run(gl, scene, initialSelection) {
       const hadPicks=picked.size>0;
       picked.clear(); pickedDestinations.clear(); anchor=key;
       activeCapture=key?.startsWith("shoot-") && e.detail ? captureAt(key,e) : 0;
-      change(key||null,key===chosen && !(e.detail && key?.startsWith("shoot-")) ? null : key||null,hadPicks);
+      const selection=/^(source|destination)-/.test(key)?folderSelection(key):
+        key===chosen && !(e.detail && key?.startsWith("shoot-")) ? null : key||null;
+      change(selection?.startsWith("pair-")?selection:key||null,selection,hadPicks);
       markCapture(); paintSelection(); refreshPhotos();
     });
     view.addEventListener("wheel",e=>{
@@ -1741,17 +1901,28 @@ function run(gl, scene, initialSelection) {
         if (keys.length) {
           keyboardTarget=keys[((keys.includes(keyboardTarget)?keys.indexOf(keyboardTarget):step>0?-1:0)+step+keys.length)%keys.length];
           change(keyboardTarget);
+          const [kind,index]=keyboardTarget.split("-"), route=routes[index], end=ends[index];
+          const top=kind==="route"?(side==="source"?route.a:route.b):topOf(folders[side][n])+header+end.y*zoomY;
+          const height=(kind==="route"?(side==="source"?route.lh:route.rh):end.h)*zoomY;
+          if (top<map.scrollTop || top+height>map.scrollTop+map.clientHeight)
+            map.scrollTop=top+Math.min(height,map.clientHeight)/2-map.clientHeight/2;
         }
       } else if (view===map && e.key==="Enter" && e.target.classList.contains("folder") && /^(route|end)-/.test(hovered)) {
         e.preventDefault(); change(hovered,hovered);
       } else if ((e.ctrlKey||e.metaKey) && ["+","=","-","0"].includes(e.key)) {
-        e.preventDefault(); setZoom(view,e.key==="0"?0:e.key==="-"?.5:2);
+        e.preventDefault(); keyboardZoom(view,e.key==="0"?0:e.key==="-"?.5:2);
       } else if (e.key==="Escape") { picked.clear(); pickedDestinations.clear(); anchor=null; change(null,null); paintSelection(); }
       else if (e.key==="Enter" && e.target===view) {
         activeCapture=0; change(hovered,hovered===chosen?null:hovered);
       }
       else if (["ArrowLeft","ArrowRight"].includes(e.key)) {
         e.preventDefault(); const step=e.key==="ArrowLeft"?-1:1;
+        if (view===timeline && orderedFiles.length) {
+          e.stopPropagation();
+          if (e.altKey || span>=seconds) stepFile(step);
+          else panTo(offset+step*span/10);
+          return;
+        }
         const n=view===map?routes.length:shoots.length;
         if (!n) return;
         const prefix=view===map?"route-":"shoot-";
@@ -1908,12 +2079,20 @@ function run(gl, scene, initialSelection) {
     gl.uniform3f(uGrid,(box.x+(rulerView?.phase||0))*scale,(rulerView?.step||100)*scale,scale);
     gl.uniform1f(uEase,progress);
     gl.uniform1f(uBubbleFade,bubbleAmount);
+    const selected=chosen?.startsWith("route-")?Number(chosen.slice(6)):-1;
+    gl.uniform1i(uSelected,selected);
+    if (selected>=0) {
+      const r=routes[selected], mapBox=geometry[0];
+      gl.uniform4f(uEdges,r.a*scale,r.b*scale,(r.a+r.lh*zoomY)*scale,(r.b+r.rh*zoomY)*scale);
+      gl.uniform3f(uMap,mapBox.x*scale,mapBox.w*scale,canvas.height+(map.scrollTop-mapBox.y)*scale);
+    }
     gl.uniform1f(uBackdrop,backdropFrom+(backdropTo-backdropFrom)*progress);
     gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES,0,3);
     if (flowCount && !reduced.matches) {
       const box=geometry[0], h=Math.round(box.h*scale);
       gl.viewport(Math.round(box.x*scale),canvas.height-Math.round(box.y*scale)-h,Math.round(box.w*scale),h);
       gl.useProgram(mapFlow);gl.bindVertexArray(flowVao);
+      gl.uniform1i(flowUniform.selectedRibbon,selected);
       advanceFlowClocks(now);gl.uniform1f(flowUniform.scale,scale);
       gl.uniform1f(flowUniform.zoom,zoomY);gl.uniform1f(flowUniform.scroll,map.scrollTop);
       gl.uniform1f(flowUniform.height,box.h);gl.uniform1f(flowUniform.ease,progress);
@@ -1943,9 +2122,13 @@ function run(gl, scene, initialSelection) {
   reduced.addEventListener("change",motionPreferenceChanged);
   document.addEventListener("visibilitychange",schedule);
   canvas.addEventListener("webglcontextlost",e=>{
+    if (disposed) return;
     contextLost=true; trial=null;
     e.preventDefault(); cancelAnimationFrame(request);
-    measure.disabled=true; report.textContent="The graphics connection was lost. Reopen the preview to reconnect.";
+    measure.disabled=true; report.textContent="Waiting for graphics to reconnect…";
+  });
+  canvas.addEventListener("webglcontextrestored",()=>{
+    if (!disposed) rebuild(scene,chosen,true);
   });
   function clearStreams() {
     cancelAnimationFrame(streamFrame); streamFrame=0;
@@ -2061,6 +2244,10 @@ function run(gl, scene, initialSelection) {
     committing=false; mode=null; candidate=null; hovered=null; chosen=null; anchor=null; activeCapture=0;
     keyboardTarget=null; picked.clear(); pickedDestinations.clear();
     timeline.classList.remove("editing");
+    if (next?.assignmentsOnly) {
+      next.paths=initialScene.paths;
+      next.matches=initialScene.matches;
+    }
     scene=next;
     ({folders,routes,shoots,ends}=next||initialScene);
     if (next?.assignmentsOnly) for (const s of shoots) {

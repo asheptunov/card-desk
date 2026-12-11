@@ -230,6 +230,7 @@ class HoverSurface:
 class FolderMap:
     def __init__(self,root,items,groups,ignored,excluded,existing,staging=None):
         self.root=root
+        self.staging=staging
         self.existing=existing
         self.excluded=set(excluded)
         self.items=items
