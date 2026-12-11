@@ -321,13 +321,14 @@ class ReviewAPI:
                 self._busy = self._importing = False
                 self._message = message
 
-    def _confirm_close(self):
+    def _confirm_close(self, confirm=None):
         with self._lock:
             if not self._importing:
                 self._closed.set()
                 return True
             worker = self._import_worker
-        if not self._window.create_confirmation_dialog("Stop import and close?",
+        confirm=confirm or self._window.create_confirmation_dialog
+        if not confirm("Stop import and close?",
                 "Completed copies stay on the destination. Scan the card again to resume. Stop and close?"):
             return False
         self._cancel.set()
@@ -622,7 +623,21 @@ def create_window(api):
         if key=="restartAcknowledged" and value is True and api._restart_requested:
             window.destroy()
     window.state += finish_restart
-    window.events.closing += api._confirm_close
+    def closing():
+        if sys.platform=="darwin" and threading.current_thread() is threading.main_thread():
+            # Cocoa delivers windowShouldClose on its UI thread. A pywebview
+            # confirmation would synchronously wait for this same thread.
+            def confirm(title, message):
+                from AppKit import NSAlert, NSAlertSecondButtonReturn
+                alert=NSAlert.alloc().init()
+                alert.setMessageText_(title)
+                alert.setInformativeText_(message)
+                alert.addButtonWithTitle_("Keep importing")
+                alert.addButtonWithTitle_("Stop and close")
+                return alert.runModal()==NSAlertSecondButtonReturn
+            return api._confirm_close(confirm)
+        return api._confirm_close()
+    window.events.closing += closing
     window.events.closed += api._closed.set
     if sys.platform == "win32":
         def require_webview2(renderer):

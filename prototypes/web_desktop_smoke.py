@@ -384,6 +384,19 @@ def run_smoke(api_type, create_window, engine):
                     pickLayer('timelineDay',document.querySelector('#timelineDay').options[1].value);
                     pickLayer('timelineLayer','Source folder');""")
                 assert js("[...document.querySelectorAll('.layer-row')].every(b=>b.textContent.includes('50 files')) && document.querySelectorAll('.layer-row').length===4")
+                js("""const t=document.querySelector('#timeline'),divider=document.querySelector('#paneDivider');
+                    for (let i=0;i<10;i++) divider.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
+                    t.focus();t.scrollTop=0;
+                    t.dispatchEvent(new KeyboardEvent('keydown',{key:'PageDown',bubbles:true}));""")
+                until("document.querySelector('#timeline').scrollTop>0")
+                js("""const t=document.querySelector('#timeline');
+                    t.dispatchEvent(new KeyboardEvent('keydown',{key:'PageUp',bubbles:true}));
+                    t.dispatchEvent(new KeyboardEvent('keydown',{key:'+',ctrlKey:true,bubbles:true}));
+                    window.beforePan=document.querySelector('#timeScroll').scrollLeft;
+                    t.dispatchEvent(new WheelEvent('wheel',{deltaX:60,deltaY:20,bubbles:true,cancelable:true}));""")
+                until("document.querySelector('#timeScroll').scrollLeft>beforePan && document.querySelector('#timeline').scrollTop>0")
+                js("""const divider=document.querySelector('#paneDivider');
+                    for (let i=0;i<5;i++) divider.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true}));""")
                 js("pickLayer('timelineLayer','File type')")
                 assert js("[...document.querySelectorAll('.layer-row')].some(b=>b.textContent.startsWith('MP4'))")
                 js("pickLayer('timelineLayer','Camera')")

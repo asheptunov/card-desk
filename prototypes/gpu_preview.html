@@ -7,7 +7,7 @@
   * { box-sizing: border-box }
   body { margin: 0; background: #f6f8f8; color: #182d32; font: 15px/1.4 "Segoe UI", system-ui, sans-serif }
   main { max-width: 1900px; margin: auto; padding: 16px 24px }
-  header, .section-title { display: flex; align-items: center; justify-content: space-between; gap: 12px }
+  header, .section-title { display: flex; flex-wrap:wrap; align-items: center; justify-content: space-between; gap: 12px }
   h1 { margin: 0; font-size: 23px }
   h2 { margin: 7px 0; font-size: 16px }
   p { margin: 4px 0 }
@@ -182,7 +182,6 @@ function run(gl, scene, initialSelection) {
     const total=map.offsetHeight+timeline.offsetHeight;
     const height=Math.max(80,Math.min(total-64,map.offsetHeight+delta));
     map.style.height=height+"px"; timeline.style.height=(total-height)+"px";
-    divider.setAttribute("aria-valuenow",String(Math.round(100*height/total)));
     resize();
   }
   divider.onpointerdown=e=>{if(e.button===0){dragY=e.clientY;divider.setPointerCapture(e.pointerId);}};
@@ -2145,6 +2144,7 @@ function run(gl, scene, initialSelection) {
     });
   }
   function resize() {
+    divider.setAttribute("aria-valuenow",String(Math.round(100*map.offsetHeight/(map.offsetHeight+timeline.offsetHeight||1))));
     const rect=stage.getBoundingClientRect(), scale=devicePixelRatio;
     pixelRatio=scale;
     const width=Math.round(rect.width*scale),height=Math.round(rect.height*scale);
