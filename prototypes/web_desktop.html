@@ -103,6 +103,8 @@
   <button id="cancelScan" hidden aria-keyshortcuts="Escape" title="Esc to cancel scan">Cancel scan</button>
 </div>
 <button id="settingsButton" disabled title="Ctrl + , to open settings">Settings…</button>
+<button id="importButton" disabled title="Alt + I to import the reviewed files" aria-describedby="capacity">Import files</button>
+<span id="capacity"></span>
 <dialog id="settingsDialog" aria-labelledby="settingsTitle">
   <form id="settingsForm">
     <h2 id="settingsTitle">Settings</h2>
@@ -445,8 +447,12 @@ for (const [id, step] of [["previous",-1], ["next",1]])
   el(id).onclick = () => selected && showFiles(selected.key, selected.label, page+step);
 
 function render(state,preferred=null) {
-  el("settingsButton").disabled=state.busy || choosing;
   if (state.version<version) return;
+  el("settingsButton").disabled=state.busy || choosing;
+  el("importButton").disabled=!state.can_import || choosing;
+  el("capacity").textContent=state.capacity;
+  el("cancelScan").textContent=state.importing?"Cancel import":"Cancel scan";
+  el("cancelScan").title=state.importing?"Esc to cancel import":"Esc to cancel scan";
   for (const key of ["undo","redo"]) el(key).disabled=state.busy || !state[key];
   el("classic").hidden = !state.switchable;
   const started = !busy && state.busy;
@@ -520,6 +526,11 @@ el("scan").onclick = async () => {
   try { await api.start_scan(); await refresh(); }
   catch { await refresh(); el("scanMessage").textContent = "The scan could not start. Try again."; }
 };
+el("importButton").onclick = async () => {
+  el("importButton").disabled=true;
+  try {await api.start_import(version); await refresh();}
+  catch (error) {await refresh(); el("scanMessage").textContent=error.message;}
+};
 let openingClassic = false;
 el("cancelScan").onclick = async () => {
   el("cancelScan").disabled = true;
@@ -543,7 +554,7 @@ document.addEventListener("keydown", e => {
   if (document.querySelector("dialog[open]")) return;
   if ((e.ctrlKey || e.metaKey) && e.key===",") {e.preventDefault();el("settingsButton").click();return;}
   const alt = e.altKey && !e.ctrlKey && !e.metaKey;
-  const id = alt ? ({s:"source", d:"destination", v:"classic", ArrowLeft:"previous", ArrowRight:"next"})[e.key] :
+  const id = alt ? ({s:"source", d:"destination", i:"importButton", v:"classic", ArrowLeft:"previous", ArrowRight:"next"})[e.key] :
     e.ctrlKey && e.key === "Enter" ? "scan" : null;
   if (id && !el(id).disabled && el(id).getClientRects().length) {
     e.preventDefault();

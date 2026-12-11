@@ -9,7 +9,7 @@ from dataclasses import asdict, replace
 from functools import lru_cache
 from pathlib import Path
 
-from card_desk import PhaseETA, SearchTimes, folder_name, roots, scan, shoot_groups
+from card_desk import PhaseETA, SearchTimes, folder_name, import_capacity, ingest, roots, scan, shoot_groups
 from file_browser import IMAGE_TYPES, RAW_TYPES, directory_files, thumbnail
 from folder_map import FolderMap
 from intake_settings import Layout, device, inside
@@ -55,6 +55,8 @@ class ReviewAPI:
         self._thumbnails = lru_cache(maxsize=128)(_jpeg)
         self._remap = {}
         self._busy = False
+        self._importing = False
+        self._import_worker = None
         self._eta = PhaseETA()
         self._search_times = SearchTimes()
         self._percent = None
@@ -96,11 +98,15 @@ class ReviewAPI:
         with self._lock:
             now = time.monotonic()
             result = dict(locations=self._locations.copy(), busy=self._busy, cancelling=self._cancel.is_set(), message=self._message,
+                          importing=self._importing, capacity="", can_import=False,
                           percent=self._percent if self._busy else None,
                           eta=(self._search_times.label(now) or self._eta.label(now)) if self._busy else "",
                           undo=bool(self._history.undo), redo=bool(self._history.redo),
                           version=self._version, switchable=self._switch is not None,
                           can_scan=bool(self._preferences.source and self._preferences.destination))
+            if not self._busy and self._review and self._review.items:
+                result["capacity"], result["can_import"] = import_capacity(
+                    self._locations["destination"], self._groups, self._preferences)
             if seen != self._version:
                 result.update(scene=dict(self._review.scene,version=self._version,thumbnails=self._shoot_thumbnails) if self._review else None, remap=self._remap)
             return result
@@ -178,19 +184,72 @@ class ReviewAPI:
         with self._lock:
             if self._busy:
                 self._cancel.set()
-                self._message = "Cancelling scan…"
+                self._message = "Cancelling import…" if self._importing else "Cancelling scan…"
+
+    def start_import(self, version):
+        with self._lock:
+            if self._busy or version != self._version or not self._review or not self._review.items:
+                raise ValueError("Scan the folders again before importing.")
+            if not self._locations_ready():
+                return
+            destination = Path(self._locations["destination"])
+            capacity, enabled = import_capacity(destination, self._groups, self._preferences)
+            if not enabled:
+                self._message = capacity
+                return
+            self._busy = self._importing = True
+            self._cancel.clear()
+            self._message = "Starting import…"
+            self._eta = PhaseETA()
+            self._percent = None
+            self._import_worker = threading.Thread(target=self._import,
+                args=(destination, self._review.items, self._groups, self._preferences))
+            self._import_worker.start()
+
+    def _check_cancel(self):
+        if self._closed.is_set() or self._cancel.is_set():
+            raise CancelledError()
+
+    def _progress(self, message, done, total):
+        with self._lock:
+            self._check_cancel()
+            self._message = message
+            self._percent = None if total is None else 100 * done / max(1, total)
+            self._eta.observe(message.partition(" ")[0], done, total, time.monotonic())
+
+    def _import(self, destination, items, groups, prefs):
+        try:
+            count, skipped = ingest(destination, items, groups, self._progress, prefs.import_what_fits,
+                                    prefs.layout, self._check_cancel)
+            message = f"{count:,} {'file' if count == 1 else 'files'} verified."
+            if skipped:
+                message += f" {skipped:,} skipped for lack of space. Free space and scan again."
+        except CancelledError:
+            message = "Import cancelled. Scan again to resume."
+        except Exception as error:
+            message = f"Import stopped. {error} Scan again to resume."
+        finally:
+            with self._lock:
+                self._reset()
+                self._cancel.clear()
+                self._busy = self._importing = False
+                self._message = message
+
+    def _confirm_close(self):
+        with self._lock:
+            if not self._importing:
+                return True
+            worker = self._import_worker
+        if not self._window.create_confirmation_dialog("Stop import and close?",
+                "Completed copies stay on the destination. Scan the card again to resume. Stop and close?"):
+            return False
+        self._cancel.set()
+        worker.join()
+        return True
 
     def _scan(self, source, destination):
-        def check():
-            if self._closed.is_set() or self._cancel.is_set():
-                raise CancelledError()
-
-        def progress(message, done, total):
-            with self._lock:
-                check()
-                self._message = message
-                self._percent = None if total is None else 100 * done / max(1, total)
-                self._eta.observe(message.partition(" ")[0], done, total, time.monotonic())
+        check = self._check_cancel
+        progress = self._progress
 
         counts = {}
 
@@ -453,10 +512,11 @@ def create_window(api):
     window = webview.create_window("Card Desk · WebGL trial", html=desktop_page(),
                                    width=1280, height=880, min_size=(640, 480),
                                    background_color="#f6f8f8", text_select=True)
-    window.expose(api.settings, api.save_settings, api.browse_setting,
+    window.expose(api.settings, api.save_settings, api.browse_setting, api.start_import,
                   api.choose, api.state, api.start_scan, api.cancel_scan, api.files, api.photo, api.open_classic,
                   api.actions, api.dialog, api.dialog_photo, api.apply_edit)
     api._window = window
+    window.events.closing += api._confirm_close
     window.events.closed += api._closed.set
     if sys.platform == "win32":
         def require_webview2(renderer):

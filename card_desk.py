@@ -494,6 +494,20 @@ def publish(pending,folder,source,expected,size,check=lambda:None):
             n += 1
 
 
+def import_capacity(brick, groups, prefs):
+    needed = sum(item.size for _, group in groups for item in group)
+    try:
+        free = shutil.disk_usage(brick).free
+    except OSError as error:
+        return str(error), False
+    reserve = prefs.layout.reserve_gib
+    deficit = max(0, needed - max(0, free - reserve * 2**30))
+    text = f"{needed/2**30:.2f} GiB planned · {free/2**30:.2f} GiB free · {reserve} GiB reserve"
+    if deficit:
+        text += f" · Short by {deficit/2**30:.2f} GiB"
+    return text, not deficit or prefs.import_what_fits
+
+
 def available(brick, layout=DEFAULT_LAYOUT):
     return max(0,shutil.disk_usage(brick).free-layout.reserve_gib*2**30)
 
@@ -1274,20 +1288,9 @@ class Desk:
     def capacity(self):
         if self.busy or not self.items:
             return
-        needed=sum(x.size for _,group in self.groups for x in group)
-        try:
-            free=shutil.disk_usage(self.brick.get()).free
-        except OSError as error:
-            self.space.set(str(error))
-            self.importer.config(state="disabled")
-            return
-        usable=max(0,free-self.prefs.layout.reserve_gib*2**30)
-        deficit=max(0,needed-usable)
-        text=f"{needed/2**30:.2f} GiB planned · {free/2**30:.2f} GiB free · {self.prefs.layout.reserve_gib} GiB reserve"
-        if deficit:
-            text+=f" · Short by {deficit/2**30:.2f} GiB"
+        text, enabled = import_capacity(self.brick.get(), self.groups, self.prefs)
         self.space.set(text)
-        self.importer.config(state="normal" if not deficit or self.prefs.import_what_fits else "disabled")
+        self.importer.config(state="normal" if enabled else "disabled")
 
     def refresh(self):
         root=Path(self.card.get()).resolve() if self.items or self.ignored else Path(".")

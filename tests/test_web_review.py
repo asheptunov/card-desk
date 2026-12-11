@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 
 from card_desk import Item
 from folder_map import FolderMap
@@ -15,6 +16,58 @@ from intake_settings import Preferences
 
 
 class WebReviewTests(unittest.TestCase):
+    def test_close_during_web_import_keeps_verified_files_for_retry(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            card, library = root/"card", root/"library"
+            (card/"DCIM").mkdir(parents=True)
+            library.mkdir()
+            for name in ("a.jpg","b.jpg"):
+                (card/"DCIM"/name).write_bytes(name.encode())
+            api = ReviewAPI(Preferences(str(card),str(library)))
+            reached = Event()
+            progress = api._progress
+            def pause(label,done,total):
+                if "2 of up to 2" in label:
+                    reached.set()
+                    api._cancel.wait(5)
+                progress(label,done,total)
+            with patch("comparison_cache.cache_file",return_value=root/"cache.db"):
+                api._scan(card,library)
+                with patch.object(api,"_progress",pause):
+                    api.start_import(api._version)
+                    self.assertTrue(reached.wait(5))
+                    api._window = Mock()
+                    api._window.create_confirmation_dialog.side_effect = [False, True]
+                    self.assertFalse(api._confirm_close())
+                    self.assertTrue(api._confirm_close())
+                self.assertIn("cancelled",api.state(-1)["message"])
+                api._scan(card,library)
+                self.assertEqual(sum(bool(i.match) for i in api._review.items),1)
+                api.start_import(api._version)
+                api._import_worker.join(5)
+                self.assertEqual(api.state(-1)["message"],"1 file verified.")
+
+    def test_partial_import_capacity_and_companion_family(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            card, library = root/"card", root/"library"
+            (card/"DCIM").mkdir(parents=True)
+            library.mkdir()
+            for name in ("photo.jpg","photo.xmp"):
+                (card/"DCIM"/name).write_bytes(b"1234")
+            api = ReviewAPI(Preferences(str(card),str(library)))
+            with patch("comparison_cache.cache_file",return_value=root/"cache.db"):
+                api._scan(card, library)
+            with patch("card_desk.shutil.disk_usage",return_value=SimpleNamespace(free=2**30+6)):
+                self.assertFalse(api.state(-1)["can_import"])
+                api._preferences.import_what_fits = True
+                self.assertTrue(api.state(-1)["can_import"])
+                api.start_import(api._version)
+                api._import_worker.join(5)
+                self.assertIn("2 skipped",api.state(-1)["message"])
+                self.assertFalse(list(library.rglob("photo.*")))
+
     def test_raw_thumbnail_uses_a_complete_preview_of_sufficient_size(self):
         from PIL import Image
 

@@ -626,6 +626,28 @@ def run_smoke(api_type, create_window, engine):
                 js("document.querySelector('[name=staging]').value='New inbox';document.querySelector('#settingsForm').requestSubmit()")
                 until("!document.querySelector('#settingsDialog').open && !document.querySelector('.destination')")
                 assert Preferences.load().layout.staging == "New inbox"
+                original = source/"DCIM"/"photo.jpg"
+                original.write_bytes(jpeg)
+                def scan_for_import():
+                    js("document.querySelector('#scan').click()")
+                    until("!document.querySelector('#importButton').disabled")
+                def begin_import():
+                    js("document.dispatchEvent(new KeyboardEvent('keydown',{key:'i',altKey:true,bubbles:true}))")
+                scan_for_import()
+                original.write_bytes(jpeg+b"changed")
+                begin_import()
+                until("document.querySelector('#scanMessage').textContent.includes('Source changed')")
+                scan_for_import()
+                folder = dest/"New inbox"/api._groups[0][0]
+                folder.mkdir(parents=True,exist_ok=True)
+                collision = folder/original.name
+                collision.write_bytes(b"existing")
+                begin_import()
+                until("document.querySelector('#scanMessage').textContent==='1 file verified.'")
+                assert collision.read_bytes()==b"existing"
+                assert any(p.read_bytes()==original.read_bytes() for p in folder.rglob("*.jpg"))
+                scan_for_import()
+                until("document.querySelector('#scanMessage').textContent.includes('0 to copy')")
             except Exception as error:
                 failures.append(error)
             finally:
