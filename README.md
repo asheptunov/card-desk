@@ -18,6 +18,10 @@ Card Desk keeps the originals on the card. Its SQLite history on the library dri
 
 In **Settings**, choose which source subfolders to scan (or enter `.` for the whole source), the staging and optional archive folders relative to the destination, recognized media and sidecar extensions, and the free-space reserve. The defaults use common camera folders, `Photos to cull` for staging, `Photos` for the archive, and a 1 GiB reserve. An empty destination works too. Enable partial import to take captures that fit and defer the rest. Recognized companion files are planned together. Filename collisions preserve different contents, and date grouping uses file modification time when capture metadata is unavailable.
 
+### Search progress during preview
+
+Card Desk searches the source and destination at the same time. Each search estimates time left from the space used on that drive and the recent rate of finding file bytes. The source counts files in the configured camera folders. The destination counts media and sidecar bytes across the archive and staging folders. One countdown below the progress bar shows the longer remaining search time. When one search finishes, it follows the remaining drive. Unrelated files on a drive can make its estimate too long, especially when you select a folder on a larger disk. If drive usage is unavailable, the file count still updates.
+
 ## Review shoots
 
 After a preview, the **Timeline** shows capture density and the proposed shoot windows. Pick a date, select a capture and zoom in to inspect a crowded stretch. Use Alt + ← / → to browse files. Turn on **Show photo thumbnails on shoots** in Classic settings, or **Show thumbnails** above the WebGL timeline, for a representative photo per shoot. Zoom in to reveal more photos, then inspect individual captures before splitting. Darker intervals contain more captures. The **Show** menu includes source folder and file type, plus camera, lens and approximate coordinates when available in the photo header. Locations are rounded to two decimal places and processed locally.

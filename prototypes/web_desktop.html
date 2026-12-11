@@ -65,6 +65,8 @@
   .shoot { user-select:none }
   @media(prefers-reduced-motion:reduce) { .shoot,.shoot.merge-member::before,.editing .film-photo,.film-photo.focus-photo {transition:none} }
   #scanMessage { margin:7px 0 12px }
+  #scanMeter { width:min(100%, 420px) }
+  #scanEta { margin:4px 0 8px; min-height:1.4em; white-space:pre-line }
   #charts { border-top:1px solid #bdcbcc; padding-top:8px }
   #map { height:clamp(170px, 32vh, 440px) }
   #gallery { border-top:1px solid #bdcbcc; margin-top:10px; padding-top:5px }
@@ -101,6 +103,8 @@
   <button id="cancelScan" hidden aria-keyshortcuts="Escape" title="Esc to cancel scan">Cancel scan</button>
 </div>
 <p id="scanMessage" role="status">Opening the preview…</p>
+<progress id="scanMeter" max="100" aria-label="Current scan stage" aria-describedby="scanMessage" hidden></progress>
+<p id="scanEta" role="status" hidden></p>
 <!-- gallery -->
 <div id="reviewMenu" role="menu" aria-label="Review actions" hidden></div>
 <dialog id="renameDialog" aria-labelledby="renameTitle">
@@ -395,6 +399,13 @@ function render(state,preferred=null) {
   if (started && document.activeElement === document.body) el("cancelScan").focus();
   if (returnToScan) el("scan").focus();
   if (el("scanMessage").textContent !== state.message) el("scanMessage").textContent = state.message;
+  const eta = el("scanEta");
+  eta.hidden = !busy;
+  if (eta.textContent !== state.eta) eta.textContent = state.eta;
+  const meter = el("scanMeter");
+  meter.hidden = !busy;
+  if (state.percent == null) meter.removeAttribute("value");
+  else meter.value = state.percent;
   if (focusResults && !busy && !state.scene?.captures && version === state.version) {
     if (document.activeElement === document.body) el("scan").focus();
     focusResults = false;
@@ -421,6 +432,8 @@ async function refresh() {
     render(await api.state(version));
     if (busy) setTimeout(refresh, 180);
   } catch {
+    el("scanMeter").hidden = true;
+    el("scanEta").hidden = true;
     el("scanMessage").textContent = "The scan connection was interrupted. Reopen the trial to reconnect.";
   }
 }

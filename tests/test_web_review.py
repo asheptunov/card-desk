@@ -65,6 +65,36 @@ class WebReviewTests(unittest.TestCase):
                     self.assertFalse(relaunched.state(-1)["busy"])
                     self.assertEqual(relaunched._locations["destination"], "")
 
+    def test_progress_estimate_phase_eta_stall_and_cleanup(self):
+        api = ReviewAPI(Preferences())
+        api._busy = True
+        with patch("prototypes.web_desktop.time") as clock:
+            def scan_phases(source, destination, progress, *args, **kwargs):
+                for phase, total, percent, eta in [
+                    ("Searching Photos", None, None, ""),
+                    ("Searching Photos", 100, 30, ""),
+                    ("Scanning", 100, 30, "About 14s left"),
+                ]:
+                    for now, done in [(2, 10), (4, 20), (6, 30)]:
+                        clock.monotonic.return_value = now
+                        progress(phase, done, total)
+                    state = api.state(0)
+                    self.assertEqual((state["percent"], state["eta"]), (percent, eta))
+                clock.monotonic.return_value = 22
+                self.assertEqual(api.state(0)["eta"], "Estimating time left…")
+                progress("Scanning complete", 100, 100)
+                self.assertEqual(api.state(0)["eta"], "")
+                return [], []
+
+            with patch("prototypes.web_desktop.scan", side_effect=scan_phases), \
+                 patch("prototypes.web_desktop.roots", return_value=[]), \
+                 patch("prototypes.web_desktop.outside_scan", return_value=[]), \
+                 patch("prototypes.web_desktop.folder_list", return_value=[]):
+                api._scan(Path("card"), Path("library"))
+            state = api.state(0)
+            self.assertTrue(state["message"].startswith("No supported captures"), state["message"])
+            self.assertEqual((state["busy"], state["percent"], state["eta"]), (False, None, ""))
+
     def test_browser_distinguishes_duplicate_names_and_unlinked_sections(self):
         root = Path("card")
         when = datetime(2026,1,1)

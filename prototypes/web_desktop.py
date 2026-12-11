@@ -3,12 +3,13 @@ import base64
 import io
 import sys
 import threading
+import time
 from concurrent.futures import CancelledError
 from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
-from card_desk import folder_name, roots, scan, shoot_groups
+from card_desk import PhaseETA, SearchTimes, folder_name, roots, scan, shoot_groups
 from file_browser import IMAGE_TYPES, RAW_TYPES, directory_files, thumbnail
 from folder_map import FolderMap
 from intake_settings import device, inside
@@ -54,6 +55,9 @@ class ReviewAPI:
         self._thumbnails = lru_cache(maxsize=128)(_jpeg)
         self._remap = {}
         self._busy = False
+        self._eta = PhaseETA()
+        self._search_times = SearchTimes()
+        self._percent = None
         self._message = "Ready to scan." if all(self._locations.values()) else "Choose your folders to scan a card."
 
     def _reset(self):
@@ -90,7 +94,10 @@ class ReviewAPI:
 
     def state(self, seen):
         with self._lock:
+            now = time.monotonic()
             result = dict(locations=self._locations.copy(), busy=self._busy, cancelling=self._cancel.is_set(), message=self._message,
+                          percent=self._percent if self._busy else None,
+                          eta=(self._search_times.label(now) or self._eta.label(now)) if self._busy else "",
                           undo=bool(self._history.undo), redo=bool(self._history.redo),
                           version=self._version, switchable=self._switch is not None,
                           can_scan=bool(self._preferences.source and self._preferences.destination))
@@ -119,6 +126,9 @@ class ReviewAPI:
                 return
             self._busy = True
             self._cancel.clear()
+            self._eta = PhaseETA()
+            self._search_times = SearchTimes()
+            self._percent = None
             self._message = "Finding files…"
             source, destination = (Path(self._locations[k]) for k in ("source", "destination"))
             self._reset()
@@ -140,6 +150,8 @@ class ReviewAPI:
             with self._lock:
                 check()
                 self._message = message
+                self._percent = None if total is None else 100 * done / max(1, total)
+                self._eta.observe(message.partition(" ")[0], done, total, time.monotonic())
 
         counts = {}
 
@@ -163,7 +175,7 @@ class ReviewAPI:
             # The scanner inventories the destination before delivering its first captures.
             def first(items):
                 publish(items, [], [], counts)
-            items, ignored = scan(source, destination, progress, self._layout, counts, first, check=check)
+            items, ignored = scan(source, destination, progress, self._layout, counts, first, check=check, search_times=self._search_times)
             excluded = outside_scan(source, roots(source, self._layout))
             names = folder_list(inside(destination, self._layout.staging))
             publish(items, ignored, excluded, names)

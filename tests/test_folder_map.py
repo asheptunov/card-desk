@@ -68,6 +68,34 @@ class FolderMapTests(unittest.TestCase):
                 scan(card,library,lambda *args:None,Layout(archive="Photos",staging="Photos/Inbox"),counts)
             self.assertEqual(counts,{"Shoot":2})
 
+    def test_search_progress_across_archive_and_staging(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            card, library = root / "card", root / "library"
+            (card / "DCIM").mkdir(parents=True)
+            archive, staging = library / "Photos", library / "Photos to cull"
+            archive.mkdir(parents=True)
+            staging.mkdir()
+            (archive / "one.jpg").write_bytes(bytes(20))
+            (archive / "notes.txt").write_bytes(bytes(60))
+            for i in range(98):
+                (staging / f"{i}.xmp").write_bytes(bytes(1))
+
+            for used, expected in [(200, 59), (1, 99), (0, None), (OSError(), None)]:
+                with self.subTest(used=used):
+                    events = []
+                    with patch("comparison_cache.cache_file", return_value=root / "cache.db"), \
+                         patch("card_desk.shutil.disk_usage", return_value=SimpleNamespace(used=used),
+                               side_effect=used if isinstance(used, OSError) else None) as usage:
+                        scan(card, library, lambda *event: events.append(event))
+                    self.assertCountEqual([args.args[0] for args in usage.call_args_list], [card, library])
+                    label = "Searching Photos to cull · 100 files found"
+                    if expected is None:
+                        self.assertIn((label, 100, None), events)
+                    else:
+                        self.assertIn((f"Searching Photos to cull · estimated {expected}% (100 files found)", expected, 100), events)
+                    self.assertIn(("Search complete · 100 files found", 100, 100), events)
+
 
 @unittest.skipIf(Image is None,"Pillow is optional")
 class HoverSurfaceTests(unittest.TestCase):

@@ -203,21 +203,60 @@ class Item:
     labels: dict = None
 
 
-def scan(card, brick, progress, layout=DEFAULT_LAYOUT, existing_counts=None, first_captures=None, check=lambda:None):
+def scan(card, brick, progress, layout=DEFAULT_LAYOUT, existing_counts=None, first_captures=None, check=lambda:None, search_times=None):
     card, brick = card.resolve(), brick.resolve()
     if card == brick or card in brick.parents or brick in card.parents:
         raise ValueError("Choose separate source and destination folders that do not contain one another.")
     if not card.is_dir() or not brick.is_dir():
         raise ValueError("Reconnect or choose both source and destination folders.")
     with ComparisonCache(check=check) as cache, background_reader() as submit:
-        return scan_drives(card,brick,progress,submit,cache,layout,existing_counts,first_captures,check)
+        return scan_drives(card,brick,progress,submit,cache,layout,existing_counts,first_captures,check,search_times)
 
 
-def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,first_captures=None, check=lambda:None):
+def drive_used(path):
+    try:
+        return shutil.disk_usage(path).used
+    except OSError:
+        return 0
+
+
+def search_status(name, count, size, used):
+    files = f"{count:,} {'file' if count == 1 else 'files'} found"
+    if not used:
+        return f"Searching {name} · {files}", count, None
+    percent = min(99, 100 * size // used)
+    estimate = "<1" if size and percent == 0 else str(percent)
+    return f"Searching {name} · estimated {estimate}% ({files})", percent, 100
+
+
+def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,first_captures=None,check=lambda:None,search_times=None):
     card_status=("Finding files",0,None)
     def prepare_card():
         nonlocal card_status
-        files=sorted(Path(e.path) for r in roots(card,layout) for e in entries(r,check))
+        used = drive_used(card)
+        card_status = search_status("source", 0, 0, used)
+        size = 0
+        files = []
+        last = time.monotonic()
+        if search_times:
+            search_times.observe("Source", 0, used, last)
+        for root in roots(card, layout):
+            for entry in entries(root,check):
+                files.append(Path(entry.path))
+                if used:
+                    try:
+                        size += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        used = 0
+                now = time.monotonic()
+                if len(files) % 100 == 0 or now - last >= 0.2:
+                    card_status = search_status("source", len(files), size, used)
+                    if search_times:
+                        search_times.observe("Source", size, used, now)
+                    last = now
+        if search_times:
+            search_times.finish("Source")
+        files.sort()
         media_times={}
         def read_date(p):
             check()
@@ -225,7 +264,7 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
                 labels={}
                 return (*date_taken(p,labels),labels)
         for i,(p,metadata) in enumerate(read_ahead(read_date,files),1):
-            card_status=(f"Reading dates {(i-1)*100//len(files)}% ({i-1:,} of {len(files):,} files)",i-1,len(files))
+            card_status=(f"Reading dates · {(i-1)*100//len(files)}% ({i-1:,} of {len(files):,} files)",i-1,len(files))
             if metadata is not None:
                 media_times[p]=media_times[(p.parent,p.stem.lower())]=metadata
         card_status=("File dates read",len(files),len(files))
@@ -238,15 +277,24 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
     ignored = []
     index_roots = [inside(brick, n) for n in (layout.archive, layout.staging) if n]
     stage=index_roots[-1]
+    used_bytes = drive_used(brick)
+    found_bytes = files_found = 0
+
+    def report_search(name):
+        now = time.monotonic()
+        if search_times:
+            search_times.observe("Destination", found_bytes, used_bytes, now)
+        progress(*search_status(name, files_found, found_bytes, used_bytes))
+        return now
+
     for root in dict.fromkeys(index_roots):
         if any(parent in root.parents for parent in index_roots):
             continue
         name = root.relative_to(brick)
-        progress(f"Searching {name}",0,None)
+        last_report = report_search(name)
         if root.is_dir():
-            for i,entry in enumerate(entries(root,check),1):
-                if i % 100 == 0:
-                    progress(f"Searching {name} ({i:,} files found)",i,None)
+            for entry in entries(root,check):
+                files_found += 1
                 p=Path(entry.path)
                 if existing_counts is not None and p.is_relative_to(stage):
                     relative=p.relative_to(stage)
@@ -255,9 +303,16 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
                         existing_counts[shoot]=existing_counts.get(shoot,0)+1
                 if p.suffix.lower()[1:] in (*layout.media, *layout.sidecars):
                     size = entry.stat(follow_symlinks=False).st_size
+                    found_bytes += size
                     sizes[size].append(p)
                     if p.is_relative_to(stage):
                         staged_sizes[p] = size
+                if files_found % 100 == 0 or time.monotonic() - last_report >= 0.2:
+                    last_report = report_search(name)
+    if search_times:
+        search_times.finish("Destination")
+    noun = "file" if files_found == 1 else "files"
+    progress(f"Search complete · {files_found:,} {noun} found", 100, 100)
     if (brick/DB).exists():
         # A hot journal may need SQLite's normal rollback recovery after a crash.
         mode = "rw" if (brick/(DB+"-journal")).exists() else "ro"
@@ -312,7 +367,7 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
     early = []
     preview_time = time.monotonic() + 0.25
     for i,(p,item) in enumerate(read_ahead(prepare_item,files),1):
-        scan_status=f"Scanning {(i-1)*100//len(files)}% ({i-1:,} of {len(files):,} files)"
+        scan_status=f"Scanning · {(i-1)*100//len(files)}% ({i-1:,} of {len(files):,} files)"
         progress(scan_status,i-1,len(files))
         if item is None:
             ignored.append(str(p.relative_to(card)))
@@ -570,6 +625,9 @@ class PhaseETA:
         self.total=None
 
     def observe(self,phase,done,total,now):
+        if phase == "Searching":
+            # Inventory ETAs use per-drive byte samples, not rounded percentages.
+            total = None
         if phase!=self.phase or (self.samples and done<self.samples[-1][1]):
             self.samples.clear()
         self.phase,self.total=phase,total
@@ -580,16 +638,24 @@ class PhaseETA:
             while len(self.samples)>2 and self.samples[1][0]<=now-30:
                 self.samples.popleft()
 
-    def label(self,now):
-        if not self.samples or not self.total:
-            return ""
+    def remaining_seconds(self,now):
+        if len(self.samples)<3 or not self.total:
+            return None
         start,baseline=self.samples[0]
         latest,done=self.samples[-1]
-        if done>=self.total:
+        if done>=self.total or latest-start<3 or now-latest>15:
+            return None
+        return max(1,round((self.total-done)*(now-start)/(done-baseline)))
+
+    def label(self,now):
+        if not self.samples or not self.total or self.samples[-1][1]>=self.total:
             return ""
-        if len(self.samples)<3 or latest-start<3 or now-latest>15:
-            return "Estimating…"
-        seconds=max(1,round((self.total-done)*(now-start)/(done-baseline)))
+        return self.format_remaining(self.remaining_seconds(now))
+
+    @staticmethod
+    def format_remaining(seconds):
+        if seconds is None:
+            return "Estimating time left…"
         if seconds<60:
             return f"About {seconds}s left"
         minutes=round(seconds/60)
@@ -597,6 +663,30 @@ class PhaseETA:
             return f"About {minutes}m left"
         hours,minutes=divmod(minutes,60)
         return f"About {hours}h {minutes}m left"
+
+
+class SearchTimes:
+    """Track concurrent inventories using bytes found on each volume."""
+    def __init__(self):
+        self.estimates = {}
+        self.lock = threading.Lock()
+
+    def observe(self, drive, size, used, now):
+        with self.lock:
+            if drive not in self.estimates:
+                self.estimates[drive] = PhaseETA()
+            self.estimates[drive].observe(drive, size, used if used > size else None, now)
+
+    def finish(self, drive):
+        with self.lock:
+            self.estimates.pop(drive, None)
+
+    def label(self, now):
+        with self.lock:
+            if not any(eta.total for eta in self.estimates.values()):
+                return ""
+            remaining = [eta.remaining_seconds(now) for eta in self.estimates.values()]
+            return PhaseETA.format_remaining(None if None in remaining else max(remaining))
 
 
 class Desk:
@@ -799,6 +889,7 @@ class Desk:
         self.busy=True
         self.eta=PhaseETA()
         self.update_eject_buttons()
+        self.search_times = SearchTimes()
         self.preview.state(["disabled"])
         self.importer.state(["disabled"])
         self.status.set(f"Ejecting {key} drive…")
@@ -972,6 +1063,7 @@ class Desk:
         self.update_eject_buttons()
         card,library=self.card.get(),self.brick.get()
         self.eta=PhaseETA()
+        self.search_times = SearchTimes()
         self.importing=importing
         self.preview.config(state="disabled")
         self.importer.config(state="disabled")
@@ -986,7 +1078,7 @@ class Desk:
         self.meter=ttk.Progressbar(panel,maximum=100,length=420,mode="indeterminate")
         self.meter.pack(fill="x",pady=8)
         self.meter.start(24)
-        ttk.Label(panel,textvariable=self.eta_text).pack(side="left")
+        ttk.Label(panel,textvariable=self.eta_text,justify="left").pack(side="left")
         cancel_requested=self.cancel_requested=threading.Event()
         action="import" if importing else "preview"
         def cancel(*_):
@@ -1103,7 +1195,8 @@ class Desk:
                 else:
                     fn,result=data
                     fn(result)
-        self.eta_text.set(self.eta.label(time.monotonic()) if self.busy else "")
+        now = time.monotonic()
+        self.eta_text.set((self.search_times.label(now) or self.eta.label(now)) if self.busy else "")
         self.root.after(120,self.poll)
 
     def start_scan(self):
@@ -1115,7 +1208,7 @@ class Desk:
         layout=self.prefs.layout
         def preview(update,check):
             counts={}
-            items,ignored=scan(card,brick,update,layout,counts,check=check)
+            items,ignored=scan(card,brick,update,layout,counts,check=check,search_times=self.search_times)
             root=card.resolve()
             excluded=outside_scan(root,roots(root,layout))
             destinations={n:counts.get(n,0) for n in folder_list(inside(brick,layout.staging))}
