@@ -248,6 +248,11 @@ async function pollUpdates(command=null) {
   try {
     const state=await api.update_state(command);
     if(!state)return;
+    if(state.restarting) {
+      // Let the bridge return before closing its native webview.
+      window.pywebview.state.restartAcknowledged=true;
+      return;
+    }
     const message=el("updateMessage");
     if(message.textContent!==state.message) message.textContent=state.message;
     message.hidden=false;

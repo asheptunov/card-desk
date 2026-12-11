@@ -167,11 +167,11 @@ class ReviewAPI:
             elif command=="restart" and not self._busy and updates.ready and updates.lease.alone():
                 self._restart_requested=True
                 self._closed.set()
-                threading.Thread(target=self._window.destroy,daemon=True).start()
             alone=not updates.ready or updates.lease.alone()
             return dict(message=updates.message if alone else updates.message+" · Close the other Card Desk window to apply",
                         automatic=not updates.off.exists(),running=updates.running,
-                        ready=bool(updates.ready),can_restart=bool(updates.ready and alone and not self._busy))
+                        ready=bool(updates.ready),can_restart=bool(updates.ready and alone and not self._busy),
+                        restarting=self._restart_requested)
 
     def clear_checksums(self):
         with self._lock:
@@ -618,6 +618,10 @@ def create_window(api):
                   api.choose, api.state, api.start_scan, api.cancel_scan, api.files, api.photo, api.open_classic,
                   api.actions, api.dialog, api.dialog_photo, api.apply_edit)
     api._window = window
+    def finish_restart(event, key, value):
+        if key=="restartAcknowledged" and value is True and api._restart_requested:
+            window.destroy()
+    window.state += finish_restart
     window.events.closing += api._confirm_close
     window.events.closed += api._closed.set
     if sys.platform == "win32":
@@ -666,7 +670,11 @@ def run_web(installed=False):
         if api._scan_worker:
             api._scan_worker.join()
         if updates:
-            updates.install_on_quit(restart=api._restart_requested)
+            try:
+                updates.install_on_quit(restart=api._restart_requested)
+            except (OSError, ValueError) as error:
+                from tkinter import messagebox
+                messagebox.showerror("Update could not start", str(error))
 
 
 if __name__ == "__main__":

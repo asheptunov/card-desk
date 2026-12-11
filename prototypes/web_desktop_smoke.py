@@ -20,6 +20,9 @@ from updates import UpdateSession
 def check_installed(api_type, create_window, engine):
     """Check the installed bridge, graphics runtime and verified copy on either OS."""
     import webview
+    if sys.platform=="darwin" and sys.stderr:
+        import faulthandler
+        faulthandler.dump_traceback_later(90,exit=True)
     with tempfile.TemporaryDirectory(prefix="card-desk-install-") as temp:
         root=Path(temp)
         card,library=root/"Card",root/"Library"
@@ -80,7 +83,7 @@ def check_installed(api_type, create_window, engine):
                 deadline=time.monotonic()+5
                 while not api._switch.opened and time.monotonic()<deadline: time.sleep(.05)
                 assert api._switch.opened
-                window.evaluate_js("document.querySelector('#restartUpdates').click()")
+                window.evaluate_js("setTimeout(()=>document.querySelector('#restartUpdates').click(),0);true")
                 deadline=time.monotonic()+5
                 while not api._restart_requested and time.monotonic()<deadline: time.sleep(.05)
                 assert api._restart_requested, "The restart control did not reach the updater"
@@ -95,6 +98,8 @@ def check_installed(api_type, create_window, engine):
             updates.install_on_quit(restart=api._restart_requested)
             if not failures: launch.assert_called_once_with(True)
         if failures: raise failures[0]
+        if sys.stdout:
+            print("Installed renderer closed and updater handoff verified.",flush=True)
 
 
 class MockSwitch:
