@@ -37,6 +37,8 @@
   .capture-marker { position:absolute; height:12px; width:2px; background:#172f32; pointer-events:none }
   .capture-names { position:absolute; inset:auto 0 2px; height:16px; pointer-events:none; text-align:left }
   .capture-name { position:absolute; overflow:hidden; text-overflow:ellipsis; font-size:11px; background:#f6f8f8dc }
+  .layer-row {position:absolute; left:0; width:100%; text-align:left; font-size:12px; padding:0 5px 12px;
+    overflow:hidden; white-space:nowrap; text-overflow:ellipsis; background:transparent; border:0; border-bottom:1px solid #aebdc1}
   #times, #status, .help { color: #465c63; font-size: 13px }
   #times { position:relative; overflow:hidden; height:32px; font-size:11px; line-height:14px }
   #times time { position:absolute; white-space:pre; text-align:center }
@@ -64,6 +66,8 @@
     <div id="paneDivider" role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="map timeline"
       aria-label="Resize folder map and timeline" title="Drag or use Alt + Up / Down to resize panes"></div>
     <div class="section-title"><h2 id="timelineTitle">Capture timeline</h2><span class="help">Shift + wheel to pan</span></div>
+    <div id="layerControls" hidden><label>Date <select id="timelineDay"></select></label>
+      <label>Show <select id="timelineLayer"></select></label></div>
     <div id="times" aria-label="Time ruler"></div>
     <div id="timeline" role="group" tabindex="0" aria-labelledby="timelineTitle" aria-describedby="keys"></div>
     <svg id="tickFoot" aria-hidden="true"><path fill="none" stroke="currentColor"/></svg>
@@ -515,20 +519,82 @@ function run(gl, scene, initialSelection) {
   timeline.append(marker);
   let activeCapture=0;
   let orderedFiles=[];
+  const dayPicker=byId("timelineDay"),layerPicker=byId("timelineLayer"),rowHeight=38;
+  let dayStart=0,daySpan=seconds,firstFile=0,lastFile=-1,layerRows=[],fileRows=new Map();
+  function configureLayers() {
+    const dates=new Set(),attributes=new Set();
+    for (const [id,time] of captureTimes.entries()) {
+      dates.add(new Date(firstTime+time*1000).toISOString().slice(0,10));
+      for(const key of Object.keys(initialScene.metadata?.[id]||{})) attributes.add(key);
+    }
+    byId("layerControls").hidden=!dates.size;
+    dayPicker.replaceChildren(...["All dates",...dates].map(v=>new Option(v,v)));
+    layerPicker.replaceChildren(...["All shoots","Rows by shoot","Source folder","File type",...Array.from(attributes).sort()].map(v=>new Option(v,v)));
+  }
+  function updateLayers(fit=true) {
+    if (mode) cancelEdit();
+    stopWheel();
+    if (fitFrame) fitFrame();
+    for(const row of layerRows) row.button.remove();
+    layerRows=[];fileRows.clear();
+    const day=dayPicker.value,layer=layerPicker.value;
+    firstFile=0;lastFile=orderedFiles.length-1;dayStart=0;daySpan=seconds;
+    if (day && day!=="All dates") {
+      const start=(Date.parse(day+"T00:00:00Z")-firstTime)/1000;
+      firstFile=lowerBound(captureTimes,start);
+      lastFile=lowerBound(captureTimes,start+86400)-1;
+      dayStart=captureTimes[firstFile];daySpan=Math.max(1,captureTimes[lastFile]-dayStart);
+    }
+    if (layer && layer!=="All shoots") {
+      const groups=new Map();
+      for(let id=firstFile;id<=lastFile;id++) {
+        const {shoot}=orderedFiles[id],parts=(initialScene.paths[id]||"").split(/[\\/]/);
+        const label=layer==="Rows by shoot"?shoot.name:layer==="Source folder"?parts.slice(0,-1).join("/")||".":
+          layer==="File type"?(parts.at(-1).split(".").at(-1)||"").toUpperCase():initialScene.metadata[id][layer]||"Unknown";
+        if (!groups.has(label)) groups.set(label,[]);
+        groups.get(label).push(id);
+      }
+      for(const [label,ids] of groups) {
+        const row=layerRows.length,button=document.createElement("button");
+        button.className="layer-row";button.dataset.row=row;button.textContent=label+" · "+plural(ids.length,"file");
+        button.style.top=row*rowHeight+"px";button.style.height=rowHeight+"px";
+        timeline.append(button);
+        layerRows.push({ids,button,times:ids.map(id=>captureTimes[id])});
+        for(const id of ids) fileRows.set(id,row);
+      }
+    }
+    if(fit){
+      span=daySpan;offset=dayStart;timeline.scrollTop=0;
+      const file=shootFor(chosen)?.files?.[activeCapture];
+      if (file!==undefined && (file<firstFile || file>lastFile)) change(null,null);
+    }
+    layoutScale=0;binWidth=0;buildTimeline();timelineLabels();schedule();
+  }
+  function layerHit(event) {
+    const button=event.target.closest(".layer-row");
+    if (!button) return null;
+    const row=layerRows[Number(button.dataset.row)],rect=timeline.getBoundingClientRect();
+    const t=event.detail===0 && !event.clientX?offset:offset+(event.clientX-rect.left)*span/timeline.clientWidth;
+    let k=Math.min(row.ids.length-1,lowerBound(row.times,t));
+    if(k && t-row.times[k-1]<=row.times[k]-t) k=lowerBound(row.times,row.times[k-1]);
+    return orderedFiles[row.ids[k]];
+  }
+  configureLayers();
+  dayPicker.onchange=layerPicker.onchange=()=>updateLayers();
   let keyboardTarget=null;
   function markCapture() {
     const shoot=chosen?.startsWith("shoot-") && shoots[Number(chosen.slice(6))];
     const when=shoot && shoot.times[activeCapture];
     const current=shoot?.files?.[activeCapture];
     if (byId("previousFile")) {
-      byId("previousFile").disabled=!orderedFiles.length || current===0;
-      byId("nextFile").disabled=!orderedFiles.length || current===orderedFiles.length-1;
+      byId("previousFile").disabled=!orderedFiles.length || current===firstFile;
+      byId("nextFile").disabled=!orderedFiles.length || current===lastFile;
     }
     marker.hidden=!shoot || when===undefined || when<offset || when>offset+span;
     if (!marker.hidden) {
       marker.style.left=(100*(when-offset)/span)+"%";
       const visibleShoot=splitPlan?.source===shoot?splitPlan.parts[partFor(splitPlan,activeCapture)]:splitPlan?.others.get(shoot)||shoot;
-      marker.style.top=(visibleShoot.row*lanePitch+shootTop+shootHeight-15)+"px";
+      marker.style.top=(layerRows.length?(fileRows.get(current)+1)*rowHeight-15:visibleShoot.row*lanePitch+shootTop+shootHeight-15)+"px";
       timeline.append(marker);
     }
   }
@@ -585,13 +651,13 @@ function run(gl, scene, initialSelection) {
   function stepFile(step) {
     if (!orderedFiles.length) return;
     const current=chosen?.startsWith("shoot-")?shoots[Number(chosen.slice(6))].files?.[activeCapture]:null;
-    const entry=orderedFiles[current==null?0:Math.max(0,Math.min(orderedFiles.length-1,current+step))];
+    const entry=orderedFiles[current==null?firstFile:Math.max(firstFile,Math.min(lastFile,current+step))];
     const {shoot,index}=entry, time=shoot.times[index];
     if (time<offset || time>offset+span) panTo(time-span/2);
     activeCapture=index; picked.clear(); pickedDestinations.clear();
     change(shoot.key,shoot.key);
     markCapture(); paintSelection(); refreshPhotos();
-    shootButtons[shoots.indexOf(shoot)].scrollIntoView({block:"nearest"});
+    (layerRows[fileRows.get(shoot.files[index])]?.button||shootButtons[shoots.indexOf(shoot)]).scrollIntoView({block:"nearest"});
     status.textContent=(shoot.names?.[index]||shoot.name)+" · "+captureDate(time);
   }
   if (byId("previousFile")) {
@@ -827,7 +893,18 @@ function run(gl, scene, initialSelection) {
     if (width===binWidth) return;
     binWidth=width;
     const vertices={vertices:[],indices:[]};
+    if(layerRows.length) {
+      layerRows.forEach(({ids},row)=>{
+        const y=(row+1)*rowHeight-2;
+        for(const id of ids) {
+          const {shoot,index}=orderedFiles[id],t=captureTimes[id];
+          strip(vertices,[t,t],[y-10,y-10],[y,y],shoot.id,shoot.incomingSet.has(index)?2:5);
+        }
+      });
+      upload(marks,vertices);return;
+    }
     for (const s of editMotion?.items||splitPlan?.items||shoots) {
+      if (s.times.at(-1)<dayStart || s.times[0]>dayStart+daySpan) continue;
       const y=s.row*lanePitch+shootTop;
       strip(vertices,[s.start,s.end],[y,y],[y+shootHeight,y+shootHeight],s.id,joined.has(s.key)?8:s.found?4:1);
       for (let i=0; i<s.times.length;) {
@@ -883,8 +960,8 @@ function run(gl, scene, initialSelection) {
       ticks.push("M"+x+" 0v"+(i%16===0?8:i%4===0?5:2));
     }
     foot.firstElementChild.setAttribute("d",ticks.join(""));
-    panBar.firstElementChild.style.width=Math.min(4000000,panBar.clientWidth*seconds/span)+"px";
-    const travel=panBar.scrollWidth-panBar.clientWidth, fraction=span<seconds?offset/(seconds-span):0;
+    panBar.firstElementChild.style.width=Math.min(4000000,panBar.clientWidth*daySpan/span)+"px";
+    const travel=panBar.scrollWidth-panBar.clientWidth, fraction=span<daySpan?(offset-dayStart)/(daySpan-span):0;
     panBar.scrollLeft=travel*fraction; syncedScroll=panBar.scrollLeft;
     panBar.setAttribute("aria-valuenow",Math.round(fraction*100));
     panBar.setAttribute("aria-valuetext",captures?captureDate(offset)+" – "+captureDate(offset+span):"");
@@ -893,11 +970,11 @@ function run(gl, scene, initialSelection) {
   function panTo(value) {
     finishEditMotion();
     if (fitFrame) fitFrame();
-    offset=Math.max(0,Math.min(seconds-span,value)); timelineLabels(); schedule();
+    offset=Math.max(dayStart,Math.min(dayStart+daySpan-span,value)); timelineLabels(); schedule();
   }
   panBar.onscroll=()=>{
     const travel=panBar.scrollWidth-panBar.clientWidth;
-    if (travel && Math.abs(panBar.scrollLeft-syncedScroll)>.1) panTo(panBar.scrollLeft/travel*(seconds-span));
+    if (travel && Math.abs(panBar.scrollLeft-syncedScroll)>.1) panTo(dayStart+panBar.scrollLeft/travel*(daySpan-span));
   };
   panBar.onkeydown=e=>{
     const step={ArrowLeft:-.08,ArrowRight:.08,PageUp:-.85,PageDown:.85}[e.key];
@@ -905,7 +982,7 @@ function run(gl, scene, initialSelection) {
     e.preventDefault(); panTo(step!==undefined?offset+step*span:e.key==="Home"?0:seconds-span);
   };
   axis.addEventListener("wheel",e=>{
-    if (span>=seconds) return;
+    if (span>=daySpan) return;
     e.preventDefault();
     wheelMotion("pan", (e.deltaX||e.deltaY)*(e.deltaMode===1?16:e.deltaMode===2?timeline.clientWidth:1),
       d=>panTo(offset+d*span/timeline.clientWidth));
@@ -916,7 +993,7 @@ function run(gl, scene, initialSelection) {
     shoots.forEach((s,i) => {
       const left=Math.max(0,(s.start-offset)/span), right=Math.min(1,(s.end-offset)/span);
       const b=shootButtons[i];
-      b.hidden=right<=left;
+      b.hidden=!!layerRows.length || right<=left || s.times.at(-1)<dayStart || s.times[0]>dayStart+daySpan;
       b.style.left=100*left+"%"; b.style.width=100*Math.max(0,right-left)+"%";
     });
     paintRuler();
@@ -1025,6 +1102,7 @@ function run(gl, scene, initialSelection) {
     return null;
   }
   function pointerKey(event,view) {
+    if(layerRows.length && view===timeline) return layerHit(event)?.shoot.key||null;
     const button=event.target.closest("[data-key]");
     if (button) return button.dataset.key;
     const box=view.getBoundingClientRect();
@@ -1037,6 +1115,8 @@ function run(gl, scene, initialSelection) {
     return s?.key||null;
   }
   function fitTimeRange(nextOffset,nextSpan) {
+    nextSpan=Math.min(nextSpan,daySpan);
+    nextOffset=Math.max(dayStart,Math.min(dayStart+daySpan-nextSpan,nextOffset));
     if (fitFrame) fitFrame();
     const x=offset,w=span;
     fitFrame=animate(170,f=>{
@@ -1057,8 +1137,8 @@ function run(gl, scene, initialSelection) {
     } else {
       if (!factor) {fitTimeRange(0,seconds); return;}
       if (fitFrame) fitFrame();
-      const next=Math.min(seconds,Math.max(1,span/factor));
-      offset=Math.max(0,Math.min(seconds-next,offset+anchor*(span-next))); span=next;
+      const next=Math.min(daySpan,Math.max(1,span/factor));
+      offset=Math.max(dayStart,Math.min(dayStart+daySpan-next,offset+anchor*(span-next))); span=next;
       buildTimeline(); timelineLabels();
     }
     schedule();
@@ -1105,6 +1185,7 @@ function run(gl, scene, initialSelection) {
     return lo;
   }
   function captureAt(key,event) {
+    if(layerRows.length) return layerHit(event)?.index||0;
     const tile=event.target.closest("[data-photo]");
     if (tile) return Number(tile.dataset.photo);
     const times=shoots[Number(key.slice(6))].times;
@@ -1729,6 +1810,9 @@ function run(gl, scene, initialSelection) {
     if (action==="split" && picked.size!==1) return;
     const s=shootFor(key);
     if (!s?.incoming?.length) return;
+    if (layerRows.length || dayPicker.value!=="All dates") {
+      dayPicker.value="All dates";layerPicker.value="All shoots";updateLayers();
+    }
     if (fitFrame) fitFrame();
     mode=action; timeline.classList.add("editing");
     const button=shootButtons[shoots.indexOf(s)];
@@ -1772,11 +1856,13 @@ function run(gl, scene, initialSelection) {
     if (committing) return;
     stopWheel();
     let target=dropdown ? chosen : keyboard ? keyboardTarget || event.target.dataset.key || chosen : pointerKey(event,view);
+    const rowHit=keyboard && !dropdown?layerHit(event):null;
+    if (rowHit) {target=rowHit.shoot.key;activeCapture=rowHit.index;}
     if (pairIncludes(chosen,target)) target=chosen;
     if (mode) {cancelEdit();return;}
     if (target) {
       if (!picked.has(asShoot(target)?.key)) {picked.clear(); pickedDestinations.clear(); anchor=target;}
-      if (target!==chosen) activeCapture=0;
+      if (target!==chosen && !rowHit) activeCapture=0;
       if (target.startsWith("shoot-") && !keyboard) activeCapture=captureAt(target,event);
       change(target,target);
       markCapture(); paintSelection();
@@ -1887,13 +1973,14 @@ function run(gl, scene, initialSelection) {
     view.addEventListener("focusout",()=>change(null));
     view.addEventListener("click",e=>{
       if (committing) return;
-      const key=e.detail?pointerKey(e,view):e.target.dataset.key;
+      const hit=view===timeline && layerHit(e);
+      const key=hit?hit.shoot.key:e.detail?pointerKey(e,view):e.target.dataset.key;
       if (mode && view===timeline) {targetEdit(key,e.detail?e:null); if (candidate) applyEdit(); else cancelEdit(); return;}
       if (mode) cancelEdit();
       if (markPicked(key,e,view)) return;
       const hadPicks=picked.size>0;
       picked.clear(); pickedDestinations.clear(); anchor=key;
-      activeCapture=key?.startsWith("shoot-") && e.detail ? captureAt(key,e) : 0;
+      activeCapture=hit?hit.index:key?.startsWith("shoot-") && e.detail ? captureAt(key,e) : 0;
       const selection=/^(source|destination)-/.test(key)?folderSelection(key):
         key===chosen && !(e.detail && key?.startsWith("shoot-")) ? null : key||null;
       change(selection?.startsWith("pair-")?selection:key||null,selection,hadPicks);
@@ -1907,7 +1994,7 @@ function run(gl, scene, initialSelection) {
         const across=(e.clientX-rect.left)/view.clientWidth;
         const anchor=view===map?(e.clientY-rect.top)/view.clientHeight:across;
         wheelMotion("zoom-"+view.id,delta,d=>setZoom(view,Math.exp(-d*.002),anchor,across));
-      } else if (view===timeline && span<seconds &&
+      } else if (view===timeline && span<daySpan &&
                  (e.shiftKey || e.deltaX || timeline.scrollHeight<=timeline.clientHeight)) {
         e.preventDefault();
         if (fitFrame) fitFrame();
@@ -1999,7 +2086,7 @@ function run(gl, scene, initialSelection) {
         e.preventDefault(); const step=e.key==="ArrowLeft"?-1:1;
         if (view===timeline && orderedFiles.length) {
           e.stopPropagation();
-          if (e.altKey || span>=seconds) stepFile(step);
+          if (e.altKey || span>=daySpan) stepFile(step);
           else panTo(offset+step*span/10);
           return;
         }
@@ -2327,6 +2414,7 @@ function run(gl, scene, initialSelection) {
     if (next?.assignmentsOnly) {
       next.paths=initialScene.paths;
       next.matches=initialScene.matches;
+      next.metadata=initialScene.metadata;
     }
     scene=next;
     ({folders,routes,shoots,ends}=next||initialScene);
@@ -2348,7 +2436,7 @@ function run(gl, scene, initialSelection) {
       plural(folders.source.length,"source folder"),plural(shoots.length,"shoot")].join(" · ");
     layoutScale=0;
     const scroll=timeline.scrollTop, mapScroll=map.scrollTop;
-    buildLabels(); updateItemTextures(); buildMap(); buildTimeline(); timelineLabels(); resize();
+    buildLabels(); updateItemTextures(); buildMap(); updateLayers(false); resize();
     timeline.scrollTop=scroll; map.scrollTop=mapScroll;
     if (selection) change(null,selection,true);
     if (streams.size) {setBubbles([]);paintContours();}

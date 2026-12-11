@@ -546,7 +546,7 @@ class ReviewAPI:
             state = self.state(version)
             if "scene" in state:
                 # These IDs index the same scan. Capture names, times and copy/found status stay fixed.
-                for field in ("paths", "matches"):
+                for field in ("paths", "matches", "metadata"):
                     del state["scene"][field]
                 state["scene"]["shoots"] = [
                     {field:shoot[field] for field in ("name","dst","sources","routes","found","files")}

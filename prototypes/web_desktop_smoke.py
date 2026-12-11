@@ -31,6 +31,11 @@ def run_smoke(api_type, create_window, engine):
         with io.BytesIO() as data:
             Image.new("RGB",(48,72),"#517489").save(data,"JPEG")
             portrait = data.getvalue()
+        with io.BytesIO() as data:
+            exif=Image.Exif()
+            exif[272]="Fixture camera"
+            Image.new("RGB",(64,48),"#177568").save(data,"JPEG",exif=exif)
+            tagged=data.getvalue()
         for n in range(1200):
             ext = ".arw" if n in (99,100) else ".mp4" if n==102 else ".jpg"
             # Two photos straddle the middle of a video-heavy shoot by one second.
@@ -38,6 +43,7 @@ def run_smoke(api_type, create_window, engine):
                 ext=".mp4"
             path = source / "DCIM" / str(n % 4) / f"{n:04}{ext}"
             content = b"RAW preview\0"+jpeg if ext==".arw" else b"video fixture" if ext==".mp4" else portrait if n%3==1 else jpeg
+            if n==0: content=tagged
             path.write_bytes(content + n.to_bytes(4, "big"))
             stamp = 1767261600 + (n // 200) * 86400 + (n % 200) * 30
             if n in (699,700):
@@ -240,6 +246,15 @@ def run_smoke(api_type, create_window, engine):
                 until("!document.querySelector('#previousFile').disabled && document.querySelector('#status').textContent.includes('0001.jpg')")
                 js("document.querySelector('#previousFile').click()")
                 until("document.querySelector('#previousFile').disabled")
+                js("""window.pickLayer=(id,value)=>{const e=document.getElementById(id);e.value=value;e.dispatchEvent(new Event('change'));};
+                    pickLayer('timelineDay',document.querySelector('#timelineDay').options[1].value);
+                    pickLayer('timelineLayer','Source folder');""")
+                assert js("[...document.querySelectorAll('.layer-row')].every(b=>b.textContent.includes('50 files')) && document.querySelectorAll('.layer-row').length===4")
+                js("pickLayer('timelineLayer','File type')")
+                assert js("[...document.querySelectorAll('.layer-row')].some(b=>b.textContent.startsWith('MP4'))")
+                js("pickLayer('timelineLayer','Camera')")
+                assert js("[...document.querySelectorAll('.layer-row')].map(b=>b.textContent).sort().join('|')==='Fixture camera · 1 file|Unknown · 199 files'")
+                js("pickLayer('timelineDay','All dates');pickLayer('timelineLayer','All shoots')")
                 print("Thumbnail visible during scan:", js("window.earlyPhotos"), flush=True)
                 js("""
                     const timeline = document.querySelector('#timeline');
@@ -341,6 +356,7 @@ def run_smoke(api_type, create_window, engine):
                 until(f"""[...document.querySelector('{crowded}').querySelectorAll('.film-photo img')].filter(i=>i.naturalWidth).length===2""")
                 dimensions=js(f"""[...document.querySelector('{crowded}').querySelectorAll('.film-photo')].map(t=>
                     [t.offsetLeft,t.offsetWidth,t.offsetHeight,t.firstChild.naturalWidth/t.firstChild.naturalHeight])""")
+                dimensions.sort(key=lambda frame:frame[0])
                 assert all(h==44 and abs(w-r*h)<1 for _,w,h,r in dimensions),dimensions
                 assert dimensions[1][0]-dimensions[0][0]>=(dimensions[0][1]+dimensions[1][1])/2-1,dimensions
                 print("Adjacent portrait and landscape frames:",dimensions,flush=True)

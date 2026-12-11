@@ -113,6 +113,7 @@ class WebReview:
         self.scene = dict(folders=folders, routes=[r for _, r in routes], ends=ends, shoots=shoots, staging=model.staging,
                           paths=previous.scene["paths"] if previous else [str(item.path.relative_to(model.root)) for item in self.items],
                           matches=previous.scene["matches"] if previous else [str(item.match or "") for item in self.items],
+                          metadata=previous.scene["metadata"] if previous else [item.labels or {} for item in self.items],
                           start=first.isoformat() + "Z" if first else None,
                           seconds=max(1, (self.items[-1].when - first).total_seconds()) if first else 1,
                           captures=len(self.items))
