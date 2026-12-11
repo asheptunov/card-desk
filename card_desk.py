@@ -275,8 +275,8 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
     remembered_paths = {}
     staged_sizes = {}
     ignored = []
-    index_roots = [inside(brick, n) for n in (layout.archive, layout.staging) if n]
-    stage=index_roots[-1]
+    stage = inside(brick, layout.staging)
+    index_roots = [inside(brick, name) for name in layout.archive] + [stage]
     used_bytes = drive_used(brick)
     found_bytes = files_found = 0
 
@@ -944,18 +944,53 @@ class Desk:
         fields=[
             ("source_dirs","Source subfolders","One per line. Use . for the entire source."),
             ("staging","Import folder","New shoots are copied to this folder inside the destination."),
-            ("archive","Archive folder","Checked for duplicates inside the destination. Optional."),
+            ("archive","Archive folders","Checked for duplicates inside the destination. One per line. Optional."),
             ("media","Media file types","Separate file types with spaces, such as jpg mp4 wav."),
             ("sidecars","Companion file types","Companion files such as xmp or xml. Optional."),
             ("reserve_gib","Keep free (GiB)","Space to leave available on the destination."),
         ]
         widgets={}
+        list_fields=("source_dirs","archive")
+        shortcut="Command" if sys.platform=="darwin" else "Control"
+
+        def browse(key,title):
+            widget=widgets[key]
+            location="source" if key=="source_dirs" else "destination"
+            root=self.prefs.available_path(location)
+            try:
+                if not root:
+                    raise ValueError(f"Choose or reconnect the {location} folder before browsing.")
+                selected=filedialog.askdirectory(parent=win,title=title,initialdir=root,mustexist=True)
+                if not selected:
+                    return
+                base=Path(root).resolve()
+                path=Path(selected).resolve()
+                if not path.is_relative_to(base) or (path==base and key!="source_dirs"):
+                    raise ValueError(f"Choose a folder inside the {location} folder.")
+                relative=path.relative_to(base).as_posix()
+                if relative!=relative.strip():
+                    raise ValueError("Choose a folder whose name starts and ends without spaces.")
+                replace(self.prefs.layout,**{key:(relative,) if key in list_fields else relative})
+                if key in list_fields:
+                    current=widget.get("1.0","end-1c")
+                    if relative not in (p.strip().replace("\\","/") for p in current.splitlines()):
+                        separator="\n" if current and not current.endswith("\n") else ""
+                        widget.insert("end-1c",separator+relative)
+                        widget.see("end-1c")
+                else:
+                    widget.delete(0,"end")
+                    widget.insert(0,relative)
+            except (OSError,ValueError) as error:
+                messagebox.showerror(title,str(error),parent=win)
+            finally:
+                widget.focus_set()
+
         for i,(key,title,hint) in enumerate(fields):
             row=i*2
             ttk.Label(form,text=title).grid(row=row,column=0,sticky="nw",padx=(0,12))
             value=getattr(self.prefs.layout,key)
-            if key=="source_dirs":
-                widget=tk.Text(form,width=48,height=5,wrap="none",tabstyle="wordprocessor")
+            if key in list_fields:
+                widget=tk.Text(form,width=48,height=5 if key=="source_dirs" else 2,wrap="none",tabstyle="wordprocessor")
                 widget.bind("<Tab>",lambda e:(e.widget.tk_focusNext().focus_set(),"break")[1])
                 widget.bind("<Shift-Tab>",lambda e:(e.widget.tk_focusPrev().focus_set(),"break")[1])
                 widget.insert("1.0","\n".join(value))
@@ -963,6 +998,14 @@ class Desk:
                 widget=ttk.Entry(form,width=48)
                 widget.insert(0," ".join(value) if key in ("media","sidecars") else str(value))
             widget.grid(row=row,column=1,sticky="ew")
+            if key in (*list_fields,"staging"):
+                action={"source_dirs":"Add source subfolder","archive":"Add archive folder",
+                        "staging":"Choose import folder"}[key]
+                command=lambda k=key,t=action:browse(k,t)
+                button=ttk.Button(form,text=action+"…",command=command)
+                button.grid(row=row,column=2,sticky="nw",padx=(8,0))
+                widget.bind(f"<{shortcut}-o>",lambda _,cmd=command:(cmd(),"break")[1])
+                hint+=f" {'Cmd' if shortcut=='Command' else 'Ctrl'} + O to browse."
             ttk.Label(form,text=hint,wraplength=360).grid(row=row+1,column=1,sticky="w",pady=(1,8))
             widgets[key]=widget
 
@@ -980,11 +1023,11 @@ class Desk:
         win.bind("<Alt-s>",lambda _:smooth_button.invoke())
 
         def save():
-            values={k:w.get().strip() for k,w in widgets.items() if k!="source_dirs"}
-            dirs=widgets["source_dirs"].get("1.0","end").splitlines()
-            values["source_dirs"]=tuple(s.strip().replace("\\","/") for s in dirs if s.strip())
-            for key in ("archive","staging"):
-                values[key]=values[key].replace("\\","/")
+            values={k:w.get().strip() for k,w in widgets.items() if k not in list_fields}
+            for key in list_fields:
+                lines=widgets[key].get("1.0","end").splitlines()
+                values[key]=tuple(s.strip().replace("\\","/") for s in lines if s.strip())
+            values["staging"]=values["staging"].replace("\\","/")
             for key in ("media","sidecars"):
                 values[key]=tuple(e.lower().lstrip(".") for e in values[key].split())
             try:
@@ -1006,11 +1049,12 @@ class Desk:
                 self.timeline.draw()
             win.destroy()
         buttons=ttk.Frame(form)
-        buttons.grid(row=len(fields)*2+3,columnspan=2,sticky="ew")
+        buttons.grid(row=len(fields)*2+3,columnspan=3,sticky="ew")
         ttk.Button(buttons,text="Clear cache",command=self.forget_checksums).pack(side="left")
         ttk.Button(buttons,text="Error reports…",command=self.open_reports).pack(side="left",padx=4)
         ttk.Button(buttons,text="Save settings",command=save).pack(side="right")
         ttk.Button(buttons,text="Cancel",command=win.destroy).pack(side="right",padx=4)
+        widgets["source_dirs"].focus_set()
 
     def open_reports(self):
         try:
