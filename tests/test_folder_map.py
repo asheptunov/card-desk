@@ -88,7 +88,8 @@ class FolderMapTests(unittest.TestCase):
                          patch("card_desk.shutil.disk_usage", return_value=SimpleNamespace(used=used),
                                side_effect=used if isinstance(used, OSError) else None) as usage:
                         scan(card, library, lambda *event: events.append(event))
-                    self.assertCountEqual([args.args[0] for args in usage.call_args_list], [card, library])
+                    self.assertCountEqual([args.args[0] for args in usage.call_args_list],
+                                          [card.resolve(), library.resolve()])
                     label = "Searching Photos to cull · 100 files found"
                     if expected is None:
                         self.assertIn((label, 100, None), events)
