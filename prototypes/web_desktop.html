@@ -102,6 +102,31 @@
   <button id="scan" disabled title="Ctrl + Enter to scan both folders">Scan folders</button>
   <button id="cancelScan" hidden aria-keyshortcuts="Escape" title="Esc to cancel scan">Cancel scan</button>
 </div>
+<button id="settingsButton" disabled title="Ctrl + , to open settings">Settings…</button>
+<dialog id="settingsDialog" aria-labelledby="settingsTitle">
+  <form id="settingsForm">
+    <h2 id="settingsTitle">Settings</h2>
+    <label>Source subfolders (one per line, . for the entire source)<textarea name="source_dirs" required></textarea></label>
+    <button type="button" data-browse="source_dirs">Add source subfolder…</button>
+    <label>Import folder<input name="staging" required></label>
+    <button type="button" data-browse="staging">Choose import folder…</button>
+    <label>Archive folders (one per line)<textarea name="archive"></textarea></label>
+    <button type="button" data-browse="archive">Add archive folder…</button>
+    <label>Media file types (space-separated)<input name="media" required></label>
+    <label>Companion file types (space-separated)<input name="sidecars"></label>
+    <label>Keep free (GiB)<input type="number" name="reserve_gib" min="0" max="100000" required></label>
+    <label><input type="checkbox" name="import_what_fits"> Import what fits when space is low</label>
+    <label><input type="checkbox" name="shoot_thumbnails"> Show photo thumbnails on shoots</label>
+    <label><input type="checkbox" name="smooth_scrolling"> Smooth scrolling</label>
+    <p id="settingsError" role="alert"></p>
+    <button type="button" id="settingsCancel">Cancel</button> <button>Save</button>
+  </form>
+</dialog>
+<style>
+  #settingsDialog {width:min(32rem,85vw); max-height:80vh; overflow:auto}
+  #settingsForm label {display:block; margin-top:.65em}
+  #settingsForm textarea, #settingsForm input:not([type=checkbox]) {display:block; width:100%; box-sizing:border-box; font:inherit}
+</style>
 <p id="scanMessage" role="status">Opening the preview…</p>
 <progress id="scanMeter" max="100" aria-label="Current scan stage" aria-describedby="scanMessage" hidden></progress>
 <p id="scanEta" role="status" hidden></p>
@@ -145,6 +170,45 @@
 <script type="module">
 const el = id => document.getElementById(id);
 const sides = ["source", "destination"];
+const settingsDialog=el("settingsDialog"), form=el("settingsForm");
+el("settingsButton").onclick=async ()=>{
+  try {
+    const {layout,...options}=await api.settings();
+    for (const [key,value] of Object.entries(layout)) {
+      form.elements[key].value=Array.isArray(value)?value.join(["media","sidecars"].includes(key)?" ":"\n"):value;
+    }
+    for (const [key,value] of Object.entries(options)) form.elements[key].checked=value;
+    el("settingsError").textContent="";
+    settingsDialog.showModal();
+  } catch(error) {el("scanMessage").textContent=error.message;}
+};
+el("settingsCancel").onclick=()=>settingsDialog.close();
+for (const button of form.querySelectorAll("[data-browse]")) {
+  const key=button.dataset.browse, field=form.elements[key];
+  button.onclick=async ()=>{
+    try {
+      const path=await api.browse_setting(key);
+      if (path && key==="staging") field.value=path;
+      else if (path && !field.value.split("\n").includes(path)) field.value=[field.value.trimEnd(),path].filter(Boolean).join("\n");
+    } catch(error) {el("settingsError").textContent=error.message;}
+    field.focus();
+  };
+  field.onkeydown=e=>{if((e.ctrlKey||e.metaKey) && e.key==="o"){e.preventDefault();button.click();}};
+  button.title="Ctrl / Cmd + O to browse from the folder field";
+}
+form.onsubmit=async e=>{
+  e.preventDefault();
+  const f=form.elements, values={reserve_gib:f.reserve_gib.valueAsNumber, staging:f.staging.value.trim().replaceAll("\\","/")};
+  for (const key of ["source_dirs","archive"]) values[key]=f[key].value.split("\n").map(v=>v.trim().replaceAll("\\","/")).filter(Boolean);
+  for (const key of ["media","sidecars"]) values[key]=f[key].value.toLowerCase().split(/\s+/).filter(Boolean).map(v=>v.replace(/^\./,""));
+  try {
+    await api.save_settings(values,f.import_what_fits.checked,f.shoot_thumbnails.checked,f.smooth_scrolling.checked);
+    const photos=el("showPhotos");
+    if (photos && photos.checked!==f.shoot_thumbnails.checked) {photos.checked=f.shoot_thumbnails.checked;photos.dispatchEvent(new Event("change"));}
+    settingsDialog.close();
+    await refresh();
+  } catch(error) {el("settingsError").textContent=error.message;}
+};
 let api, version = -1, busy = false, choosing = false, selected = null, page = 0;
 let focusResults = false;
 let pendingPhotos = [], decoding = 0, galleryRequest = 0;
@@ -381,6 +445,7 @@ for (const [id, step] of [["previous",-1], ["next",1]])
   el(id).onclick = () => selected && showFiles(selected.key, selected.label, page+step);
 
 function render(state,preferred=null) {
+  el("settingsButton").disabled=state.busy || choosing;
   if (state.version<version) return;
   for (const key of ["undo","redo"]) el(key).disabled=state.busy || !state[key];
   el("classic").hidden = !state.switchable;
@@ -475,6 +540,8 @@ el("classic").onclick = async () => {
   finally { openingClassic = false; }
 };
 document.addEventListener("keydown", e => {
+  if (document.querySelector("dialog[open]")) return;
+  if ((e.ctrlKey || e.metaKey) && e.key===",") {e.preventDefault();el("settingsButton").click();return;}
   const alt = e.altKey && !e.ctrlKey && !e.metaKey;
   const id = alt ? ({s:"source", d:"destination", v:"classic", ArrowLeft:"previous", ArrowRight:"next"})[e.key] :
     e.ctrlKey && e.key === "Enter" ? "scan" : null;

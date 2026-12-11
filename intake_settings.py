@@ -43,6 +43,8 @@ class Layout:
             raise ValueError("Use space-separated file extensions, such as jpg nef mp4.")
         if set(self.media).intersection(self.sidecars):
             raise ValueError("Each extension must belong to only one file type.")
+        for key in ("media", "sidecars"):
+            object.__setattr__(self, key, tuple(getattr(self, key)))
         if type(self.reserve_gib) is not int or not 0 <= self.reserve_gib <= 100000:
             raise ValueError("Choose a free-space reserve between 0 and 100000 GiB.")
 

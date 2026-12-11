@@ -5,14 +5,14 @@ import sys
 import threading
 import time
 from concurrent.futures import CancelledError
-from dataclasses import replace
+from dataclasses import asdict, replace
 from functools import lru_cache
 from pathlib import Path
 
 from card_desk import PhaseETA, SearchTimes, folder_name, roots, scan, shoot_groups
 from file_browser import IMAGE_TYPES, RAW_TYPES, directory_files, thumbnail
 from folder_map import FolderMap
-from intake_settings import device, inside
+from intake_settings import Layout, device, inside
 from renderer_switch import ViewSwitch
 from prototypes.web_review import WebReview
 from review import PlanHistory, combine_shoots, split_name, folder_list, merge_groups, outside_scan
@@ -104,6 +104,45 @@ class ReviewAPI:
             if seen != self._version:
                 result.update(scene=dict(self._review.scene,version=self._version,thumbnails=self._shoot_thumbnails) if self._review else None, remap=self._remap)
             return result
+
+    def settings(self):
+        with self._lock:
+            prefs = self._preferences
+            return dict(layout=asdict(prefs.layout), import_what_fits=prefs.import_what_fits,
+                        shoot_thumbnails=prefs.shoot_thumbnails, smooth_scrolling=prefs.smooth_scrolling)
+
+    def browse_setting(self, key):
+        import webview
+        if key not in ("source_dirs", "staging", "archive"):
+            raise ValueError("Choose a folder setting.")
+        side = "source" if key == "source_dirs" else "destination"
+        root = self._preferences.available_path(side)
+        if not root:
+            raise ValueError(f"Choose or reconnect the {side} folder before browsing.")
+        choice = self._window.create_file_dialog(webview.FileDialog.FOLDER, directory=root)
+        if not choice:
+            return None
+        path, base = Path(choice[0]).resolve(), Path(root).resolve()
+        if not path.is_relative_to(base) or (path == base and key != "source_dirs"):
+            raise ValueError(f"Choose a folder inside the {side} folder.")
+        relative = path.relative_to(base).as_posix()
+        replace(self._layout, **{key: relative if key == "staging" else (relative,)})
+        return relative
+
+    def save_settings(self, values, partial, thumbnails, smooth):
+        with self._lock:
+            if self._busy:
+                raise ValueError("Wait for the current operation to finish.")
+            layout = Layout(**values)
+            prefs = replace(self._preferences, layout=layout, import_what_fits=partial,
+                            shoot_thumbnails=thumbnails, smooth_scrolling=smooth)
+            prefs.save()
+            if layout != self._layout:
+                self._reset()
+                self._message = "Settings saved. Scan folders to apply the new layout."
+            self._preferences = prefs
+            self._layout = layout
+            self._shoot_thumbnails = thumbnails
 
     def open_classic(self):
         if self._switch:
@@ -414,7 +453,8 @@ def create_window(api):
     window = webview.create_window("Card Desk · WebGL trial", html=desktop_page(),
                                    width=1280, height=880, min_size=(640, 480),
                                    background_color="#f6f8f8", text_select=True)
-    window.expose(api.choose, api.state, api.start_scan, api.cancel_scan, api.files, api.photo, api.open_classic,
+    window.expose(api.settings, api.save_settings, api.browse_setting,
+                  api.choose, api.state, api.start_scan, api.cancel_scan, api.files, api.photo, api.open_classic,
                   api.actions, api.dialog, api.dialog_photo, api.apply_edit)
     api._window = window
     window.events.closed += api._closed.set

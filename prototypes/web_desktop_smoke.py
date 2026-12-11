@@ -615,12 +615,24 @@ def run_smoke(api_type, create_window, engine):
                 js("document.querySelector('#scan').click()")
                 until("document.querySelector('#scanMessage').textContent.startsWith('No supported captures')")
                 assert js("!document.querySelector('#charts').hidden && !!document.querySelector('.destination') && !document.querySelector('.shoot')")
+                js("document.dispatchEvent(new KeyboardEvent('keydown',{key:',',ctrlKey:true,bubbles:true}))")
+                until("document.querySelector('#settingsDialog').open")
+                js("document.querySelector('[name=staging]').value='Discard';document.querySelector('#settingsCancel').click()")
+                assert not (root/"prefs.json").exists()
+                js("document.querySelector('#settingsButton').click()")
+                until("document.querySelector('#settingsDialog').open")
+                js("document.querySelector('[name=staging]').value='../outside';document.querySelector('#settingsForm').requestSubmit()")
+                until("document.querySelector('#settingsError').textContent.length>0")
+                js("document.querySelector('[name=staging]').value='New inbox';document.querySelector('#settingsForm').requestSubmit()")
+                until("!document.querySelector('#settingsDialog').open && !document.querySelector('.destination')")
+                assert Preferences.load().layout.staging == "New inbox"
             except Exception as error:
                 failures.append(error)
             finally:
                 window.destroy()
 
-        with patch("comparison_cache.cache_file", return_value=root / "checks.sqlite3"):
+        with patch("comparison_cache.cache_file", return_value=root / "checks.sqlite3"), \
+                patch("intake_settings.settings_file", return_value=root / "prefs.json"):
             webview.start(test, gui=engine)
         if failures:
             raise failures[0]
