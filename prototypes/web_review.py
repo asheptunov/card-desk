@@ -1,12 +1,13 @@
 """Chart geometry and selection membership for the GPU review windows."""
 from collections import Counter, defaultdict
 
+from file_browser import IMAGE_TYPES, RAW_TYPES
 from filmstrip import capture_clusters
 from folder_map import FOUND_COLOR, folder_bands, section_identity
 
 
 class WebReview:
-    def __init__(self, model, full_height=72, min_band=20/3):
+    def __init__(self, model, full_height=72, min_band=20/3, *, previous=None):
         self.items = model.items
         self.model = model
         self.extra_paths = defaultdict(list)
@@ -52,6 +53,13 @@ class WebReview:
         assignments, clusters = capture_clusters(model)
         shoots = []
         first = self.items[0].when if self.items else None
+        if previous is not None and previous.items is self.items:
+            self.names,self.photo,self.times = previous.names,previous.photo,previous.times
+        else:
+            photo_types = IMAGE_TYPES | RAW_TYPES
+            self.names = [item.path.name for item in self.items]
+            self.photo = [item.path.suffix.lower() in photo_types for item in self.items]
+            self.times = [(item.when-first).total_seconds() for item in self.items]
         for n, cluster in enumerate(clusters):
             i = cluster[0]
             dest = assignments[i][1]
@@ -61,7 +69,11 @@ class WebReview:
                                sources=sorted({indices["source"][s] for s, _, _ in linked}),
                                routes=sorted(route_ids[r] for r in linked if r in route_ids),
                                found=all(r[2] == "found" for r in linked),
-                               times=[(self.items[j].when - first).total_seconds() for j in cluster]))
+                               files=cluster,
+                               names=[self.names[j] for j in cluster],
+                               photos=[k for k,j in enumerate(cluster) if self.photo[j]],
+                               incoming=[k for k,j in enumerate(cluster) if not self.items[j].match],
+                               times=[self.times[j] for j in cluster]))
             key = f"shoot-{n}"
             self._register(key, ("shoot", self.items[i].path))
             self.members[key] = cluster

@@ -1,15 +1,43 @@
 import unittest
 from datetime import datetime, timedelta
+from io import BytesIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from card_desk import Item
 from folder_map import FolderMap
+from file_browser import thumbnail
 from prototypes.web_review import WebReview
 from prototypes.web_desktop import ReviewAPI
 from intake_settings import Preferences
 
 
 class WebReviewTests(unittest.TestCase):
+    def test_raw_thumbnail_uses_a_complete_preview_of_sufficient_size(self):
+        from PIL import Image
+
+        def jpeg(size, color):
+            with BytesIO() as out:
+                Image.new("RGB", size, color).save(out, "JPEG")
+                return out.getvalue()
+
+        small = jpeg((80, 64), "blue")
+        medium = jpeg((400, 300), "green")
+        large = jpeg((800, 600), "red")
+        with TemporaryDirectory() as temp:
+            raw = Path(temp) / "capture.arw"
+            raw.write_bytes(small + medium + large)
+            with thumbnail(raw, preview_size=(256, 160)) as preview:
+                self.assertEqual(preview.size, (213, 160))
+                self.assertGreater(preview.getpixel((0, 0))[1], 100)
+            with thumbnail(raw) as preview:
+                self.assertGreater(preview.getpixel((0, 0))[0], 200)
+            # The medium JPEG crosses the initial read boundary. Decode the complete
+            # file preview on the fallback pass, including the prefix already read.
+            raw.write_bytes(small.ljust(512 * 1024 - 100, b"\0") + medium)
+            with thumbnail(raw, preview_size=(256, 160)) as preview:
+                self.assertGreater(preview.getpixel((0, 0))[1], 100)
+
     def test_browser_distinguishes_duplicate_names_and_unlinked_sections(self):
         root = Path("card")
         when = datetime(2026,1,1)
@@ -34,7 +62,6 @@ class WebReviewTests(unittest.TestCase):
         items = [Item(root/folder/f"{i}.jpg",1,0,datetime(2026,1,1,i),"test")
                  for i,folder in enumerate(("A","B","A","B"))]
         groups = [("First",items[:3]),("Second",items[3:])]
-        api._inventory = root,items,[],[],{},"stage"
         api._groups = groups
         api._review = WebReview(FolderMap(root,items,groups,[],[],{},"stage"))
         route = api._review.keys[Path("A"),"First","copy"]
@@ -48,6 +75,79 @@ class WebReviewTests(unittest.TestCase):
         result = api.edit(1,key,0,"split","First",1)
         self.assertEqual(api._review.members[result],[1,2,3])
         self.assertEqual([x.path for x in dict(api._groups)["First"]],[x.path for x in items[1:]])
+
+    def test_rename_from_a_copy_ribbon_changes_the_whole_shoot_and_supports_undo(self):
+        api = ReviewAPI(Preferences())
+        root = Path("card")
+        items = [Item(root/source/f"{i}.jpg",1,0,datetime(2026,12,5,i),"test")
+                 for i,source in enumerate(("A","B","A"))]
+        groups = [("morning",items[:2]),("Night",items[2:])]
+        existing = {"Evening":1}
+        api._groups = groups
+        api._review = WebReview(FolderMap(root,items,groups,[],[],existing,"stage"))
+        ribbon = api._review.keys[Path("A"),"morning","copy"]
+        for name in ("night","Evening","../Morning"):
+            with self.assertRaises(ValueError):
+                api.edit(0,ribbon,0,"shoot_name",name,0)
+        key = api.edit(0,ribbon,0,"shoot_name","Morning",0)
+        self.assertEqual(api._review.members[key],[0,1])
+        self.assertEqual(dict(api._groups)["Night"],items[2:])
+        api.restore(1,False)
+        self.assertEqual(api._groups,groups)
+
+    def test_mixed_shoot_edits_use_incoming_members_and_reset_history(self):
+        api = ReviewAPI(Preferences())
+        root = Path("card")
+        files = [Item(root/f"{i}.jpg",1,0,datetime(2026,12,5,i),"test") for i in range(5)]
+        files[0].match = "stage/Morning/old.jpg"
+        groups = [("Morning",files[1:3]),("Noon",files[3:4]),("Night",files[4:])]
+        existing = {"Morning":1,"Morning-2":1}
+        api._groups = groups
+        api._review = WebReview(FolderMap(root,files,groups,[],[],existing,"stage"))
+        k = api._review.shoot_by_path[files[0].path]
+        self.assertTrue(api.actions(0,k,0)["merge"])
+        self.assertTrue(api.actions(0,k,0)["split"])
+        api.edit(0,k,0,"split",None,1)
+        self.assertEqual(dict(api._groups)["Morning-3"],files[2:3])
+        api.restore(1,False)
+        self.assertEqual(api._groups,groups)
+        keys = [api._review.shoot_by_path[files[i].path] for i in (0,4)]
+        api.merge(2,keys,keys[1])
+        self.assertEqual(dict(api._groups),{"Noon":files[3:4],"Night":files[1:3]+files[4:]})
+        self.assertNotIn(files[0].path,api._review.model.target)
+        self.assertFalse(api.state(3)["redo"])
+        with self.assertRaises(ValueError):
+            api.merge(2,keys,keys[1])
+        api._reset()
+        self.assertFalse(api.state(3)["undo"])
+
+    def test_edit_response_keeps_scan_metadata_and_splits_ties_in_display_order(self):
+        root = Path("card")
+        stamp = datetime(2026,12,5)
+        items = [Item(root/name,1,0,stamp,"test") for name in ("B/1.jpg","A/2.jpg","B/3.jpg")]
+        api = ReviewAPI(Preferences())
+        api._groups = [("First",items[:1]),("Other",items[1:])]
+        before = WebReview(FolderMap(root,items,api._groups,[],[],{},"stage"))
+        api._review = before
+        keys = [before.shoot_by_path[items[i].path] for i in (0,1)]
+        merged = api.apply_edit(0,"merge",keys[0],0,keys)
+        self.assertEqual(merged["scene"]["shoots"][0]["files"],[0,1,2])
+        self.assertTrue(merged["scene"]["assignmentsOnly"])
+        self.assertNotIn("names",merged["scene"]["shoots"][0])
+        self.assertEqual(api.state(-1)["scene"]["shoots"][0]["names"],["1.jpg","2.jpg","3.jpg"])
+        self.assertIs(api._review.model.item_sources,before.model.item_sources)
+        self.assertIs(api._review.times,before.times)
+        self.assertIs(api._review.model.matched_target,before.model.matched_target)
+        self.assertEqual(api._review.model.rows[Path("A")][0][1],"To First")
+        self.assertEqual(before.model.rows[Path("A")][0][1],"To Other")
+        split = api.apply_edit(merged["version"],"split",merged["selection"],0,None,1)
+        self.assertEqual(dict(api._groups)["First"],items[:1])
+        self.assertEqual(dict(api._groups)["First-2"],items[1:])
+        self.assertEqual(split["selection"],api._review.keys["destination","First-2"])
+        with self.assertRaises(ValueError):
+            api.apply_edit(merged["version"],"undo")
+        api.apply_edit(split["version"],"undo")
+        self.assertEqual(len(api._groups),1)
 
     def test_partial_selection_tracks_real_files_when_shoots_and_routes_reorder(self):
         root = Path("card")

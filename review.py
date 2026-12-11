@@ -63,13 +63,50 @@ def folder_list(stage):
                    and not p.is_symlink() and p.is_dir() and p.resolve().parent==stage.resolve()),key=str.casefold)
 
 
+class PlanHistory:
+    """Group edits replace file lists, so snapshots only copy the folder list."""
+    def __init__(self):
+        self.undo = []
+        self.redo = []
+
+    def record(self, groups, selected):
+        self.undo.append((list(groups), selected))
+        self.redo.clear()
+
+    def restore(self, groups, selected, redo=False):
+        source, target = (self.redo, self.undo) if redo else (self.undo, self.redo)
+        if not source:
+            return None
+        target.append((list(groups), selected))
+        return source.pop()
+
+
+def split_name(name, existing):
+    used = {folder.casefold() for folder in existing}
+    number = 2
+    while True:
+        suffix = f"-{number}"
+        candidate = name[:160-len(suffix)] + suffix
+        if candidate.casefold() not in used:
+            return candidate
+        number += 1
+
+
+def combine_shoots(groups,target,sources):
+    """Keep the target folder and return its index in the updated plan."""
+    name,items = groups[target]
+    combined = items + [item for i in sorted(sources) for item in groups[i][1]]
+    groups[target] = (name,sorted(combined,key=lambda x:(x.when,str(x.path))))
+    groups[:] = [group for i,group in enumerate(groups) if i not in sources]
+    return target - sum(i < target for i in sources)
+
+
 def merge_groups(groups,index,name):
     """Assign a shoot to a folder, combining its time window with any existing assignment."""
     moved = groups[index][1]
-    for i,(other,items) in enumerate(groups):
+    for i,(other,_) in enumerate(groups):
         if i != index and other == name:
-            groups[i] = (name,sorted(items+moved,key=lambda x:(x.when,str(x.path))))
-            del groups[index]
+            combine_shoots(groups,i,{index})
             return
     groups[index] = (name,moved)
 

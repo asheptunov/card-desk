@@ -194,6 +194,18 @@ if __name__ == "__main__":
             a,b,top,bottom,i=timeline.tiles[1]
             timeline.pick(SimpleNamespace(x=(a+b)/2,y=(top+bottom)/2-timeline.plot.canvasy(0)))
             assert timeline.current==i==1 and timeline.selected==[0,1,2,3]
+            framing = timeline.viewport()
+            desk.editor.start("split")
+            timeline.motion(SimpleNamespace(x=a+(b-a)*.25,y=(top+bottom)/2-timeline.plot.canvasy(0)))
+            assert desk.editor.target=="Portraits" and desk.editor.cut==1
+            assert timeline.viewport()==framing
+            until = time.monotonic()+3
+            while len(timeline.plot.find_withtag("split-photo"))<2 and time.monotonic()<until:
+                root.update()
+                time.sleep(.01)
+            assert len(timeline.plot.find_withtag("split-photo"))==2
+            timeline.axis.event_generate("<ButtonPress-1>",x=4,y=2)
+            assert desk.editor.mode is None and not timeline.plot.find_withtag("split-photo")
             desk.prefs.shoot_thumbnails=False
             timeline.draw()
             assert not timeline.tiles and not timeline.images.wanted
@@ -269,7 +281,7 @@ if __name__ == "__main__":
         root.update_idletasks()
         assert flow.canvas.canvasy(0) > position and flow.display_bitmap is frame
         desk.map_zoom_buttons[2].invoke()
-        assert not flow.canvas.find_withtag("pulse")
+        assert not flow.canvas.find_withtag("particles")
         timeline.fit_view()
         assert timeline.width == timeline.span and timeline.view_motion.target is None
         # Exercise the posted menus without entering a platform-native menu event loop.
@@ -288,13 +300,41 @@ if __name__ == "__main__":
         last = timeline.boxes[0][3][1]
         labels = posted_menu(timeline.plot,last[0],timeline.boxes[0][2]+10,desk.action_menu)
         assert timeline.current == last[1]
-        desk.action_menu.invoke(labels["Split shoot…"])
-        dialog = next(w for w in root.winfo_children() if isinstance(w,tk.Toplevel))
-        box = next(w for w in dialog.winfo_children() if isinstance(w,tk.Listbox))
-        assert box.curselection() == (last[1],)
-        dialog.destroy()
+        before = list(desk.groups)
+        desk.action_menu.invoke(labels["Split shoot"])
+        assert desk.editor.mode=="split"
+        desk.editor.step(1)
+        flow.smooth_scrolling = flow.allow_motion = True
+        def settle_edit():
+            import time
+            samples = []
+            deadline = time.monotonic()+2
+            draw = timeline.draw
+            def sample():
+                samples.append(desk.editor.progress)
+                draw()
+            with patch.object(timeline,"draw",sample):
+                while desk.editor.origins and time.monotonic()<deadline:
+                    root.update()
+                    time.sleep(.008)
+            assert any(0<f<1 for f in samples) and not desk.editor.origins,samples
+        desk.editor.apply()
+        assert len(desk.groups)==len(before)+1
+        settle_edit()
+        desk.restore_edit()
+        assert desk.groups==before
+        settle_edit()
+        desk.restore_edit(True)
+        settle_edit()
+        desk.merge_button.invoke()
+        assert desk.editor.mode=="merge"
+        desk.editor.step(1)
+        desk.editor.apply()
+        assert len(desk.groups)==len(before)
+        settle_edit()
+        flow.smooth_scrolling = flow.allow_motion = False
         labels = posted_menu(timeline.plot,1,1,desk.timeline_background)
-        assert "Zoom to selection" in labels and "Split shoot…" not in labels
+        assert "Zoom to selection" in labels and "Split shoot" not in labels
 
         desk.items[0].match = str(Path(desk.prefs.layout.staging)/"Existing"/"old.jpg")
         desk.groups = [("Portraits",desk.items[1:])]
@@ -342,6 +382,21 @@ if __name__ == "__main__":
         root.after(180,root.quit)
         root.mainloop()
         cache = flow.hover_surface
+        assert cache.grains and flow.canvas.find_withtag("particles")
+        # The destination heading accelerates only its own visible copy routes.
+        focused = next(route for route in cache.grains if route in flow.emphasized)
+        idle = next(route for route in cache.grains if route not in flow.emphasized)
+        root.after(500,root.quit)
+        root.mainloop()
+        start_focus,start_idle = (flow.flow_clocks[route][0] for route in (focused,idle))
+        first = ImageTk.getimage(flow.flow_image).tobytes()
+        root.after(110,root.quit)
+        root.mainloop()
+        assert first != ImageTk.getimage(flow.flow_image).tobytes()
+        focus_travel = flow.flow_clocks[focused][0]-start_focus
+        idle_travel = flow.flow_clocks[idle][0]-start_idle
+        assert 9 < focus_travel/idle_travel < 11
+        print(f"Classic focused/idle ribbon travel ratio {focus_travel/idle_travel:.2f}",flush=True)
         expected = cache.paint(*flow.hover_state()).tobytes()
         assert flow.display_bitmap.tobytes() == expected
         rendered = ImageTk.getimage(flow.curve_image)
@@ -354,6 +409,73 @@ if __name__ == "__main__":
         assert sum(len(shoot["times"]) for shoot in snapshot["shoots"]) == snapshot["captures"] == 36
         for shoot in snapshot["shoots"]:
             assert {snapshot["routes"][i]["dst"] for i in shoot["routes"]} == {shoot["dst"]}
+        # Mixed shoots stay editable when a different capture represents the segment.
+        mixed, middle, last = [name for name,_ in desk.groups]
+        match = desk.items[0]
+        match.match = str(Path(desk.prefs.layout.staging)/mixed/match.path.name)
+        desk.destinations = {mixed:1}
+        desk.groups[0] = (mixed,desk.items[1:12])
+        before = list(desk.groups)
+        desk.refresh()
+        timeline.layer.set("All shoots")
+        timeline.fit()
+        for factor in (.25,4):
+            timeline.zoom(factor)
+            timeline.select_file(0)
+            assert desk.merge_button.instate(["!disabled"])
+        timeline.fit()
+        def point_at(name,state=0):
+            a,b,y,_,_ = next(box for box in timeline.boxes if timeline.group_name(box[4][0])==name)
+            return SimpleNamespace(x=(a+b)/2,y=y+8-timeline.plot.canvasy(0),state=state)
+        timeline.pick(point_at(mixed))
+        flow.nodes["destination",last][0].event_generate("<Shift-Button-1>")
+        assert desk.editor.selected=={mixed,middle,last}
+        timeline.pick(point_at(middle,4))
+        assert desk.editor.selected=={mixed,last}
+        heading = flow.nodes["destination",last][0]
+        heading.focus_force()
+        root.update()
+        heading.event_generate("<Alt-m>")
+        assert desk.editor.mode=="merge"
+        timeline.motion(point_at(last))
+        assert desk.editor.target==last and desk.groups==before
+        desk.timeline_menu(SimpleNamespace())
+        assert desk.editor.mode is None and desk.groups==before
+        desk.merge_button.invoke()
+        timeline.pick(point_at(last))
+        assert [n for n,_ in desk.groups]==[middle,last]
+        assert len(dict(desk.groups)[last])==23
+        assert match.path not in desk.map.target
+        desk.restore_edit()
+        assert desk.groups==before
+        timeline.zoom(.58,0)
+        finish_motion(timeline.view_motion)
+        timeline.set_offset(timeline.span*.05)
+        edit_view=timeline.viewport()
+        point = point_at(mixed)
+        root.focus_force()
+        timeline.plot.event_generate("<Button-1>",x=round(point.x),y=round(point.y))
+        root.update()
+        assert root.focus_get()==timeline.plot
+        def submit_rename():
+            field = root.focus_get()
+            assert field.get()==mixed and field.selection_present()
+            field.delete(0,"end")
+            field.insert(0,"Renamed from timeline")
+            field.event_generate("<Return>")
+        root.after(80,submit_rename)
+        timeline.plot.event_generate(f"<{desk.rename_key}>")
+        root.update()
+        heading = flow.nodes["destination","Renamed from timeline"][0]
+        assert root.focus_get()==heading
+        assert timeline.viewport()==edit_view
+        assert dict(desk.groups)["Renamed from timeline"]==dict(before)[mixed]
+        root.after(80,lambda:root.grab_current().event_generate("<Escape>"))
+        heading.event_generate(f"<{desk.rename_key}>")
+        root.update()
+        assert root.grab_current() is None
+        desk.restore_edit()
+        assert desk.groups==before
         root.destroy()
     else:
         root.mainloop()

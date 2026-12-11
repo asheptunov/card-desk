@@ -13,12 +13,12 @@ from folder_map import FolderMap
 from intake_settings import device, inside
 from renderer_switch import ViewSwitch
 from prototypes.web_review import WebReview
-from review import folder_list, merge_groups, outside_scan
+from review import PlanHistory, combine_shoots, split_name, folder_list, merge_groups, outside_scan
 
 
 def _jpeg(path, size, stamp, bounds=(256,160)):
     try:
-        image = thumbnail(path)
+        image = thumbnail(path, preview_size=bounds)
         if image is not None:
             with image, io.BytesIO() as out:
                 image.thumbnail(bounds)
@@ -36,13 +36,16 @@ class ReviewAPI:
         self._destination_device = preferences.destination_device
         self._switch = switch
         self._layout = preferences.layout
-        self._lock = threading.Lock()
+        self._shoot_thumbnails = preferences.shoot_thumbnails
+        self._lock = threading.RLock()
         self._decoders = threading.BoundedSemaphore(2)
         self._closed = threading.Event()
         self._cancel = threading.Event()
         self._window = None
         self._review = None
         self._version = 0
+        self._last_folder = None
+        self._history = PlanHistory()
         self._groups = []
         self._dialog_rows = []
         self._dialog_id = 0
@@ -56,6 +59,8 @@ class ReviewAPI:
         self._review = None
         self._remap = {}
         self._dialog_rows = []
+        self._last_folder = None
+        self._history = PlanHistory()
         self._groups = []
 
     def choose(self, side):
@@ -77,9 +82,10 @@ class ReviewAPI:
     def state(self, seen):
         with self._lock:
             result = dict(locations=self._locations.copy(), busy=self._busy, cancelling=self._cancel.is_set(), message=self._message,
+                          undo=bool(self._history.undo), redo=bool(self._history.redo),
                           version=self._version, switchable=self._switch is not None)
             if seen != self._version:
-                result.update(scene=self._review.scene if self._review else None, remap=self._remap)
+                result.update(scene=dict(self._review.scene,version=self._version,thumbnails=self._shoot_thumbnails) if self._review else None, remap=self._remap)
             return result
 
     def open_classic(self):
@@ -131,7 +137,6 @@ class ReviewAPI:
                 self._remap = review.remap(self._review) if self._review else {}
                 self._review = review
                 self._groups = groups
-                self._inventory = source,items,ignored,excluded,existing,self._layout.staging
                 self._version += 1
 
         message = "Scan stopped."
@@ -159,7 +164,6 @@ class ReviewAPI:
             with self._lock:
                 if self._cancel.is_set():
                     self._reset()
-                    self._inventory = None
                     self._cancel.clear()
                     message = "Scan cancelled."
                 self._busy = False
@@ -213,8 +217,10 @@ class ReviewAPI:
             times = [(review.items[i].when-first).total_seconds() for i in (members[0],members[-1])] if members else []
             node = ("destination",dest) if dest else ("source",current.path.parent.relative_to(review.model.root)) if current else None
             return dict(source=bool(members or review.extra_paths.get(key)),destination=dest in review.model.existing,
-                        rename=editable,split=editable and len(group)>1 and not (current and current.match),
-                        plan=review.keys.get(node) if current else None,times=times)
+                        rename=editable,split=editable and len(group)>1, merge=editable and len(self._groups)>1,
+                        shoot=review.shoot_by_path[group[0].path] if editable else None,
+                        plan=review.keys.get(node) if current else None,times=times,
+                        splitName=split_name(dest,review.model.destinations) if editable and len(group)>1 else None)
 
     def dialog(self,version,key,capture,action):
         with self._lock:
@@ -233,14 +239,10 @@ class ReviewAPI:
                 rows.extend((p,"Unsupported file type") for p in review.extra_paths.get(key,()))
                 if current:
                     selected = next(n for n,i in enumerate(members) if review.items[i] is current)
-            elif action in ("rename","split") and editable:
-                title = "Change folder" if action=="rename" else "Split shoot"
-                files = group if action=="split" or source is None else [i for i in group if i.path.parent==review.model.root/source]
+            elif action=="rename" and editable:
+                title = "Change folder"
+                files = group if source is None else [i for i in group if i.path.parent==review.model.root/source]
                 rows = [(i.path,str(i.when)) for i in files]
-                if action=="split":
-                    if len(group)<2 or (current and current.match):
-                        raise ValueError("Choose a shoot with at least two incoming files.")
-                    selected = group.index(current) if current else max(range(1,len(group)),key=lambda i:group[i].when-group[i-1].when)
             else:
                 raise ValueError("This action is unavailable for the selection.")
         if folder is not None:
@@ -269,12 +271,22 @@ class ReviewAPI:
             review,_,current,source,dest,group,editable = self._target(version,key,capture)
             if not editable:
                 raise ValueError("Choose a shoot with incoming files.")
+            if action=="split" and name is None:
+                name = split_name(dest,review.model.destinations)
             name = folder_name(name)
             if action=="split":
-                if (current and current.match) or type(boundary) is not int or not 0<boundary<len(group) or name==dest:
+                if type(boundary) is not int or not 0<boundary<len(group) or name==dest:
                     raise ValueError("Choose a file after the first and a different folder name.")
-                keep,moved = group[:boundary],group[boundary:]
-            elif action=="rename":
+                # Use the displayed capture order even when several folders share a timestamp.
+                shoot = review.shoot_by_path[group[0].path]
+                ordered = [review.items[i] for i in review.members[shoot] if not review.items[i].match]
+                keep,moved = ordered[:boundary],ordered[boundary:]
+            elif action in ("rename","shoot_name"):
+                if name==dest:
+                    return review.keys["destination",dest]
+                if action=="shoot_name":
+                    review.model.check_rename(dest,name)
+                    source = None
                 moved = [i for i in group if source is None or i.path.parent==review.model.root/source]
                 paths = {i.path for i in moved}
                 keep = [i for i in group if i.path not in paths]
@@ -284,12 +296,63 @@ class ReviewAPI:
             i = next(i for i,(n,_) in enumerate(groups) if n==dest)
             groups[i:i+1] = ([(dest,keep)] if keep else []) + [(name,moved)]
             merge_groups(groups,i+bool(keep),name)
-            root,items,ignored,excluded,existing,staging = self._inventory
-            updated = WebReview(FolderMap(root,items,groups,ignored,excluded,existing,staging))
-            self._groups,self._review = groups,updated
-            self._remap = updated.remap(review)
-            self._version += 1
-            return updated.keys["destination",name]
+            return self._apply(groups,name,dest)
+
+    def _apply(self,groups,name,previous,record=True):
+        model = self._review.model.with_groups(groups)
+        updated = WebReview(model,previous=self._review)
+        if record:
+            self._history.record(self._groups,previous)
+        self._remap = updated.remap(self._review)
+        self._last_folder = name
+        self._groups,self._review = groups,updated
+        self._version += 1
+        return updated.keys.get(("destination",name))
+
+    def merge(self,version,keys,target):
+        with self._lock:
+            if not isinstance(keys,list) or not all(isinstance(k,str) for k in keys) or target not in keys or len(set(keys)) < 2:
+                raise ValueError("Choose at least two shoots and a destination.")
+            names = []
+            for key in keys:
+                _,_,_,_,name,_,editable = self._target(version,key,0)
+                if not editable or not key.startswith("shoot-"):
+                    raise ValueError("Choose shoots with incoming files.")
+                names.append(name)
+            groups = list(self._groups)
+            dest = names[keys.index(target)]
+            sources = {i for i,(n,_) in enumerate(groups) if n in names and n != dest}
+            combine_shoots(groups,next(i for i,(n,_) in enumerate(groups) if n==dest),sources)
+            return self._apply(groups,dest,names[0])
+
+    def restore(self,version,redo):
+        with self._lock:
+            if self._busy or self._version != version:
+                raise ValueError("The preview changed.")
+            stack = self._history.redo if redo else self._history.undo
+            if not stack:
+                raise ValueError("No shoot edit to restore.")
+            previous = self._last_folder
+            groups,name = self._history.restore(self._groups,previous,redo)
+            return self._apply(groups,name,previous,False)
+
+    def apply_edit(self,version,action,key=None,capture=0,value=None,boundary=0):
+        """Return the confirmed plan and its focus target in the same bridge response."""
+        with self._lock:
+            if action in ("undo","redo"):
+                selected = self.restore(version,action=="redo")
+            elif action=="merge":
+                selected = self.merge(version,value,key)
+            else:
+                selected = self.edit(version,key,capture,action,value,boundary)
+            state = self.state(version)
+            if "scene" in state:
+                # These IDs index the same scan. Capture names, times and copy/found status stay fixed.
+                state["scene"]["shoots"] = [
+                    {field:shoot[field] for field in ("name","dst","sources","routes","found","files")}
+                    for shoot in self._review.scene["shoots"]]
+                state["scene"]["assignmentsOnly"] = True
+            return dict(state,selection=selected)
 
     def photo(self, version, index):
         with self._decoders:
@@ -311,7 +374,7 @@ def desktop_page():
     controls, gallery = shell.split("<!-- gallery -->")
     chart = chart.replace("<h1>Import preview</h1>", "<h2>Import preview</h2>")
     chart = chart.replace('<h2 id="timelineTitle">Capture timeline</h2>',
-                          '<h2 id="timelineTitle">Capture timeline</h2><button id="shootActions" aria-haspopup="menu">Shoot actions</button>')
+                          '<h2 id="timelineTitle">Capture timeline</h2><label><input type="checkbox" id="showPhotos"> Show thumbnails</label><label title="Alt + E to toggle elapsed time"><input type="checkbox" id="elapsed" aria-keyshortcuts="Alt+E"> Elapsed time</label><button id="shootActions" aria-haspopup="menu" title="Shift-click to select a range. Ctrl-click to select individual shoots.">Shoot actions</button>')
     return chart.replace("<!-- desktop controls -->", controls).replace("<!-- desktop gallery -->", gallery)
 
 
@@ -322,7 +385,7 @@ def create_window(api):
                                    width=1280, height=880, min_size=(640, 480),
                                    background_color="#f6f8f8", text_select=True)
     window.expose(api.choose, api.state, api.start_scan, api.cancel_scan, api.files, api.photo, api.open_classic,
-                  api.actions, api.dialog, api.dialog_photo, api.edit)
+                  api.actions, api.dialog, api.dialog_photo, api.apply_edit)
     api._window = window
     window.events.closed += api._closed.set
     if sys.platform == "win32":

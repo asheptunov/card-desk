@@ -30,7 +30,7 @@ def capture_clusters(model):
     for i, item in enumerate(model.items):
         dest = model.target.get(item.path) or model.matched_target.get(item.path)
         kind = "found" if item.match else "copy"
-        route = (item.path.parent.relative_to(model.root), dest, kind)
+        route = (model.item_sources[i], dest, kind)
         routes.append(route)
         key = dest, item.match == "import history"
         cluster = latest.get(key)
@@ -53,6 +53,38 @@ class FilmstripFlow(FolderFlowView):
                     target = self.hover
             return self.timeline.desk.map_menu(event,target)
         bind_context_menu(button,menu)
+        if side=="destination" and self.model.incoming[key]:
+            desk = self.timeline.desk
+            def extend(event):
+                button.focus_set()
+                self.extend_selection(key,event)
+                return "break"
+            toggle = "Command" if sys.platform=="darwin" else "Control"
+            for modifier in ("Shift",toggle):
+                button.bind(f"<{modifier}-Button-1>",extend)
+                button.bind(f"<{modifier}-ButtonRelease-1>",lambda _: "break")
+            button.bind("<Alt-m>",lambda _:desk.merge_button.invoke())
+            button.bind("<Alt-s>",lambda _:desk.edit_buttons[1].invoke())
+            def rename(event):
+                if event.keysym=="Return" and (desk.map.destination!=key or self.hover in self.edges or self.hover in self.sections):
+                    return self.activate_focused(side,key)
+                if not desk.busy and not desk.editor.mode and len(desk.editor.selected)<=1:
+                    desk.choose_flow(None,key,None)
+                    desk.rename_shoot()
+                return "break"
+            button.bind(f"<{desk.rename_key}>",rename)
+
+    def extend_selection(self,name,event):
+        order = [n for n in self.model.destinations if n in self.model.incoming]
+        return self.timeline.desk.editor.pick_name(name,event.state,order)
+
+    def activate(self,event):
+        target = self.hit_targets.get(self.hit_item(event))
+        if target and (target[0]=="destination" or len(target)==3 and target[2]=="copy"):
+            if self.extend_selection(target[1],event):
+                self.canvas.focus_set()
+                return
+        super().activate(event)
 
     def set_hover(self, target):
         old = self.hover
@@ -111,7 +143,7 @@ class CaptureTimeline(Timeline):
         self.rows_height = 48
         self.size_job = None
         self.plot.bind("<Motion>", self.motion)
-        self.plot.bind("<Leave>", lambda _: self.preview(None))
+        self.plot.bind("<Leave>", lambda _: self.desk.editor.preview(None,self.desk.editor.cut) if self.desk.editor.mode else self.preview(None))
         self.plot.bind("<Escape>", lambda _: self.clear_selection())
         self.plot.configure(yscrollincrement=1)
         for widget in (self.axis, self.plot):
@@ -183,6 +215,9 @@ class CaptureTimeline(Timeline):
         return "break"
 
     def arrow(self,direction):
+        if self.desk.editor.mode:
+            self.desk.editor.step(direction)
+            return "break"
         if self.visible and self.width < self.span:
             return self.xview("scroll",direction,"units")
         self.step(direction)
@@ -305,6 +340,8 @@ class CaptureTimeline(Timeline):
             button.configure(state="normal" if enabled else "disabled")
 
     def change(self, var):
+        if self.desk.editor.mode:
+            self.desk.editor.cancel()
         self.view_motion.cancel()
         self.row_motion.cancel()
         self.preview(None)
@@ -314,6 +351,9 @@ class CaptureTimeline(Timeline):
         self.update_navigation()
 
     def clear_selection(self):
+        if self.desk.editor.mode:
+            self.desk.editor.cancel()
+            return "break"
         self.preview(None)
         self.desk.reset_selection()
         return "break"
@@ -348,6 +388,7 @@ class CaptureTimeline(Timeline):
             self.font_signature = signature
         self.copy_key.set("/// To copy" if self.layer.get() in self.shoot_views else "▲ To copy")
         self.boxes = []
+        self.painted_shoots = []
         self.hover_items.clear()
         self.tiles = []
         self.tile_counts = {}
@@ -431,90 +472,97 @@ class CaptureTimeline(Timeline):
                 else:
                     ends[level] = end
                 row_size = self.track_height
-                top = y+level*row_size
-                selected = cluster is self.selected or bool(self.highlighted and any(
-                    self.items[i].path in self.highlighted for i in cluster[first:stop]))
-                found = self.cluster_found[cluster[0]]
-                fill = "#ebeff1" if found else "#d6eae6"
-                y1,y2 = top+2,top+row_size-4
-                c.create_rectangle(start,y1,end,y2,fill=fill,outline="",tags="shoot-body")
-                if not found:
-                    draw_copy_stripes(c,start,y1,end,y2,"#afcfc8","shoot-stripes")
-                on_screen = [(x,i) for x,i in points if left <= x <= right]
-                if photos:
-                    bands = defaultdict(Counter)
-                    for x,i in on_screen:
-                        bands[int(x//12)*12][self.routes[i][2]] += 1
-                    for x,kinds in bands.items():
-                        palette = ("#a6cfc7","#80b9af","#579f93","#287d73","#116c64") if kinds["copy"] else (
-                            "#c0cace","#a6b4ba","#899ca3","#70858c","#566d75")
-                        shade = palette[min(4,int(math.log2(sum(kinds.values()))))]
-                        if not kinds["copy"]:
-                            shade = mix_color(shade,"#f6f8f8",.30)
-                        x1,x2 = max(start,x),min(end,x+12)
-                        c.create_rectangle(x1,y1,x2,y2,fill=shade,outline="",tags="density")
-                        if kinds["copy"]:
-                            draw_copy_stripes(c,x1,y1,x2,y2,mix_color(shade,"#ffffff",.55),"shoot-stripes")
-                tag = f"shoot-outline-{cluster[0]}"
-                style = dict(fill="#102f3e" if selected else "#507984",width=3 if selected else 2,tags=tag)
-                if not selected:
-                    key = cluster[0],first,stop
-                    targets = self.hover_targets.get(key)
-                    if targets is None:
-                        routes = {self.routes[i] for i in cluster[first:stop]}
-                        targets = routes | {("source",r[0]) for r in routes} | {("destination",r[1]) for r in routes}
-                        self.hover_targets[key] = targets
-                    hot = cluster is self.hot or self.flow.hover in targets
-                    style["state"] = "normal" if hot else "hidden"
-                    self.hover_items.append((cluster,targets,tag,hot))
-                c.create_line(start,y1,end,y1,**style)
-                c.create_line(start,y2,end,y2,**style)
-                if full_start >= left:
-                    c.create_line(start,y1,start,y2,**style)
-                if full_end <= right:
-                    c.create_line(end,y1,end,y2,**style)
-                bins = Counter((min(right,max(left,round(x/3)*3)),self.routes[i][2]) for x,i in on_screen) if not photos else {}
-                marks = defaultdict(list)
-                base = top+row_size-6
-                for (x,kind),n in sorted(bins.items()):
-                    h = min(12,3+2*math.log2(n))
-                    marks[kind].extend(((x-1,base),(x-1,base-h),(x+1,base-h),(x+1,base)))
-                # One filled path per color. The closing edge retraces the
-                # baseline, leaving the spaces between capture marks empty.
-                for kind,path in marks.items():
-                    c.create_polygon(path,outline="",fill="#8f9ea4" if kind=="found" else "#116c64")
-                if not photos and self.measure(detail)+6 <= end-start:
-                    c.create_text((start+end)/2,top+13,text=detail,fill="#172a31",tags="group-label")
-                if not photos and self.width <= 3600:
-                    last = start
-                    for x,i in on_screen:
-                        if x < last-1 and len(on_screen)>1:
-                            continue
-                        filename = self.items[i].path.name
-                        tx = min(x,end-self.measure(filename)-4)
-                        if tx >= last-1 or (len(on_screen)==1 and self.measure(filename)+8 <= end-start):
-                            tx = max(start+3,tx)
-                            c.create_text(tx,top+33,text=filename,anchor="w",fill="#263e46",tags="file-label")
-                            last = tx+self.measure(filename)+5
-                if photos and top+row_size>=c.canvasy(0) and top<=c.canvasy(c.winfo_height()):
-                    self.draw_photos(on_screen,start,end,top+4)
-                if selected and not photos:
-                    for x,i in on_screen:
-                        if i == self.current:
-                            c.create_line(x,top+row_size-15,x,top+row_size-4,fill="#122c36",width=2)
-                            break
-                self.boxes.append((start,end,top,points,cluster))
+                top = y+level*row_size+self.desk.editor.lifts.get(cluster[0],0)
+                extents = self.desk.editor.display_parts(cluster,(start,end,top))
+                for (start,end,top),members in extents:
+                    self.painted_shoots.append(((start,end,top),members))
+                    part_points = points if members is cluster else [(x,i) for x,i in points if i in members]
+                    selected = name in self.desk.editor.selected or cluster is self.selected or bool(self.highlighted and any(
+                        self.items[i].path in self.highlighted for i in cluster[first:stop]))
+                    found = self.cluster_found[cluster[0]]
+                    fill = "#ebeff1" if found else "#d6eae6"
+                    y1,y2 = top+2,top+row_size-4
+                    c.create_rectangle(start,y1,end,y2,fill=fill,outline="",tags="shoot-body")
+                    if not found:
+                        draw_copy_stripes(c,start,y1,end,y2,"#afcfc8","shoot-stripes")
+                    on_screen = [(x,i) for x,i in part_points if start-.01 <= x <= end+.01]
+                    if photos:
+                        bands = defaultdict(Counter)
+                        for x,i in on_screen:
+                            bands[int(x//12)*12][self.routes[i][2]] += 1
+                        for x,kinds in bands.items():
+                            palette = ("#a6cfc7","#80b9af","#579f93","#287d73","#116c64") if kinds["copy"] else (
+                                "#c0cace","#a6b4ba","#899ca3","#70858c","#566d75")
+                            shade = palette[min(4,int(math.log2(sum(kinds.values()))))]
+                            if not kinds["copy"]:
+                                shade = mix_color(shade,"#f6f8f8",.30)
+                            x1,x2 = max(start,x),min(end,x+12)
+                            c.create_rectangle(x1,y1,x2,y2,fill=shade,outline="",tags="density")
+                            if kinds["copy"]:
+                                draw_copy_stripes(c,x1,y1,x2,y2,mix_color(shade,"#ffffff",.55),"shoot-stripes")
+                    tag = f"shoot-outline-{cluster[0]}"
+                    style = dict(fill="#102f3e" if selected else "#507984",width=3 if selected else 2,tags=tag)
+                    if not selected:
+                        key = cluster[0],first,stop
+                        targets = self.hover_targets.get(key)
+                        if targets is None:
+                            routes = {self.routes[i] for i in cluster[first:stop]}
+                            targets = routes | {("source",r[0]) for r in routes} | {("destination",r[1]) for r in routes}
+                            self.hover_targets[key] = targets
+                        hot = cluster is self.hot or self.flow.hover in targets
+                        style["state"] = "normal" if hot else "hidden"
+                        self.hover_items.append((cluster,targets,tag,hot))
+                    c.create_line(start,y1,end,y1,**style)
+                    c.create_line(start,y2,end,y2,**style)
+                    if full_start >= left:
+                        c.create_line(start,y1,start,y2,**style)
+                    if full_end <= right:
+                        c.create_line(end,y1,end,y2,**style)
+                    bins = Counter((min(right,max(left,round(x/3)*3)),self.routes[i][2]) for x,i in on_screen) if not photos else {}
+                    marks = defaultdict(list)
+                    base = top+row_size-6
+                    for (x,kind),n in sorted(bins.items()):
+                        h = min(12,3+2*math.log2(n))
+                        marks[kind].extend(((x-1,base),(x-1,base-h),(x+1,base-h),(x+1,base)))
+                    # One filled path per color. The closing edge retraces the
+                    # baseline, leaving the spaces between capture marks empty.
+                    for kind,path in marks.items():
+                        c.create_polygon(path,outline="",fill="#8f9ea4" if kind=="found" else "#116c64")
+                    if not photos and self.measure(detail)+6 <= end-start:
+                        c.create_text((start+end)/2,top+13,text=detail,fill="#172a31",tags="group-label")
+                    if not photos and self.width <= 3600:
+                        last = start
+                        for x,i in on_screen:
+                            if x < last-1 and len(on_screen)>1:
+                                continue
+                            filename = self.items[i].path.name
+                            tx = min(x,end-self.measure(filename)-4)
+                            if tx >= last-1 or (len(on_screen)==1 and self.measure(filename)+8 <= end-start):
+                                tx = max(start+3,tx)
+                                c.create_text(tx,top+33,text=filename,anchor="w",fill="#263e46",tags="file-label")
+                                last = tx+self.measure(filename)+5
+                    if photos and top+row_size>=c.canvasy(0) and top<=c.canvasy(c.winfo_height()):
+                        self.draw_photos(on_screen,start,end,top+4)
+                    if selected and not photos:
+                        for x,i in on_screen:
+                            if i == self.current:
+                                c.create_line(x,top+row_size-15,x,top+row_size-4,fill="#122c36",width=2)
+                                break
+                    if part_points:
+                        self.boxes.append((start,end,top,part_points,cluster))
             if ends:
                 if label:
                     c.create_text(4,y+13,anchor="w",text=label if len(label)<22 else label[:20]+"…")
                 y += row_size*len(ends)+6
+        y = max([y]+[top+self.track_height for _,_,top,_,_ in self.boxes])
         c.configure(scrollregion=(0,0,right,max(1,y)))
         self.rows_height = y
         self.draw_ruler()
-        self.images.finish()
         if self.master.initial_fit_pending:
             self.request_size()
         self.update_caption()
+        self.desk.editor.decorate()
+        self.images.finish()
 
     def update_caption(self):
         active = self.hot if self.hot is not None else self.selected
@@ -557,11 +605,17 @@ class CaptureTimeline(Timeline):
             self.tiles.append((center-60,center+60,top,top+84,i))
             self.tile_counts[i] = f"Photo {number:,} of {len(members):,} in this interval"
 
-    def pointed_file(self,event,points):
-        y=self.plot.canvasy(event.y)
+    def tile_at(self,event,points):
+        y = self.plot.canvasy(event.y)
+        cluster = self.membership[points[0][1]]
         for left,right,top,bottom,i in self.tiles:
-            if left<=event.x<=right and top<=y<=bottom:
-                return i
+            if left<=event.x<=right and top<=y<=bottom and self.membership[i] is cluster:
+                return left,right,i
+
+    def pointed_file(self,event,points):
+        tile = self.tile_at(event,points)
+        if tile:
+            return tile[2]
         index = bisect_left(points,(event.x,))
         if index and (index == len(points) or event.x-points[index-1][0] <= points[index][0]-event.x):
             index = bisect_left(points,(points[index-1][0],))
@@ -602,6 +656,9 @@ class CaptureTimeline(Timeline):
 
     def motion(self, event):
         hit = self.hit(event)
+        if self.desk.editor.mode:
+            self.desk.editor.hover(event,hit)
+            return
         self.preview(hit[2] if hit else None)
         c = self.plot
         if not hit:
@@ -658,6 +715,8 @@ class CaptureTimeline(Timeline):
             return
         self.plot.focus_set()
         hit = self.hit(event)
+        if self.desk.editor.pick(event,hit):
+            return
         if hit:
             self.select_file(self.pointed_file(event,hit[1]))
         else:
@@ -687,5 +746,10 @@ class CaptureTimeline(Timeline):
                     break
 
     def action(self, fn):
+        if self.desk.editor.mode:
+            if fn==self.inspect:
+                self.desk.editor.apply()
+                return "break"
+            self.desk.editor.cancel()
         if self.layer.get() not in self.shoot_views or self.selected or self.highlighted:
             super().action(fn)
