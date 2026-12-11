@@ -58,8 +58,6 @@ From the checkout you want to test, run `python run_card_desk.py` with Python 3.
 
 For a standalone prototype, install the packaging dependencies in the same interpreter with `python -m pip install PyInstaller==6.22.3 certifi Pillow`, then run `python run_card_desk.py --build`. The launcher builds in a fresh directory under `dist/`, smoke-tests the executable and prints its path.
 
-Track differences between Classic and WebGL in the [renderer parity checklist](RENDERER_PARITY.md). Update it with every renderer change as described in the [repository guidance](AGENTS.md).
-
 To test hover performance with 6,000 sample captures and 144 ribbons, run `python -m prototypes.hover_benchmark`. Add `--interactive` to explore the same sample in Card Desk. Open [the WebGL prototype](prototypes/gpu_preview.html) locally in a browser to compare the linked charts. **Measure hover** times input handling, GPU drawing and the interval between animation callbacks. A separate pass waits for a rendered pixel to come back from the GPU.
 
 To compare a real card, run `python -m prototypes.gpu_preview`, preview the source, then choose **Open GPU preview**. This opens a read-only snapshot of the chart in your browser. Folder names, counts and capture times go into a local temporary file that Card Desk removes when the prototype launcher closes.
