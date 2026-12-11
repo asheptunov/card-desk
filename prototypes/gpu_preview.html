@@ -29,10 +29,14 @@
   .folder:hover + .folder-frame,.folder:focus-visible + .folder-frame,.folder[aria-pressed=true] + .folder-frame { border:2px solid #206586 }
   .end-count { text-align:center; font-size:12px; line-height:16px; color:#182d32; text-shadow:0 0 3px white }
   .map-columns { display:flex; justify-content:space-between; color:#465c63; font-size:13px }
+  #paneDivider { height:12px; cursor:ns-resize; touch-action:none; display:grid; place-items:center }
+  #paneDivider::after { content:""; width:48px; border-top:3px solid #869b9f; border-radius:3px }
   #chartTip { position:fixed; z-index:4; pointer-events:none; padding:4px 8px; max-width:min(30rem,90vw);
     background:#fff; border:1px solid #809096; border-radius:4px; font-size:13px; overflow-wrap:anywhere }
   .shoot { position: absolute; top: 7px; height: 78px; border: 0; border-radius: 0; background: transparent; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px }
   .capture-marker { position:absolute; height:12px; width:2px; background:#172f32; pointer-events:none }
+  .capture-names { position:absolute; inset:auto 0 2px; height:16px; pointer-events:none; text-align:left }
+  .capture-name { position:absolute; overflow:hidden; text-overflow:ellipsis; font-size:11px; background:#f6f8f8dc }
   #times, #status, .help { color: #465c63; font-size: 13px }
   #times { position:relative; overflow:hidden; height:32px; font-size:11px; line-height:14px }
   #times time { position:absolute; white-space:pre; text-align:center }
@@ -57,6 +61,8 @@
     </div></div>
     <div class="map-columns"><span>Source folders</span><span id="destColumn">Destination folders</span></div>
     <div id="map" tabindex="0" role="group" aria-labelledby="mapTitle" aria-describedby="keys"><div id="folders"></div></div>
+    <div id="paneDivider" role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="map timeline"
+      aria-label="Resize folder map and timeline" title="Drag or use Alt + Up / Down to resize panes"></div>
     <div class="section-title"><h2 id="timelineTitle">Capture timeline</h2><span class="help">Shift + wheel to pan</span></div>
     <div id="times" aria-label="Time ruler"></div>
     <div id="timeline" role="group" tabindex="0" aria-labelledby="timelineTitle" aria-describedby="keys"></div>
@@ -146,6 +152,23 @@ function run(gl, scene, initialSelection) {
   const stage = byId("stage"), canvas = byId("scene"), map = byId("map"), timeline = byId("timeline");
   const status = byId("status"), report = byId("report"), measure = byId("measure");
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const divider=byId("paneDivider");
+  let dragY=null;
+  function sizePanes(delta) {
+    const total=map.offsetHeight+timeline.offsetHeight;
+    const height=Math.max(80,Math.min(total-64,map.offsetHeight+delta));
+    map.style.height=height+"px"; timeline.style.height=(total-height)+"px";
+    divider.setAttribute("aria-valuenow",String(Math.round(100*height/total)));
+    resize();
+  }
+  divider.onpointerdown=e=>{if(e.button===0){dragY=e.clientY;divider.setPointerCapture(e.pointerId);}};
+  divider.onpointermove=e=>{if(dragY!==null){sizePanes(e.clientY-dragY);dragY=e.clientY;}};
+  divider.onlostpointercapture=()=>{dragY=null;};
+  stage.addEventListener("keydown",e=>{
+    if ((e.altKey || e.target===divider) && ["ArrowUp","ArrowDown"].includes(e.key)){
+      e.preventDefault();sizePanes(e.key==="ArrowUp"?-24:24);
+    }
+  },true);
   const initialScene=scene || sampleScene();
   const {seconds,captures,start}=initialScene;
   const captureNames=[], captureTimes=[], photoIds=new Set(), incomingIds=new Set();
@@ -715,6 +738,21 @@ function run(gl, scene, initialSelection) {
       }
       for (const tile of tiles.values()) tile.remove();
       button.classList.toggle("has-photos",wanted.size>0);
+      let captions=button.querySelector(".capture-names");
+      if (captions) captions.remove();
+      if (!scene || mode || button.hidden || !s.names?.length || span>=seconds) return;
+      const first=lowerBound(s.times,offset), stop=lowerBound(s.times,offset+span+.000001);
+      if (stop===first || (stop-first)*85>button.clientWidth) return;
+      captions=document.createElement("span");captions.className="capture-names";captions.setAttribute("aria-hidden","true");
+      const origin=Math.max(s.start,offset);
+      for (let i=first;i<stop;i++) {
+        const label=document.createElement("span"), x=(s.times[i]-origin)*w/span;
+        label.className="capture-name";label.textContent=s.names[i];
+        label.style.left=Math.min(x,Math.max(0,button.clientWidth-85))+"px";
+        label.style.maxWidth=Math.max(0,Math.min(125,(s.times[i+1]-s.times[i])*w/span-2 || 125))+"px";
+        captions.append(label);
+      }
+      button.append(captions);
     });
   }
 
@@ -868,7 +906,9 @@ function run(gl, scene, initialSelection) {
   };
   axis.addEventListener("wheel",e=>{
     if (span>=seconds) return;
-    e.preventDefault(); panTo(offset+(e.deltaX||e.deltaY)*(e.deltaMode===1?16:1)*span/timeline.clientWidth);
+    e.preventDefault();
+    wheelMotion("pan", (e.deltaX||e.deltaY)*(e.deltaMode===1?16:e.deltaMode===2?timeline.clientWidth:1),
+      d=>panTo(offset+d*span/timeline.clientWidth));
   },{passive:false});
   if (elapsed) elapsed.onchange=()=>{paintRuler();schedule();};
   function timelineLabels() {
@@ -1059,16 +1099,17 @@ function run(gl, scene, initialSelection) {
     }
     schedule();
   }
+  function lowerBound(times,time) {
+    let lo=0,hi=times.length;
+    while(lo<hi) {const mid=(lo+hi)>>1;if(times[mid]<time) lo=mid+1;else hi=mid;}
+    return lo;
+  }
   function captureAt(key,event) {
     const tile=event.target.closest("[data-photo]");
     if (tile) return Number(tile.dataset.photo);
     const times=shoots[Number(key.slice(6))].times;
     const time=offset+span*(event.clientX-timeline.getBoundingClientRect().left)/timeline.clientWidth;
-    let low=0,high=times.length-1;
-    while (low<high) {
-      const mid=(low+high)>>1;
-      if (times[mid]<time) low=mid+1; else high=mid;
-    }
+    const low=Math.min(times.length-1,lowerBound(times,time));
     let index=low && time-times[low-1]<=times[low]-time ? low-1 : low;
     while (index>0 && times[index-1]===times[index]) index--;
     return index;
@@ -1729,6 +1770,7 @@ function run(gl, scene, initialSelection) {
   }
   function openActions(view,event,keyboard,dropdown=false,shortcut=null) {
     if (committing) return;
+    stopWheel();
     let target=dropdown ? chosen : keyboard ? keyboardTarget || event.target.dataset.key || chosen : pointerKey(event,view);
     if (pairIncludes(chosen,target)) target=chosen;
     if (mode) {cancelEdit();return;}
@@ -1759,6 +1801,32 @@ function run(gl, scene, initialSelection) {
     }
     setZoom(view,factor,anchor);
   }
+  let wheelFrame=0,wheelKind="",wheelRemainder=0;
+  function stopWheel() {
+    cancelAnimationFrame(wheelFrame); wheelFrame=0; wheelKind=""; wheelRemainder=0;
+    delete stage.dataset.scrolling;
+  }
+  function wheelMotion(kind,delta,apply) {
+    if (!delta) return;
+    if (reduced.matches || document.documentElement.dataset.smoothScrolling==="false") {
+      stopWheel(); apply(delta); return;
+    }
+    if (kind!==wheelKind || Math.sign(delta)!==Math.sign(wheelRemainder)) stopWheel();
+    cancelAnimationFrame(wheelFrame);
+    wheelKind=kind;wheelRemainder+=delta;
+    stage.dataset.scrolling=kind;
+    let last=performance.now();
+    function frame(now) {
+      const fraction=1-Math.exp(-Math.max(1,now-last)/38);
+      const step=Math.abs(wheelRemainder)<.4?wheelRemainder:wheelRemainder*fraction;
+      wheelRemainder-=step;last=now;apply(step);
+      if (wheelRemainder) wheelFrame=requestAnimationFrame(frame);
+      else stopWheel();
+    }
+    wheelFrame=requestAnimationFrame(frame);
+  }
+  stage.addEventListener("pointerdown",stopWheel,true);
+  stage.addEventListener("keydown",stopWheel,true);
   for (const [id,factor] of [["mapMinus",.5],["mapPlus",2],["mapReset",0]])
     byId(id).onclick=()=>keyboardZoom(map,factor);
   function dismissOutside(e) {
@@ -1803,8 +1871,10 @@ function run(gl, scene, initialSelection) {
         const shoot=shootFor(key), index=captureAt(key,e), id=shoot.files?.[index];
         const path=scene.paths?.[id]||shoot.names?.[index]||shoot.name;
         const target=scene.matches?.[id]||shoot.name;
+        const interval=span*6/timeline.clientWidth, time=shoot.times[index];
+        const count=lowerBound(shoot.times,time+interval)-lowerBound(shoot.times,time-interval);
         tip.textContent=description(key)+" · "+captureDate(shoot.times[0])+" – "+captureDate(shoot.times.at(-1))+
-          " · "+path+" · "+target+" · "+captureDate(shoot.times[index]);
+          " · "+path+" · "+target+" · "+captureDate(time)+" · "+plural(count,"capture")+" in this interval";
       } else return;
       tip.hidden=false;
       tip.style.left=Math.max(0,Math.min(innerWidth-tip.offsetWidth,e.clientX+12))+"px";
@@ -1835,15 +1905,25 @@ function run(gl, scene, initialSelection) {
       if (e.ctrlKey||e.metaKey) {
         e.preventDefault();
         const across=(e.clientX-rect.left)/view.clientWidth;
-        setZoom(view,Math.exp(-delta*.002),view===map?(e.clientY-rect.top)/view.clientHeight:across,across);
+        const anchor=view===map?(e.clientY-rect.top)/view.clientHeight:across;
+        wheelMotion("zoom-"+view.id,delta,d=>setZoom(view,Math.exp(-d*.002),anchor,across));
       } else if (view===timeline && span<seconds &&
                  (e.shiftKey || e.deltaX || timeline.scrollHeight<=timeline.clientHeight)) {
         e.preventDefault();
         if (fitFrame) fitFrame();
-        panTo(offset+(delta||e.deltaX)*span/view.clientWidth);
+        const horizontal=e.deltaX*(e.deltaMode===1?16:e.deltaMode===2?view.clientWidth:1);
+        wheelMotion("pan",horizontal||delta,d=>panTo(offset+d*span/view.clientWidth));
+        if (!e.shiftKey && horizontal && delta) view.scrollTop+=delta;
+      } else if (view.scrollHeight>view.clientHeight && delta &&
+                 (delta>0?view.scrollTop+view.clientHeight<view.scrollHeight:view.scrollTop>0)) {
+        e.preventDefault();wheelMotion("scroll-"+view.id,delta,d=>view.scrollBy({top:d,behavior:"instant"}));
       }
     },{passive:false});
     view.addEventListener("keydown",e=>{
+      if(e.defaultPrevented)return;
+      if (!mode && ["PageUp","PageDown"].includes(e.key)) {
+        e.preventDefault();view.scrollTop+=(e.key==="PageDown"?1:-1)*view.clientHeight*.9;return;
+      }
       if (committing) {e.preventDefault(); return;}
       if (elapsed && !elapsed.disabled && e.altKey && e.key.toLowerCase()==="e") {e.preventDefault(); elapsed.click(); return;}
       if (actionsButton && !mode && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key===renameKey) {
@@ -2118,7 +2198,7 @@ function run(gl, scene, initialSelection) {
     if (view===timeline && (bubbles.size || streams.size)) paintContours();
     schedule();
   },{passive:true});
-  function motionPreferenceChanged() {if (reduced.matches) finishEditMotion();paintContours();schedule();}
+  function motionPreferenceChanged() {if (reduced.matches) {stopWheel();finishEditMotion();}paintContours();schedule();}
   reduced.addEventListener("change",motionPreferenceChanged);
   document.addEventListener("visibilitychange",schedule);
   canvas.addEventListener("webglcontextlost",e=>{
@@ -2277,7 +2357,9 @@ function run(gl, scene, initialSelection) {
   updateScene(scene,initialSelection);
   const observer = new ResizeObserver(resize);
   observer.observe(stage);
+  observer.observe(map);observer.observe(timeline);
   return {update:updateScene, dispose() {
+    stopWheel();
     finishEditMotion();
     document.removeEventListener("click",dismissOutside,true);
     stopSplit?.();

@@ -102,6 +102,7 @@ class ReviewAPI:
             now = time.monotonic()
             result = dict(locations=self._locations.copy(), busy=self._busy, cancelling=self._cancel.is_set(), message=self._message,
                           importing=self._importing, capacity="", can_import=False,
+                          smooth_scrolling=self._preferences.smooth_scrolling,
                           percent=self._percent if self._busy else None,
                           eta=(self._search_times.label(now) or self._eta.label(now)) if self._busy else "",
                           undo=bool(self._history.undo), redo=bool(self._history.redo),

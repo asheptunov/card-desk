@@ -479,6 +479,7 @@ for (const [id, step] of [["previous",-1], ["next",1]])
 
 function render(state,preferred=null) {
   if (state.version<version) return;
+  document.documentElement.dataset.smoothScrolling=String(state.smooth_scrolling);
   el("settingsButton").disabled=state.busy || choosing;
   if (state.version!==version) el("detailsButton").dataset.available=state.scene?"yes":"no";
   el("detailsButton").disabled=state.busy || el("detailsButton").dataset.available!=="yes";

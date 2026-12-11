@@ -441,6 +441,7 @@ def run_smoke(api_type, create_window, engine):
                 js("""const t=document.querySelector('#timeline'),r=t.getBoundingClientRect();
                     t.dispatchEvent(new WheelEvent('wheel',{ctrlKey:true,deltaY:-360,bubbles:true,cancelable:true,
                         clientX:r.left+r.width*.3,clientY:r.top+20}));""")
+                until("!document.querySelector('#stage').dataset.scrolling")
                 zoomed=js("document.querySelector('#times').innerText")
                 menu(".shoot")
                 action("Split shoot")
@@ -688,6 +689,12 @@ def run_smoke(api_type, create_window, engine):
                 assert any(p.read_bytes()==original.read_bytes() for p in folder.rglob("*.jpg"))
                 scan_for_import()
                 until("document.querySelector('#scanMessage').textContent.includes('0 to copy')")
+                before=js("document.querySelector('#map').offsetHeight")
+                js("""const divider=document.querySelector('#paneDivider');divider.focus();
+                    divider.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',altKey:true,bubbles:true}));""")
+                assert js("document.querySelector('#map').offsetHeight")==before-24
+                js("document.querySelector('#paneDivider').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',altKey:true,bubbles:true}))")
+                assert js("document.querySelector('#map').offsetHeight")==before
                 js("document.querySelector('.source').click();document.querySelector('.destination').click()")
                 until("document.querySelectorAll('.folder[aria-pressed=true]').length===2")
                 js("document.querySelector('.source').click()")
