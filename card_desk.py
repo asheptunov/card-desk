@@ -602,6 +602,7 @@ def import_lock(brick):
 
 
 def ingest(brick,items,groups,progress,partial=False,layout=DEFAULT_LAYOUT,check=lambda:None,verified=None):
+    brick = brick.resolve()
     stage = inside(brick,layout.staging)
     plan = [(folder_name(name), group) for name,group in groups]
     needed = sum(item.size for _,group in plan for item in group)

@@ -66,7 +66,8 @@ class CacheTests(unittest.TestCase):
         with patch("comparison_cache.cache_file", return_value=self.db):
             items, _ = scan(card, library, lambda *args: None)
             self.assertFalse(items[0].sha)
-            ingest(library, items, [("Shoot", items)], lambda *args: None)
+            # The picker can spell a destination differently from its resolved scan path.
+            ingest(library / ".." / library.name, items, [("Shoot", items)], lambda *args: None)
             target = library / "Photos to cull/Shoot/a.jpg"
             with patch("comparison_cache.full_digest", side_effect=AssertionError("unexpected full read")):
                 items, _ = scan(card, library, lambda *args: None)
