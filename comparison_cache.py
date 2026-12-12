@@ -22,26 +22,32 @@ def signature(stat):
             f"{stat.st_ctime_ns}:{getattr(stat, 'st_birthtime_ns', 0)}")
 
 
-def fingerprint(stream, size):
+def fingerprint(stream, size, advance=None):
     # Camera media can reuse names, file IDs, and coarse filesystem timestamps.
     h = hashlib.sha256()
     block = 4096
     for offset in sorted({0, max(0, (size-block)//2), max(0, size-block)}):
         stream.seek(offset)
-        h.update(stream.read(block))
+        data = stream.read(block)
+        h.update(data)
+        if advance:
+            advance(len(data))
     return h.digest()
 
 
-def full_digest(stream, check):
+def full_digest(stream, check, advance=None):
     digest = hashlib.sha256()
     for block in iter(lambda: stream.read(4 * 1024 * 1024), b""):
         check()
         digest.update(block)
+        if advance:
+            advance(len(block))
     return digest.hexdigest()
 
 
 class ComparisonCache:
-    def __init__(self, path=None, check=lambda: None):
+    def __init__(self, path=None, check=lambda: None, stats=None):
+        self.stats = stats
         self.check = check
         self.path = path if path is not None else cache_file()
         self.db = None
@@ -72,14 +78,15 @@ class ComparisonCache:
     def __exit__(self, *exc):
         self.close()
 
-    def digest(self, path):
+    def digest(self, path, side=0):
         self.check()
         path_identity = signature(path.stat())
         with path.open("rb") as stream:
             before = os.fstat(stream.fileno())
             identity = signature(before)
             key = os.path.normcase(str(path))
-            probe = fingerprint(stream, before.st_size)
+            advance = (lambda n: self.stats.add(side, "bytes", n)) if self.stats else None
+            probe = fingerprint(stream, before.st_size, advance)
             with self.lock:
                 row = None
                 if self.db is not None:
@@ -94,7 +101,10 @@ class ComparisonCache:
                 sha = row[0]
             else:
                 stream.seek(0)
-                sha = full_digest(stream, self.check)
+                if self.stats:
+                    sha = full_digest(stream, self.check, lambda n: self.stats.add(side, "hashed", n))
+                else:
+                    sha = full_digest(stream, self.check)
             if signature(os.fstat(stream.fileno())) != identity or signature(path.stat()) != path_identity:
                 raise OSError(f"File changed during comparison. Preview again: {path}")
             with self.lock:
@@ -106,6 +116,8 @@ class ComparisonCache:
                                         (key, identity, probe, sha))
                     except sqlite3.Error:
                         pass
+            if self.stats:
+                self.stats.add(side, "hit" if hit else "fresh")
             return sha
 
 

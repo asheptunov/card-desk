@@ -115,6 +115,7 @@ const snapshot = byId("snapshot");
 let chart = blankCharts.hidden ? null : mountChart(snapshot ? JSON.parse(snapshot.textContent) : null);
 function rebuild(scene,selection,visible) {
   chart?.dispose();
+  byId("hoverControls")?.replaceChildren();
   const charts=blankCharts.cloneNode(true);
   byId("charts").replaceWith(charts);
   charts.hidden=!visible;
@@ -166,7 +167,9 @@ function mountChart(scene, initialSelection = null) {
   }
   gl.deleteShader(probe);
   try {
-    return run(gl, scene, initialSelection);
+    const chart=run(gl, scene, initialSelection);
+    byId("hoverControls")?.append(byId("measure"),byId("report"));
+    return chart;
   } catch (error) {
     console.error(error);
     byId("measure").disabled = true;
@@ -2432,6 +2435,7 @@ function run(gl, scene, initialSelection) {
     contextLost=true; trial=null;
     e.preventDefault(); cancelAnimationFrame(request);
     measure.disabled=true; report.textContent="Waiting for graphics to reconnect…";
+    if (byId("hoverControls")) status.textContent=report.textContent;
   });
   canvas.addEventListener("webglcontextrestored",()=>{
     if (!disposed) rebuild(scene,chosen,true);

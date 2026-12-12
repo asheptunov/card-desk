@@ -179,6 +179,15 @@ def run_smoke(api_type, create_window, engine):
 
             try:
                 until("document.querySelector('#scan')?.disabled === false && !!document.querySelector('.shoot')")
+                assert js("document.querySelector('#hoverStats').hidden && !document.querySelector('#charts #measure')")
+                js("document.querySelector('#settingsButton').click()")
+                until("document.querySelector('#settingsDialog').open")
+                js("document.querySelector('#settingsForm').dispatchEvent(new KeyboardEvent('keydown',{key:'h',altKey:true,bubbles:true}))")
+                assert js("document.activeElement.name==='hover_timing' && document.activeElement.checked")
+                js("document.querySelector('#settingsForm').requestSubmit()")
+                until("document.querySelector('#hoverStats #measure').getBoundingClientRect().width > 0")
+                saved_preferences = Preferences.load()
+                assert saved_preferences.hover_timing
                 js("document.querySelector('#measure').click()")
                 time.sleep(2)  # Keep bridge polling out of the high-refresh timing pass.
                 stats = json.loads(until("document.querySelector('#report').dataset.result"))
@@ -820,7 +829,7 @@ def run_smoke(api_type, create_window, engine):
                 js("document.dispatchEvent(new KeyboardEvent('keydown',{key:',',ctrlKey:true,bubbles:true}))")
                 until("document.querySelector('#settingsDialog').open")
                 js("document.querySelector('[name=staging]').value='Discard';document.querySelector('#settingsCancel').click()")
-                assert not (root/"prefs.json").exists()
+                assert Preferences.load() == saved_preferences
                 js("document.querySelector('#settingsButton').click()")
                 until("document.querySelector('#settingsDialog').open")
                 js("document.querySelector('[name=staging]').value='../outside';document.querySelector('#settingsForm').requestSubmit()")

@@ -10,6 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from card_desk import PhaseETA, SearchTimes, folder_name, import_capacity, ingest, roots, scan, shoot_groups
+from scan_stats import ScanStats
 from comparison_cache import clear_cache
 from diagnostics import open_local, record_error, report_folder
 from file_browser import IMAGE_TYPES, RAW_TYPES, directory_files, thumbnail
@@ -63,6 +64,7 @@ class ReviewAPI:
         self._busy = False
         self._importing = False
         self._import_worker = None
+        self._stats = None
         self._scan_worker = None
         self._eta = PhaseETA()
         self._search_times = SearchTimes()
@@ -70,6 +72,7 @@ class ReviewAPI:
         self._message = "Ready to scan." if all(self._locations.values()) else "Choose your folders to scan a card."
 
     def _reset(self):
+        self._stats = None
         self._version += 1
         self._review = None
         self._remap = {}
@@ -106,7 +109,8 @@ class ReviewAPI:
             now = time.monotonic()
             result = dict(locations=self._locations.copy(), busy=self._busy, cancelling=self._cancel.is_set(), message=self._message,
                           importing=self._importing, capacity="", can_import=False,
-                          smooth_scrolling=self._preferences.smooth_scrolling,
+                          smooth_scrolling=self._preferences.smooth_scrolling, hover_timing=self._preferences.hover_timing,
+                          scan_statistics=self._stats.text() if self._stats and self._preferences.scan_statistics and not self._importing else "",
                           updates_enabled=self._updates is not None,
                           percent=self._percent if self._busy else None,
                           eta=(self._search_times.label(now) or self._eta.label(now)) if self._busy else "",
@@ -149,7 +153,7 @@ class ReviewAPI:
     def settings(self):
         with self._lock:
             prefs = self._preferences
-            return dict(layout=asdict(prefs.layout), import_what_fits=prefs.import_what_fits,
+            return dict(layout=asdict(prefs.layout), scan_statistics=prefs.scan_statistics, hover_timing=prefs.hover_timing, import_what_fits=prefs.import_what_fits,
                         shoot_thumbnails=prefs.shoot_thumbnails, smooth_scrolling=prefs.smooth_scrolling)
 
     def update_state(self, command=None):
@@ -220,12 +224,14 @@ class ReviewAPI:
         replace(self._layout, **{key: relative if key == "staging" else (relative,)})
         return relative
 
-    def save_settings(self, values, partial, thumbnails, smooth):
+    def save_settings(self, values, partial, thumbnails, smooth, scan_statistics=None, hover_timing=None):
         with self._lock:
             if self._busy:
                 raise ValueError("Wait for the current operation to finish.")
             layout = Layout(**values)
             prefs = replace(self._preferences, layout=layout, import_what_fits=partial,
+                            scan_statistics=self._preferences.scan_statistics if scan_statistics is None else scan_statistics,
+                            hover_timing=self._preferences.hover_timing if hover_timing is None else hover_timing,
                             shoot_thumbnails=thumbnails, smooth_scrolling=smooth)
             prefs.save()
             if layout != self._layout:
@@ -262,6 +268,7 @@ class ReviewAPI:
             self._message = "Finding files…"
             source, destination = (Path(self._locations[k]) for k in ("source", "destination"))
             self._reset()
+            self._stats = ScanStats(source, destination) if self._preferences.scan_statistics else None
             self._thumbnails = lru_cache(maxsize=128)(_jpeg)
             self._scan_worker=threading.Thread(target=self._scan,args=(source,destination),daemon=True)
             self._scan_worker.start()
@@ -362,7 +369,7 @@ class ReviewAPI:
             # The scanner inventories the destination before delivering its first captures.
             def first(items):
                 publish(items, [], [], counts)
-            items, ignored = scan(source, destination, progress, self._layout, counts, first, check=check, search_times=self._search_times)
+            items, ignored = scan(source, destination, progress, self._layout, counts, first, check=check, search_times=self._search_times, stats=self._stats)
             excluded = outside_scan(source, roots(source, self._layout))
             names = folder_list(inside(destination, self._layout.staging))
             publish(items, ignored, excluded, names)

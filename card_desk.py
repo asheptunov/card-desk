@@ -16,7 +16,7 @@ import tkinter as tk
 from collections import defaultdict, deque
 from concurrent.futures import CancelledError, Future, wait
 from itertools import islice
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -30,6 +30,7 @@ from review import attach_hint, Timeline, PlanHistory, folder_list, merge_groups
 from folder_map import FolderFlowView, FolderMap
 from file_browser import FileBrowser
 from dataclasses import replace
+from scan_stats import ScanStats
 from comparison_cache import ComparisonCache, clear_cache
 from diagnostics import open_local, record_error, report_folder
 from safe_eject import eject_drive
@@ -67,17 +68,22 @@ def digest(path, advance=None, submit=None):
         return hash_stream(f, advance, submit=submit)
 
 
-def sample(path):
+def sample(path, stats=None, side=0):
     with path.open("rb") as f:
-        return hashlib.sha256(f.read(8192)).digest()
+        data = f.read(8192)
+        if stats:
+            stats.add(side, "bytes", len(data))
+        return hashlib.sha256(data).digest()
 
 
-def date_taken(path, labels=None):
+def date_taken(path, labels=None, stats=None):
     # Sony ARW and DNG are TIFF containers. JPEG stores TIFF in EXIF APP1.
     ext = path.suffix.lower()
     if ext in {".arw", ".dng", ".nef", ".tif", ".tiff", ".jpg", ".jpeg", ".cr2"}:
         with path.open("rb") as f:
             data = f.read(128 * 1024)
+            if stats:
+                stats.add(0, "bytes", len(data))
         base = 0
         if data.startswith(b"\xff\xd8"):
             marker = data.find(b"Exif\0\0")
@@ -103,7 +109,10 @@ def date_taken(path, labels=None):
             if side.stem.casefold() not in {path.stem.casefold(), (path.stem+"M01").casefold()}:
                 continue
             with side.open("rb") as f:
-                m = re.search(rb'<CreationDate\b[^>]*\bvalue="(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)', f.read(65536))
+                data = f.read(65536)
+                if stats:
+                    stats.add(0, "bytes", len(data))
+                m = re.search(rb'<CreationDate\b[^>]*\bvalue="(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)', data)
             if m:
                 try:
                     return datetime.fromisoformat(m[1].decode()), "Sony XML"
@@ -203,13 +212,14 @@ class Item:
     labels: dict = None
 
 
-def scan(card, brick, progress, layout=DEFAULT_LAYOUT, existing_counts=None, first_captures=None, check=lambda:None, search_times=None):
+def scan(card, brick, progress, layout=DEFAULT_LAYOUT, existing_counts=None, first_captures=None, check=lambda:None, search_times=None, stats=None):
     card, brick = card.resolve(), brick.resolve()
     if card == brick or card in brick.parents or brick in card.parents:
         raise ValueError("Choose separate source and destination folders that do not contain one another.")
     if not card.is_dir() or not brick.is_dir():
         raise ValueError("Reconnect or choose both source and destination folders.")
-    with ComparisonCache(check=check) as cache, background_reader() as submit:
+    measurements = stats.measuring() if stats else nullcontext()
+    with measurements, ComparisonCache(check=check, stats=stats) as cache, background_reader() as submit:
         return scan_drives(card,brick,progress,submit,cache,layout,existing_counts,first_captures,check,search_times)
 
 
@@ -230,6 +240,7 @@ def search_status(name, count, size, used):
 
 
 def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,first_captures=None,check=lambda:None,search_times=None):
+    stats = cache.stats
     card_status=("Finding files",0,None)
     def prepare_card():
         nonlocal card_status
@@ -256,18 +267,22 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
                     last = now
         if search_times:
             search_times.finish("Source")
+        if stats:
+            stats.mark("dates")
         files.sort()
         media_times={}
         def read_date(p):
             check()
             if p.suffix.lower()[1:] in layout.media:
                 labels={}
-                return (*date_taken(p,labels),labels)
+                return (*date_taken(p,labels,stats),labels)
         for i,(p,metadata) in enumerate(read_ahead(read_date,files),1):
             card_status=(f"Reading dates · {(i-1)*100//len(files)}% ({i-1:,} of {len(files):,} files)",i-1,len(files))
             if metadata is not None:
                 media_times[p]=media_times[(p.parent,p.stem.lower())]=metadata
         card_status=("File dates read",len(files),len(files))
+        if stats:
+            stats.mark("prepared")
         return files,media_times
     metadata=submit(prepare_card)
     sizes = defaultdict(list)
@@ -311,6 +326,8 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
                     last_report = report_search(name)
     if search_times:
         search_times.finish("Destination")
+    if stats:
+        stats.mark("indexed")
     noun = "file" if files_found == 1 else "files"
     progress(f"Search complete · {files_found:,} {noun} found", 100, 100)
     if (brick/DB).exists():
@@ -329,6 +346,8 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
         progress(*card_status)
         wait([metadata],timeout=0.12)
     files,media_times=metadata.result()
+    if stats:
+        stats.mark("compare")
     items, hashes = [], {}
     samples = {}
     named = defaultdict(list)
@@ -340,12 +359,14 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
             named[size, other.name.casefold()].append(other)
     def matches(item, other):
         check()
+        if stats and other in hashes:
+            stats.add(1, "reuse")
         if not item.sha and other not in hashes:
-            brick_hash=submit(cache.digest,other)
+            brick_hash=submit(cache.digest,other,1)
             item.sha=cache.digest(item.path)
             hashes[other]=brick_hash.result()
         if other not in hashes:
-            hashes[other] = cache.digest(other)
+            hashes[other] = cache.digest(other,1)
         if not item.sha:
             item.sha = cache.digest(item.path)
         return hashes[other] == item.sha
@@ -358,7 +379,7 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
         time = media_times.get(p) or media_times.get((p.parent,key))
         if time is None and ext in layout.sidecars:
             time = media_times.get((p.parent,re.sub(r"m\d\d$", "", key)))
-        when,clock,labels = time or (*date_taken(p),{})
+        when,clock,labels = time or (*date_taken(p,stats=stats),{})
         stat = p.stat()
         item = Item(p,stat.st_size,stat.st_mtime_ns,when,clock,labels=labels)
         if item.size in history or named.get((item.size,p.name.casefold())):
@@ -376,6 +397,8 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
         # Size narrows candidates. Only a full content digest establishes a match.
         if candidates or item.size in history:
             if item.sha and item.sha in history.get(item.size, ()):
+                if stats:
+                    stats.add(0, "history")
                 item.match = "import history"
                 known = remembered_paths.get(item.sha)
                 nearby = (p for p in named[item.size,item.path.name.casefold()] if p in staged_sizes)
@@ -395,9 +418,9 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
                             check()
                             if j % 100 == 0:
                                 progress(scan_status,i-1,len(files))
-                            by_prefix[sample(other)].append(other)
+                            by_prefix[sample(other,stats,1)].append(other)
                         samples[item.size] = by_prefix
-                    for other in samples[item.size].get(sample(p), ()):
+                    for other in samples[item.size].get(sample(p,stats), ()):
                         if matches(item,other):
                             item.match = str(other.relative_to(brick))
                             break
@@ -408,6 +431,8 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
             if i < len(files) and (len(early) == 48 or time.monotonic() >= preview_time):
                 first_captures(sorted(early, key=lambda x: (x.when, x.path.name)))
                 first_captures = None
+    if stats:
+        stats.mark("done")
     progress(f"Scanning complete ({len(files):,} files)",len(files),len(files))
     for unit in families(items,layout):
         if any(not i.match and i.path.suffix.lower()[1:] in layout.media for i in unit):
@@ -760,6 +785,10 @@ class Desk:
         status_label=ttk.Label(summary,textvariable=self.status,width=1)
         status_label.pack(side="left",fill="x",expand=True)
         status_label.bind("<Configure>",lambda e:status_label.configure(wraplength=max(1,e.width-4)))
+        self.stats=None
+        self.stats_text=tk.StringVar()
+        self.stats_panel=ttk.Label(frame,textvariable=self.stats_text,justify="left",padding=(8,4),relief="solid")
+        self.stats_anchor=summary
         self.progress_window=None
         self.eta_text=tk.StringVar()
         self.destinations={}
@@ -1035,6 +1064,15 @@ class Desk:
         smooth_button=ttk.Checkbutton(form,text="Smooth scrolling",variable=smooth,underline=0)
         smooth_button.grid(row=len(fields)*2+2,column=1,sticky="w",pady=(0,8))
         win.bind("<Alt-s>",lambda _:smooth_button.invoke())
+        statistics=tk.BooleanVar(win,value=self.prefs.scan_statistics)
+        stats_button=ttk.Checkbutton(form,text="Show scan statistics",variable=statistics)
+        stats_button.grid(row=len(fields)*2+3,column=1,sticky="w")
+        attach_hint(stats_button,"Alt + G to toggle scan statistics")
+        def toggle_stats(_):
+            stats_button.focus_set()
+            stats_button.invoke()
+            return "break"
+        win.bind("<Alt-g>",toggle_stats)
 
         def save():
             values={k:w.get().strip() for k,w in widgets.items() if k not in list_fields}
@@ -1047,13 +1085,14 @@ class Desk:
             try:
                 values["reserve_gib"]=int(values["reserve_gib"])
                 candidate=replace(self.prefs,layout=Layout(**values),import_what_fits=partial.get(),
-                                  shoot_thumbnails=thumbnails.get(),smooth_scrolling=smooth.get())
+                                  shoot_thumbnails=thumbnails.get(),smooth_scrolling=smooth.get(),scan_statistics=statistics.get())
                 candidate.save()
             except (OSError,ValueError) as error:
                 messagebox.showerror("Settings",str(error),parent=win)
                 return
             rescan=candidate.layout != self.prefs.layout
             self.prefs=candidate
+            self.show_scan_stats()
             self.folder_flow.smooth_scrolling=candidate.smooth_scrolling
             if rescan:
                 self.clear()
@@ -1063,7 +1102,7 @@ class Desk:
                 self.timeline.draw()
             win.destroy()
         buttons=ttk.Frame(form)
-        buttons.grid(row=len(fields)*2+3,columnspan=3,sticky="ew")
+        buttons.grid(row=len(fields)*2+4,columnspan=3,sticky="ew")
         ttk.Button(buttons,text="Clear cache",command=self.forget_checksums).pack(side="left")
         ttk.Button(buttons,text="Error reports…",command=self.open_reports).pack(side="left",padx=4)
         ttk.Button(buttons,text="Save settings",command=save).pack(side="right")
@@ -1104,7 +1143,16 @@ class Desk:
         self.clear()
         self.status.set("Cache cleared. The next scan may take longer.")
 
+    def show_scan_stats(self):
+        if self.stats and self.prefs.scan_statistics:
+            self.stats_text.set(self.stats.text())
+            self.stats_panel.pack(after=self.stats_anchor,anchor="w")
+        else:
+            self.stats_panel.pack_forget()
+
     def clear(self):
+        self.stats=None
+        self.show_scan_stats()
         self.history = PlanHistory()
         self.groups=[]
         self.items=[]
@@ -1136,6 +1184,8 @@ class Desk:
         self.meter=ttk.Progressbar(panel,maximum=100,length=420,mode="indeterminate")
         self.meter.pack(fill="x",pady=8)
         self.meter.start(24)
+        if self.stats and not importing:
+            ttk.Label(panel,textvariable=self.stats_text,justify="left").pack(anchor="w",pady=(0,8))
         ttk.Label(panel,textvariable=self.eta_text,justify="left").pack(side="left")
         cancel_requested=self.cancel_requested=threading.Event()
         action="import" if importing else "preview"
@@ -1253,6 +1303,8 @@ class Desk:
                 else:
                     fn,result=data
                     fn(result)
+        if self.stats and self.busy and not self.importing:
+            self.stats_text.set(self.stats.text())
         now = time.monotonic()
         self.eta_text.set((self.search_times.label(now) or self.eta.label(now)) if self.busy else "")
         self.root.after(120,self.poll)
@@ -1264,9 +1316,11 @@ class Desk:
         self.clear()
         card,brick=Path(self.card.get()),Path(self.brick.get())
         layout=self.prefs.layout
+        self.stats=ScanStats(card,brick) if self.prefs.scan_statistics else None
+        self.show_scan_stats()
         def preview(update,check):
             counts={}
-            items,ignored=scan(card,brick,update,layout,counts,check=check,search_times=self.search_times)
+            items,ignored=scan(card,brick,update,layout,counts,check=check,search_times=self.search_times,stats=self.stats)
             root=card.resolve()
             excluded=outside_scan(root,roots(root,layout))
             destinations={n:counts.get(n,0) for n in folder_list(inside(brick,layout.staging))}
@@ -1275,6 +1329,7 @@ class Desk:
         self.run(preview,self.scanned)
 
     def scanned(self,result):
+        self.show_scan_stats()
         self.items,self.ignored,self.excluded,self.destinations=result
         self.history = PlanHistory()
         self.groups = shoot_groups(self.items, self.destinations)

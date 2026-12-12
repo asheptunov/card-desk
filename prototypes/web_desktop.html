@@ -65,6 +65,13 @@
   .shoot { user-select:none }
   @media(prefers-reduced-motion:reduce) { .shoot,.editing .film-photo,.film-photo.focus-photo {transition:none} }
   #scanMessage { margin:7px 0 12px }
+  #diagnostics {position:fixed; bottom:1rem; right:1rem; z-index:5; display:grid; justify-items:end; gap:.4rem; max-width:calc(100vw - 2rem); max-height:45vh; overflow:auto; pointer-events:none}
+  #diagnostics details {pointer-events:auto; background:#fff; color:#203738; border:1px solid #90a6a5; border-radius:.5rem; padding:.6rem .85rem; max-width:100%}
+  #diagnostics summary {cursor:pointer; font-weight:600}
+  #hoverStats button {margin-top:.4rem}
+  #hoverStats output:not(:empty) {display:block}
+  #hoverStats:has(#hoverControls:empty) {display:none}
+  #scanStatsBody {white-space:pre-line; font-variant-numeric:tabular-nums; line-height:1.5}
   #scanMeter { width:min(100%, 420px) }
   #scanEta { margin:4px 0 8px; min-height:1.4em; white-space:pre-line }
   #charts { border-top:1px solid #bdcbcc; padding-top:8px }
@@ -134,6 +141,8 @@
     <label><input type="checkbox" name="import_what_fits"> Import what fits when space is low</label>
     <label><input type="checkbox" name="shoot_thumbnails"> Show photo thumbnails on shoots</label>
     <label><input type="checkbox" name="smooth_scrolling"> Smooth scrolling</label>
+    <label><input type="checkbox" name="scan_statistics" aria-keyshortcuts="Alt+G" title="Alt + G to toggle scan statistics"> Show scan statistics</label>
+    <label><input type="checkbox" name="hover_timing" aria-keyshortcuts="Alt+H" title="Alt + H to toggle hover timing"> Show hover timing</label>
     <button type="button" id="clearChecksums">Clear checksum cache</button>
     <button type="button" id="openReports">Error reports…</button>
     <p id="settingsError" role="alert"></p>
@@ -145,6 +154,10 @@
   #settingsForm label {display:block; margin-top:.65em}
   #settingsForm textarea, #settingsForm input:not([type=checkbox]) {display:block; width:100%; box-sizing:border-box; font:inherit}
 </style>
+<aside id="diagnostics" aria-label="Diagnostics">
+  <details id="scanStats" open hidden><summary>Scan statistics</summary><div id="scanStatsBody"></div></details>
+  <details id="hoverStats" open hidden><summary>Hover timing</summary><div id="hoverControls"></div></details>
+</aside>
 <p id="scanMessage" role="status">Opening the preview…</p>
 <progress id="scanMeter" max="100" aria-label="Current scan stage" aria-describedby="scanMessage" hidden></progress>
 <p id="scanEta" role="status" hidden></p>
@@ -227,13 +240,19 @@ for (const button of form.querySelectorAll("[data-browse]")) {
   field.onkeydown=e=>{if((e.ctrlKey||e.metaKey) && e.key==="o"){e.preventDefault();button.click();}};
   button.title="Ctrl / Cmd + O to browse from the folder field";
 }
+form.addEventListener("keydown", e=>{
+  const toggle={g:"scan_statistics",h:"hover_timing"}[e.key.toLowerCase()];
+  if(e.altKey && toggle) {
+    e.preventDefault(); form.elements[toggle].focus(); form.elements[toggle].click();
+  }
+});
 form.onsubmit=async e=>{
   e.preventDefault();
   const f=form.elements, values={reserve_gib:f.reserve_gib.valueAsNumber, staging:f.staging.value.trim().replaceAll("\\","/")};
   for (const key of ["source_dirs","archive"]) values[key]=f[key].value.split("\n").map(v=>v.trim().replaceAll("\\","/")).filter(Boolean);
   for (const key of ["media","sidecars"]) values[key]=f[key].value.toLowerCase().split(/\s+/).filter(Boolean).map(v=>v.replace(/^\./,""));
   try {
-    await api.save_settings(values,f.import_what_fits.checked,f.shoot_thumbnails.checked,f.smooth_scrolling.checked);
+    await api.save_settings(values,f.import_what_fits.checked,f.shoot_thumbnails.checked,f.smooth_scrolling.checked,f.scan_statistics.checked,f.hover_timing.checked);
     const photos=el("showPhotos");
     if (photos && photos.checked!==f.shoot_thumbnails.checked) {photos.checked=f.shoot_thumbnails.checked;photos.dispatchEvent(new Event("change"));}
     settingsDialog.close();
@@ -518,6 +537,16 @@ function render(state,preferred=null) {
     pollUpdates();
   }
   document.documentElement.dataset.smoothScrolling=String(state.smooth_scrolling);
+  el("scanStats").hidden=!state.scan_statistics;
+  el("hoverStats").hidden=!state.hover_timing;
+  const statsBody=el("scanStatsBody");
+  if(state.scan_statistics) {
+    const [title,...lines]=state.scan_statistics.split("\n");
+    const summary=el("scanStats").querySelector("summary");
+    if(summary.textContent!==title) summary.textContent=title;
+    const body=lines.join("\n");
+    if(statsBody.textContent!==body) statsBody.textContent=body;
+  }
   el("settingsButton").disabled=state.busy || choosing;
   if (state.version!==version) el("detailsButton").dataset.available=state.scene?"yes":"no";
   el("detailsButton").disabled=state.busy || el("detailsButton").dataset.available!=="yes";
@@ -576,6 +605,7 @@ async function refresh() {
     render(await api.state(version));
     if (busy) setTimeout(refresh, 180);
   } catch {
+    el("scanStats").hidden = true;
     el("scanMeter").hidden = true;
     el("scanEta").hidden = true;
     el("scanMessage").textContent = "The scan connection was interrupted. Reopen the trial to reconnect.";

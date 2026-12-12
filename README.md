@@ -40,6 +40,10 @@ In the folder map, right-click a heading, a ribbon, or a section inside a folder
 
 Supported photos and embedded camera previews open inside Card Desk. **Open file** uses the usual app for that file type.
 
+## Scan statistics
+
+Enable **Settings → Show scan statistics**, then start a scan. Both views show file data read from the source and destination, completed checksum cache hits, newly computed checksums and bytes hashed, reuse within the scan, and import history matches. Search, date reading, and comparison times can overlap. File data includes media headers, companion metadata, comparison samples and full checksum reads. On Windows, volume reads show storage activity from all apps on each supported drive during the scan. Two folders on the same volume share one counter. The overlay keeps the final figures after a completed scan.
+
 ## Comparison cache
 
 Previews reuse completed SHA-256 checksums from a local cache on this computer, including checksums from an interrupted preview. Each scan inventories both drives again. A cache hit requires matching file identity, size, timestamps, and short samples from the beginning, middle, and end. An edit that preserves all of these can evade cache invalidation. Choose **Settings → Clear cache**, then **Preview source**, to force fresh hashes. Clearing the cache preserves your photos and the destination’s confirmed import history. New copies still receive full read-back verification.
@@ -58,7 +62,7 @@ From the checkout you want to test, run `python run_card_desk.py` with Python 3.
 
 For a standalone prototype, install the packaging dependencies in the same interpreter with `python -m pip install PyInstaller==6.22.3 certifi Pillow`, then run `python run_card_desk.py --build`. The launcher builds in a fresh directory under `dist/`, smoke-tests the executable and prints its path.
 
-To test hover performance with 6,000 sample captures and 144 ribbons, run `python -m prototypes.hover_benchmark`. Add `--interactive` to explore the same sample in Card Desk. Open [the WebGL prototype](prototypes/gpu_preview.html) locally in a browser to compare the linked charts. **Measure hover** times input handling, GPU drawing and the interval between animation callbacks. A separate pass waits for a rendered pixel to come back from the GPU.
+To test hover performance with 6,000 sample captures and 144 ribbons, run `python -m prototypes.hover_benchmark`. Add `--interactive` to explore the same sample in Card Desk. Open [the WebGL prototype](prototypes/gpu_preview.html) locally in a browser to compare the linked charts. In the WebGL desktop app, enable **Settings → Show hover timing**. When a chart is open, its **Hover timing** overlay offers **Measure hover** and displays the results. The benchmark times input handling, GPU drawing, animation frame intervals, and a separate GPU pixel readback pass.
 
 To compare a real card, run `python -m prototypes.gpu_preview`, preview the source, then choose **Open GPU preview**. This opens a read-only snapshot of the chart in your browser. Folder names, counts and capture times go into a local temporary file that Card Desk removes when the prototype launcher closes.
 
