@@ -451,6 +451,24 @@ def folder_name(name):
     return name
 
 
+def published_file_error(target, written, verified, expected):
+    error = IOError(f"Published file changed: {target}")
+    error.add_note("The source and temporary copy matched before publication.")
+    for field in ("st_dev", "st_ino", "st_size", "st_mtime_ns"):
+        before, after = getattr(written, field), getattr(verified, field)
+        change = " (changed)" if before != after else ""
+        error.add_note(f"{field}: temporary={before}, published={after}{change}")
+    error.add_note(f"Verified SHA-256: {expected}")
+    try:
+        observed = digest(target)
+    except OSError as read_error:
+        error.add_note(f"Published SHA-256 unavailable: {read_error}")
+    else:
+        result = "matches" if observed == expected else "differs"
+        error.add_note(f"Published SHA-256 on reread: {observed} ({result})")
+    return error
+
+
 def copy_verified(item, folder, advance=lambda n:None, submit=None, check=lambda:None, cache=None):
     source = item.path
     current = source.stat()
@@ -483,7 +501,7 @@ def copy_verified(item, folder, advance=lambda n:None, submit=None, check=lambda
                 verified = target.stat()
                 if (not os.path.samestat(written, verified) or written.st_size != verified.st_size
                         or written.st_mtime_ns != verified.st_mtime_ns):
-                    raise IOError(f"Published file changed: {target}")
+                    raise published_file_error(target, written, verified, expected)
             cache.remember_verified(target, verified, expected)
         return expected,target,created
     finally:
