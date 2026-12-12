@@ -559,7 +559,7 @@ function render(state,preferred=null) {
   if (dialog.open) dialog.close();
   if (renameDialog.open) renameDialog.close();
   version = state.version;
-  if (version === 0) return; // The bundled sample is available before the first scan.
+  if (version === 0) return; // No scan results yet.
   const selection = preferred || state.remap?.[selected?.key] || null;
   const chartFocus = el("charts").contains(document.activeElement);
   showFiles(null, "");

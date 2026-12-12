@@ -59,13 +59,13 @@ def check_installed(api_type, create_window, engine):
                 raise AssertionError(f"{expression} timed out: {details}")
             try:
                 shoot=".shoot" if engine=="edgechromium" else ".shoot,.fallback-shoot"
-                until(f"document.querySelector('#scan')?.disabled===false && !!document.querySelector('{shoot}')")
-                if sys.stdout:
-                    print("Installed renderer graphics:",window.evaluate_js("document.querySelector('.shoot')?'WebGL 2':'shoot list (no GPU)'"),flush=True)
+                until("document.querySelector('#scan')?.disabled===false && document.querySelector('#charts').hidden")
+                assert not window.evaluate_js("!!document.querySelector('.shoot,.fallback-shoot')")
                 window.evaluate_js("document.querySelector('#updatesPanel').open=true;document.querySelector('#checkUpdates').click()")
                 until("!document.querySelector('#restartUpdates').hidden && !document.querySelector('#automaticUpdates').checked")
                 window.evaluate_js("document.querySelector('#scan').click()")
                 until(f"!document.querySelector('#importButton').disabled && !!document.querySelector('{shoot}')")
+                assert not window.evaluate_js("document.querySelector('#charts').hidden")
                 window.evaluate_js(f"document.querySelector('{shoot}').click()")
                 until("document.querySelector('#files img')?.naturalWidth>0")
                 window.evaluate_js("document.querySelector('#importButton').click()")
@@ -150,7 +150,11 @@ def run_smoke(api_type, create_window, engine):
         (staged / "library-only.txt").write_text("Existing file")
         (source / "DCIM/0/notes.txt").write_text("Unsupported source file")
         api = api_type(Preferences(source=str(source), destination=str(dest),shoot_thumbnails=True))
-        window = create_window(api)
+        # Exercise the standalone benchmark fixture inside the embedded renderer.
+        module = sys.modules[api_type.__module__]
+        benchmark_page = module.desktop_page().replace('<section id="charts" hidden>', '<section id="charts">')
+        with patch.object(module, "desktop_page", return_value=benchmark_page):
+            window = create_window(api)
 
         def test():
             js = window.evaluate_js

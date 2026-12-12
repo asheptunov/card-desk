@@ -602,6 +602,7 @@ def desktop_page():
     chart = (folder / "gpu_preview.html").read_text(encoding="utf-8")
     shell = (folder / "web_desktop.html").read_text(encoding="utf-8")
     controls, gallery = shell.split("<!-- gallery -->")
+    chart = chart.replace('<section id="charts">', '<section id="charts" hidden>')
     chart = chart.replace("<h1>Import preview</h1>", "<h2>Import preview</h2>")
     chart = chart.replace('<h2 id="timelineTitle">Capture timeline</h2>',
                           '<h2 id="timelineTitle">Capture timeline</h2><button id="previousFile" title="Alt + ← to select the previous file">Previous file</button><button id="nextFile" title="Alt + → to select the next file">Next file</button><label><input type="checkbox" id="showPhotos"> Show thumbnails</label><label title="Alt + E to toggle elapsed time"><input type="checkbox" id="elapsed" aria-keyshortcuts="Alt+E"> Elapsed time</label><button id="shootActions" aria-haspopup="menu" title="Shift-click to select a range. Ctrl-click to select individual shoots.">Shoot actions</button>')

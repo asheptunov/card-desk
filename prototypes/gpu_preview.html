@@ -109,7 +109,7 @@ function sampleScene() {
 let showPhotos;
 const blankCharts = byId("charts").cloneNode(true);
 const snapshot = byId("snapshot");
-let chart = mountChart(snapshot ? JSON.parse(snapshot.textContent) : null);
+let chart = blankCharts.hidden ? null : mountChart(snapshot ? JSON.parse(snapshot.textContent) : null);
 function rebuild(scene,selection,visible) {
   chart?.dispose();
   const charts=blankCharts.cloneNode(true);
