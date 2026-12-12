@@ -502,7 +502,7 @@ def run_smoke(api_type, create_window, engine):
                 dimensions=js(f"""[...document.querySelector('{crowded}').querySelectorAll('.film-photo')].map(t=>
                     [t.offsetLeft,t.offsetWidth,t.offsetHeight,t.firstChild.naturalWidth/t.firstChild.naturalHeight])""")
                 dimensions.sort(key=lambda frame:frame[0])
-                assert all(h==44 and abs(w-r*h)<1 for _,w,h,r in dimensions),dimensions
+                assert all(h==60 and abs(w-r*h)<1 for _,w,h,r in dimensions),dimensions
                 assert dimensions[1][0]-dimensions[0][0]>=(dimensions[0][1]+dimensions[1][1])/2-1,dimensions
                 print("Adjacent portrait and landscape frames:",dimensions,flush=True)
                 js("document.querySelector('#timeline').dispatchEvent(new KeyboardEvent('keydown',{key:'0',ctrlKey:true,bubbles:true}))")

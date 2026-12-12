@@ -9,22 +9,21 @@
   button:disabled { opacity:.55; cursor:default }
   #scan { background:#176b60; color:white; border-color:#176b60 }
   #scan:hover:enabled { background:#11584f }
-  .shoot:focus-visible, #timeline:focus-visible { outline:1px dashed #244f62; outline-offset:-1px }
-  .shoot.picked { outline:2px solid #285779; outline-offset:-3px }
+  #timeline:focus-visible { outline:1px dashed #244f62; outline-offset:-1px }
+  .shoot:focus-visible { outline:none }
   .shoot { z-index:1; transition:outline-color .18s }
-  .editing .shoot.merge-member { outline-color:transparent }
-  .shoot.merge-member::before { content:""; position:absolute; inset:0; pointer-events:none;
-    background:radial-gradient(ellipse at center,#4fbfa84a 0%,transparent 74%); opacity:0; transition:opacity .16s }
-  .editing .shoot.merge-member[aria-pressed=true]::before { opacity:.55 }
-  .editing .shoot.merge-target::before, .editing .shoot.merge-target[aria-pressed=true]::before { opacity:1 }
+  .shoot.merge-member { border-radius:var(--merge-radius,0px) }
+  .shoot.merge-member.cut-left { border-top-left-radius:0; border-bottom-left-radius:0 }
+  .shoot.merge-member.cut-right { border-top-right-radius:0; border-bottom-right-radius:0 }
   .editing { cursor:crosshair }
   .editing .shoot { cursor:inherit }
-  .merge-contours { position:absolute; inset:0; width:100%; height:100%; overflow:visible; pointer-events:none }
+  .merge-contours { position:absolute; inset:0; width:100%; height:100%; overflow:hidden; pointer-events:none }
   .folder.picked { border:2px solid #285779 }
   .capture-marker { z-index:2 }
-  .has-photos { text-align:left; padding:0 4px 61px; line-height:16px }
+  .split-source .shoot-content { overflow:visible }
+  .split-source > .shoot-heading { visibility:hidden }
   .film-photo { position:absolute; overflow:hidden; text-align:center; background:#d5e6e1 }
-  .film-photo { height:44px; bottom:16px; transform:translateX(-50%); border-radius:3px }
+  .film-photo { height:60px; bottom:16px; transform:translateX(-50%); border-radius:3px }
   .film-photo img { height:100%; width:100%; object-fit:contain; object-position:center bottom; display:block }
   .film-photo.found img { opacity:.65 }
   .film-photo::after { content:attr(data-caption); position:absolute; inset:auto 0 0;
@@ -48,7 +47,8 @@
   .split-piece { position:absolute; z-index:2; height:78px; box-sizing:border-box; overflow:hidden; white-space:nowrap;
     text-overflow:ellipsis; padding:1px 4px; font:13px "Segoe UI",system-ui,sans-serif;
     border:1px solid #54887b; pointer-events:auto; color:#243c3a }
-  .split-piece span { background:#e2efebeb; padding:0 2px }
+  .split-piece,.edit-motion .edit-piece { overflow:visible }
+  .later-piece .shoot-heading { text-align:right }
   .split-piece.later-piece { text-align:right }
   .split-source .film-photo { transform:translate(-50%,var(--split-row,0px)) }
   .split-piece.cut-edge { border-right:2px solid #165d55 }
@@ -63,7 +63,7 @@
   .shoot.settling { opacity:var(--arrived,0) }
   .shoot.settling .film-photo { visibility:hidden }
   .shoot { user-select:none }
-  @media(prefers-reduced-motion:reduce) { .shoot,.shoot.merge-member::before,.editing .film-photo,.film-photo.focus-photo {transition:none} }
+  @media(prefers-reduced-motion:reduce) { .shoot,.editing .film-photo,.film-photo.focus-photo {transition:none} }
   #scanMessage { margin:7px 0 12px }
   #scanMeter { width:min(100%, 420px) }
   #scanEta { margin:4px 0 8px; min-height:1.4em; white-space:pre-line }

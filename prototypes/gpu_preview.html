@@ -34,6 +34,9 @@
   #chartTip { position:fixed; z-index:4; pointer-events:none; padding:4px 8px; max-width:min(30rem,90vw);
     background:#fff; border:1px solid #809096; border-radius:4px; font-size:13px; overflow-wrap:anywhere }
   .shoot { position: absolute; top: 7px; height: 78px; border: 0; border-radius: 0; background: transparent; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px }
+  .shoot { overflow:visible; padding:0 }
+  .shoot-heading { position:absolute; bottom:100%; left:0; right:0; line-height:18px; overflow:hidden; text-overflow:ellipsis; text-align:left; white-space:nowrap }
+  .shoot-content { position:absolute; inset:0; overflow:hidden; border-radius:inherit }
   .capture-marker { position:absolute; height:12px; width:2px; background:#172f32; pointer-events:none }
   .capture-names { position:absolute; inset:auto 0 2px; height:16px; pointer-events:none; text-align:left }
   .capture-name { position:absolute; overflow:hidden; text-overflow:ellipsis; font-size:11px; background:#f6f8f8dc }
@@ -204,7 +207,7 @@ function run(gl, scene, initialSelection) {
   const captureFormat=new Intl.DateTimeFormat(undefined,{timeZone:"UTC",month:"short",day:"numeric",hour:"numeric",minute:"2-digit",second:"2-digit"});
   const captureDate=t=>captureFormat.format(firstTime+t*1000);
   const plural=(n,word)=>n.toLocaleString()+" "+word+(n===1?"":"s");
-  const lanePitch=88, shootTop=7, shootHeight=78;
+  const lanePitch=105, shootTop=24, shootHeight=78;
   const textMeasure=document.createElement("canvas").getContext("2d");
   textMeasure.font='13px "Segoe UI",system-ui,sans-serif';
   let folders,routes,shoots,ends,headings,all,editable,originalRows;
@@ -237,7 +240,7 @@ function run(gl, scene, initialSelection) {
       color=texelFetch(colors,address,0).rgb;
       if (kind==1. || kind==8.) color = vec3(.84,.92,.90);
       if (kind==2.) color = vec3(.067,.424,.392);
-      if (kind==4.) color = vec3(.92,.94,.95);
+      if (kind==4. || kind==9.) color = vec3(.92,.94,.95);
       if (kind==5.) color = vec3(.56,.62,.64);
       if (kind==7.) color=vec3(.965,.973,.973);
     }`;
@@ -248,7 +251,7 @@ function run(gl, scene, initialSelection) {
     flat in vec3 color;
     flat in float shape;
     flat in uint owner;
-    uniform float dpr, scroll;
+    uniform float dpr, scroll, mergeAmount;
     uniform bool ids;
     out vec4 pixel;
     void main() {
@@ -258,12 +261,24 @@ function run(gl, scene, initialSelection) {
       }
       vec3 c=color; float rim=0.;
       vec2 pos = gl_FragCoord.xy/dpr;
-      if (shape==0. || shape==1. || shape==3. || shape==4. || shape==8.) {
+      if (shape==0. || shape==1. || shape==3. || shape==4. || shape==8. || shape==9.) {
         float stripe = mod(pos.x-pos.y+scroll,14.);
         if (shape<2. || shape==8.) c = mix(c,vec3(1.),.34*(1.-smoothstep(1.,2.5,stripe)));
         vec2 edge = min(uv,1.-uv)/max(fwidth(uv),vec2(.00001));
         float dist = shape==0. || shape==3. ? edge.y : min(edge.x,edge.y);
+        if (shape>=8.) dist=uv.y/max(length(vec2(dFdx(uv.y),dFdy(uv.y))),.00001);
         rim=1.-smoothstep(.4,1.5*dpr,dist);
+        if (mergeAmount>0. && (shape==1. || shape==4. || shape>=8.)) {
+          // One row of dots follows the actual perimeter in CSS pixels.
+          float along=uv.x;
+          if (shape<8.) {
+            vec2 size=1./max(fwidth(uv)*dpr,vec2(.000001));
+            along=edge.y<edge.x ? (uv.y<.5 ? uv.x*size.x : size.x+size.y+(1.-uv.x)*size.x)
+                                : (uv.x>.5 ? size.x+uv.y*size.y : 2.*size.x+size.y+(1.-uv.y)*size.y);
+          }
+          vec2 dotOffset=vec2(mod(along+2.,4.)-2.,dist/dpr-1.);
+          rim=mix(rim,1.-smoothstep(.65,1.35,length(dotOffset)),mergeAmount);
+        }
       }
       pixel=vec4(c,rim);
     }`;
@@ -293,10 +308,10 @@ function run(gl, scene, initialSelection) {
     precision highp float;
     precision highp int;
     uniform highp sampler2D ink, owners, colors, weights;
-    uniform float ease,backdrop,bubbleFade;
+    uniform float ease,backdrop;
     uniform vec4 timelineBounds;
     uniform vec3 grid;
-    uniform int selectedRibbon;
+    uniform int selectedRibbon,focusedShoot;
     uniform vec4 selectedEdges;
     uniform vec3 mapPosition;
     out vec4 pixel;
@@ -319,9 +334,10 @@ function run(gl, scene, initialSelection) {
       vec4 state=texelFetch(weights,address,0);
       float hot=mix(state.b,state.a,ease);
       vec3 c=mix(mix(normal.rgb,vec3(.965),.68),normal.rgb,mix(state.r,state.g,ease));
-      c=mix(c,vec3(.19,.37,.42),hot*normal.a);
+      bool shoot=parts.a==1 || parts.a==4 || parts.a==8 || parts.a==9;
+      float outline=shoot ? (item==focusedShoot ? 1. : mix(.42,.88,hot)) : hot;
+      c=mix(c,vec3(.19,.37,.42),outline*normal.a);
       if (parts.a==7) c=mix(normal.rgb,vec3(.80,.89,.90),hot);
-      if (parts.a==8) c=mix(c,vec3(.965,.973,.973),bubbleFade);
       if (selectedRibbon>=0 && item>selectedRibbon && (parts.a==0 || parts.a==3)) {
         float x=(gl_FragCoord.x-mapPosition.x)/mapPosition.y;
         if (x>.345 && x<.655) {
@@ -344,9 +360,9 @@ function run(gl, scene, initialSelection) {
   const compositeUniform=name=>gl.getUniformLocation(composite,name);
   for (const [slot,name] of ["colors","weights","ink","owners"].entries())
     gl.uniform1i(compositeUniform(name),slot);
-  const uEase=compositeUniform("ease");
+  const uEase=compositeUniform("ease"),uFocusedShoot=compositeUniform("focusedShoot");
+  let focusedShoot=-1;
   const uGrid=compositeUniform("grid"),uTimelineBounds=compositeUniform("timelineBounds");
-  const uBubbleFade=compositeUniform("bubbleFade");
   const uBackdrop=compositeUniform("backdrop");
   const uSelected=compositeUniform("selectedRibbon"),uEdges=compositeUniform("selectedEdges"),uMap=compositeUniform("mapPosition");
   // Each point uses the same two flat ends and cubic gutter as its copy ribbon.
@@ -440,7 +456,7 @@ function run(gl, scene, initialSelection) {
   gl.useProgram(program);
   const uniform = name => gl.getUniformLocation(program,name);
   const uView=uniform("view"), uIds=uniform("ids"), uZoom=uniform("zoomDelta");
-  const uScroll=uniform("scroll"), uBounds=uniform("bounds"), uDpr=uniform("dpr");
+  const uScroll=uniform("scroll"), uBounds=uniform("bounds"), uDpr=uniform("dpr"), uMergeAmount=uniform("mergeAmount");
   function itemTexture(slot,name) {
     gl.activeTexture(gl.TEXTURE0+slot);
     gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
@@ -505,7 +521,7 @@ function run(gl, scene, initialSelection) {
     }
     return {vao, buffer, indices, length:0};
   }
-  const ribbons = mesh(), marks = mesh();
+  const ribbons = mesh(), marks = mesh(), mergeBodies=mesh();
   function upload(mesh,data) {
     gl.bindVertexArray(mesh.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER,mesh.buffer);
@@ -661,7 +677,10 @@ function run(gl, scene, initialSelection) {
       const label=s.name+" · "+plural(s.times.length,"file");
       s.minWidth=shootWidth(label);
       const button=makeButton(timeline,"shoot",label,s.key);
-      button.dataset.name=s.name;
+      const heading=document.createElement("span"),content=document.createElement("span");
+      heading.className="shoot-heading"; heading.textContent=label;
+      content.className="shoot-content"; button.replaceChildren(heading,content);
+      button.setAttribute("aria-label",label); button.dataset.name=s.name;
       shootButtons.push(button);
     });
     orderedFiles=[];
@@ -728,7 +747,7 @@ function run(gl, scene, initialSelection) {
         photoRatios.set(Number(tile.dataset.file),Number(tile.dataset.ratio));
         if (tile.classList.contains("focus-photo")) {
           if (focusBand) {focusBand.dirty=true; splitGap();}
-        } else positionPhoto(tile,tile.parentElement);
+        } else positionPhoto(tile,tile.closest(".shoot"));
       };
       img.src=uri;
     }
@@ -813,7 +832,7 @@ function run(gl, scene, initialSelection) {
           tile=document.createElement("span"); tile.className="film-photo";
           tile.dataset.photo=i; tile.dataset.caption=s.names[i];
           if (!s.incomingSet.has(i)) tile.classList.add("found");
-          button.append(tile);requestImage(tile,s,i);
+          button.querySelector(".shoot-content").append(tile);requestImage(tile,s,i,s.key===chosen && i===activeCapture);
         }
         tile.title=s.names[i]+" · "+captureDate(s.times[i])+" · Photo "+ordinal+" of "+count+" in this interval";
 
@@ -822,7 +841,7 @@ function run(gl, scene, initialSelection) {
         positionPhoto(tile,button);
       }
       for (const tile of tiles.values()) tile.remove();
-      button.classList.toggle("has-photos",wanted.size>0);
+
       let captions=button.querySelector(".capture-names");
       if (captions) captions.remove();
       if (!scene || mode || button.hidden || !s.names?.length || span>=seconds) return;
@@ -837,7 +856,7 @@ function run(gl, scene, initialSelection) {
         label.style.maxWidth=Math.max(0,Math.min(125,(s.times[i+1]-s.times[i])*w/span-2 || 125))+"px";
         captions.append(label);
       }
-      button.append(captions);
+      button.querySelector(".shoot-content").append(captions);
     });
   }
 
@@ -925,7 +944,7 @@ function run(gl, scene, initialSelection) {
     for (const s of editMotion?.items||splitPlan?.items||shoots) {
       if (s.times.at(-1)<dayStart || s.times[0]>dayStart+daySpan) continue;
       const y=s.row*lanePitch+shootTop;
-      strip(vertices,[s.start,s.end],[y,y],[y+shootHeight,y+shootHeight],s.id,joined.has(s.key)?8:s.found?4:1);
+      if (!joined.has(s.key)) strip(vertices,[s.start,s.end],[y,y],[y+shootHeight,y+shootHeight],s.id,s.found?4:1);
       for (let i=0; i<s.times.length;) {
         const first=i, boundary=(Math.floor(s.times[i]/width)+1)*width;
         do { i++; } while (i<s.times.length && s.times[i]<boundary);
@@ -1012,6 +1031,8 @@ function run(gl, scene, initialSelection) {
     shoots.forEach((s,i) => {
       const left=Math.max(0,(s.start-offset)/span), right=Math.min(1,(s.end-offset)/span);
       const b=shootButtons[i];
+      b.classList.toggle("cut-left",s.start<offset);
+      b.classList.toggle("cut-right",s.end>offset+span);
       b.hidden=!!layerRows.length || right<=left || s.times.at(-1)<dayStart || s.times[0]>dayStart+daySpan;
       b.style.left=100*left+"%"; b.style.width=100*Math.max(0,right-left)+"%";
     });
@@ -1019,12 +1040,8 @@ function run(gl, scene, initialSelection) {
     markCapture();
     refreshPhotos();
     if (mode==="split") {
-      if (candidate && splitPointer!==null) {
-        const scale=span/timeline.clientWidth,boundary=cutAtPointer(offset+splitPointer*scale,scale);
-        if (boundary) cut=boundary; else candidate=null;
-        hint();
-      }
-      splitGap();
+      if (splitUsesPointer) previewAtPointer();
+      else splitGap();
     }
     if (bubbles.size || streams.size) paintContours();
   }
@@ -1207,8 +1224,11 @@ function run(gl, scene, initialSelection) {
     if(layerRows.length) return layerHit(event)?.index||0;
     const tile=event.target.closest("[data-photo]");
     if (tile) return Number(tile.dataset.photo);
-    const times=shoots[Number(key.slice(6))].times;
-    const time=offset+span*(event.clientX-timeline.getBoundingClientRect().left)/timeline.clientWidth;
+    return captureAtX(key,event.clientX);
+  }
+  function captureAtX(key,clientX) {
+    const times=shootFor(key).times;
+    const time=offset+span*(clientX-timeline.getBoundingClientRect().left-timeline.clientLeft)/timeline.clientWidth;
     const low=Math.min(times.length-1,lowerBound(times,time));
     let index=low && time-times[low-1]<=times[low]-time ? low-1 : low;
     while (index>0 && times[index-1]===times[index]) index--;
@@ -1217,14 +1237,14 @@ function run(gl, scene, initialSelection) {
   let picked=new Set(), anchor=null, mode=null, candidate=null, cut=0, cutTimes=[];
   let transition=0, fitFrame=0;
   const shootFor=key=>shoots.find(s=>s.key===key);
-  let lenses=[], focusBand=null, splitPointer=null, lensFrame=0;
+  let lenses=[], focusBand=null, splitUsesPointer=false, lensFrame=0;
   function magnification(distance) {
     return 1/(1+(distance/64)**2)**1.5;
   }
   let splitPlan=null,stopSplit=null,splitName="",editMotion=null;
   function positionPhoto(tile,button) {
     const ratio=Number(tile.dataset.ratio)||1.5;
-    let x=Number(tile.dataset.center), h=Math.min(44,80/ratio), w=h*ratio;
+    let x=Number(tile.dataset.center), h=Math.min(60,80/ratio), w=h*ratio;
     const band=focusBand?.button===button?focusBand:null;
     const photo=Number(tile.dataset.photo);
     if (splitPlan?.button===button)
@@ -1376,9 +1396,6 @@ function run(gl, scene, initialSelection) {
   contours.classList.add("merge-contours");
   contours.setAttribute("aria-hidden","true");
   contours.innerHTML=`<defs>
-    <pattern id="joined-stripes" width="11" height="11" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-      <rect width="11" height="11" fill="#afcfc5"/><rect width="2" height="11" fill="#eff8f5"/>
-    </pattern>
     <mask id="stream-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="100%" height="100%">
       <rect width="100%" height="100%" fill="white"/><g fill="black"></g>
     </mask></defs>`;
@@ -1388,9 +1405,8 @@ function run(gl, scene, initialSelection) {
   contours.append(streamGroup);
   const bubbleGroup=svg("g");
   bubbleGroup.classList.add("merge-bubbles");
-  bubbleGroup.setAttribute("stroke","#427b70");
-  bubbleGroup.setAttribute("fill-opacity",".58");
-  bubbleGroup.setAttribute("fill","url(#joined-stripes)");
+  // These paths define particle occlusion. WebGL paints the actual shoot bodies.
+  bubbleGroup.setAttribute("fill","none");
   contours.append(bubbleGroup);
   const bubbles=new Map(), joined=new Set(), streams=new Map();
   let bubbleAmount=0, stopBubbles=null, committing=false;
@@ -1422,65 +1438,108 @@ function run(gl, scene, initialSelection) {
     stopBubbles=animate(200,f=>{
       bubbleAmount=start+(end-start)*f;
       bubbleGroup.style.opacity=bubbleAmount;
+      timeline.style.setProperty("--merge-radius",8*bubbleAmount+"px");
       paintContours(); schedule();
       if (f===1) {
         if (!end) {setBubbles([]);paintContours();pullPoint=null;}
       }
     });
   }
-  function movePull(event) {
+  let lastPointer=null;
+  function rememberPointer(event) {
+    if (event.pointerType==="touch") {lastPointer=null;return;}
+    lastPointer={clientX:event.clientX,clientY:event.clientY};
+    if (mode!=="merge") return;
     pullPoint={x:event.clientX,y:event.clientY};
     if (reduced.matches) {paintContours();return;}
     if (!pullFrame) pullFrame=requestAnimationFrame(()=>{pullFrame=0; paintContours();});
   }
+  function forgetPointer(event) {
+    if (!event.relatedTarget) lastPointer=null;
+  }
+  document.addEventListener("pointermove",rememberPointer,true);
+  document.addEventListener("pointerdown",rememberPointer,true);
+  document.addEventListener("pointerout",forgetPointer,true);
+  window.addEventListener("blur",forgetPointer);
+  function previewAtPointer() {
+    const target=lastPointer && document.elementFromPoint(lastPointer.clientX,lastPointer.clientY);
+    const event=target && {...lastPointer,target};
+    targetEdit(target && timeline.contains(target)?pointerKey(event,timeline):null,event);
+  }
   function bubbleBox(s,width) {
-    const limit=x=>Math.max(-16,Math.min(width+16,(x-offset)*width/span));
-    const left=limit(s.start), right=Math.max(left+1,limit(s.end));
+    const left=(s.start-offset)*width/span, right=(s.end-offset)*width/span;
     const top=s.row*lanePitch+shootTop, bottom=top+shootHeight;
     return {left,right,top,bottom,radius:Math.min(8*bubbleAmount,(right-left)/2)};
   }
-  function bubblePath(box,pull,pointer) {
+  function bubbleOutline(box,pull,pointer) {
     const {left:l,right:r,top:t,bottom:b,radius:k}=box;
-    if (!pull || !pointer || reduced.matches)
-      return `M${l+k} ${t} H${r-k} Q${r} ${t} ${r} ${t+k} V${b-k} Q${r} ${b} ${r-k} ${b} H${l+k} Q${l} ${b} ${l} ${b-k} V${t+k} Q${l} ${t} ${l+k} ${t}Z`;
-    const ax=Math.max(l,Math.min(r,pointer.x)), ay=Math.max(t,Math.min(b,pointer.y));
-    // A pointer inside a shoot starts pulling as it approaches its perimeter.
-    const bias=(p,low,high)=>Math.max(-1,Math.min(1,(2*p-low-high)/(high-low)))**3;
-    const dx=pointer.x-ax+16*bias(ax,l,r), dy=pointer.y-ay+14*bias(ay,t,b);
+    const ax=pointer?Math.max(l,Math.min(r,pointer.x)):l, ay=pointer?Math.max(t,Math.min(b,pointer.y)):t;
+    const bias=(p,low,high)=>((2*p-low-high)/(high-low))**3;
+    const dx=pointer?pointer.x-ax+16*bias(ax,l,r):0, dy=pointer?pointer.y-ay+14*bias(ay,t,b):0;
     const distance=Math.hypot(dx,dy);
-    // Displace only the nearby edge, outwards. The capture marks and hit areas stay fixed.
-    const gain=pull*bubbleAmount/(18+distance)/(1+distance/560);
+    const gain=reduced.matches?0:pull*bubbleAmount/(18+distance)/(1+distance/560);
+    const points=[];
     const point=(x,y)=>{
       const weight=gain*Math.exp(-((x-ax)**2+(y-ay)**2)/(2*65**2));
-      return [(x+14*dx*weight).toFixed(2),(y+5*dy*weight).toFixed(2)];
+      points.push([x+14*dx*weight,y+5*dy*weight,x]);
     };
     const edges=[[l+k,t,r-k,t,r,t,r,t+k],[r,t+k,r,b-k,r,b,r-k,b],
       [r-k,b,l+k,b,l,b,l,b-k],[l,b-k,l,t+k,l,t,l+k,t]];
-    let path="M"+point(l+k,t);
     for (const [x,y,endX,endY,cx,cy,nextX,nextY] of edges) {
       const count=Math.max(1,Math.ceil(Math.hypot(endX-x,endY-y)/20));
-      for (let i=1;i<=count;i++) path+="L"+point(x+(endX-x)*i/count,y+(endY-y)*i/count);
-      path+="Q"+point(cx,cy)+" "+point(nextX,nextY);
+      for (let i=0;i<count;i++) point(x+(endX-x)*i/count,y+(endY-y)*i/count);
+      for (let i=0;i<5;i++) {
+        const u=i/5,v=1-u;
+        point(v*v*endX+2*v*u*cx+u*u*nextX,v*v*endY+2*v*u*cy+u*u*nextY);
+      }
     }
-    return path+"Z";
+    return points;
+  }
+  function addMergeBody(data,s,box,points) {
+    // Join the perimeter to a horizontal spine. The edge coordinate supplies
+    // the normal shoot rim in the same material and selection shader.
+    const base=data.vertices.length/7, kind=s.found?9:8;
+    const inset=Math.min((box.right-box.left)/2,shootHeight/2);
+    let along=0;
+    // Duplicate the closing vertex so distance increases through the last segment.
+    for (let i=0;i<=points.length;i++) {
+      const [x,y,restX]=points[i%points.length];
+      if (i) along+=Math.hypot(x-points[i-1][0],y-points[i-1][1]);
+      const spineX=Math.max(box.left+inset,Math.min(box.right-inset,restX));
+      data.vertices.push(x,y,along,0,s.id,kind,0,spineX,(box.top+box.bottom)/2,along,1,s.id,kind,0);
+      if (i===points.length) break;
+      const edge=base+2*i,next=edge+2;
+      data.indices.push(edge,next,edge+1,next,next+1,edge+1);
+    }
   }
   function paintContours() {
     if (!bubbles.size && !streams.size) return;
     const width=timeline.clientWidth,rect=timeline.getBoundingClientRect();
+    const height=timeline.clientHeight;
+    contours.style.top=timeline.scrollTop+"px";
+    contours.style.width=width+"px"; contours.style.height=height+"px";
+    contours.setAttribute("viewBox",[0,timeline.scrollTop,width,height].join(" "));
     const mask=occluders.parentElement;
     mask.setAttribute("height",timeline.scrollHeight);
     mask.firstElementChild.setAttribute("height",timeline.scrollHeight);
     const pointer=pullPoint && {x:pullPoint.x-rect.left-timeline.clientLeft,y:pullPoint.y-rect.top-timeline.clientTop+timeline.scrollTop};
-    const visible=[];
+    const visible=[], bodies={vertices:[],indices:[]};
     for (const [s,path] of bubbles) {
       const box=bubbleBox(s,width);
+      if (box.right<=0 || box.left>=width || box.bottom<=timeline.scrollTop || box.top>=timeline.scrollTop+timeline.clientHeight) {
+        path.removeAttribute("d"); continue;
+      }
       const distance=pointer?Math.hypot(Math.max(box.left-pointer.x,0,pointer.x-box.right),
         Math.max(box.top-pointer.y,0,pointer.y-box.bottom)):Infinity;
       const source=picked.has(s.key), proximity=Math.exp(-distance/80);
-      path.setAttribute("d",bubblePath(box,source?1:proximity,pointer));
-      if (s.start<=offset+span && s.end>=offset && box.bottom>=timeline.scrollTop &&
-          box.top<=timeline.scrollTop+timeline.clientHeight) visible.push({s,box,source,proximity});
+      // Keep synthetic ends beyond the scissor, even at maximum pointer pull.
+      const drawBox={...box,left:box.left<0?-96:box.left,right:box.right>width?width+96:box.right};
+      const points=bubbleOutline(drawBox,source?1:proximity,pointer);
+      path.setAttribute("d","M"+points.map(([x,y])=>x+","+y).join("L")+"Z");
+      addMergeBody(bodies,s,drawBox,points);
+      visible.push({s,box,source,proximity});
     }
+    if (bubbles.size) {upload(mergeBodies,bodies);geometryDirty=true;schedule();}
     for (const cover of occluders.querySelectorAll("rect")) {
       const box=bubbleBox(shoots[cover.dataset.index],width);
       cover.setAttribute("x",box.left);cover.setAttribute("width",box.right-box.left);
@@ -1504,7 +1563,7 @@ function run(gl, scene, initialSelection) {
     }
     return {x:c.x+t*dx,y:c.y+t*dy,dx,dy};
   }
-  function setStream(key,start,end,level) {
+  function setStream(key,start,end,level,inward=false) {
     let stream=streams.get(key);
     if (!stream) {
       const group=svg("g");group.classList.add("merge-stream");group.dataset.origin=key;
@@ -1513,6 +1572,7 @@ function run(gl, scene, initialSelection) {
       streams.set(key,stream);
     }
     stream.level=level;
+    stream.inward=inward;
     stream.path={x:start.x,y:start.y,dx:end.x-start.x,dy:end.y-start.y};
     stream.path.length=Math.max(1,Math.hypot(stream.path.dx,stream.path.dy));
   }
@@ -1546,7 +1606,7 @@ function run(gl, scene, initialSelection) {
         const beyond=Math.max(0,(aim.x-edge.x)*edge.dx+(aim.y-edge.y)*edge.dy);
         const reach=(source?18:10)+(source?62:35+54*proximity)*(1-Math.exp(-beyond/125));
         const tip={x:edge.x+edge.dx*reach,y:edge.y+edge.dy*reach};
-        setStream("idle-"+s.key,source?edge:tip,source?tip:edge,source ? .72 : .35+.43*proximity);
+        setStream("idle-"+s.key,source?edge:tip,source?tip:edge,source ? .72 : .35+.43*proximity,!source);
       }
     }
     for (const stream of streams.values()) {
@@ -1566,16 +1626,20 @@ function run(gl, scene, initialSelection) {
     // target can redirect the emitter without moving or dimming a flying grain.
     const width=Math.min(linked?47:29,13+path.length*.18);
     const across=()=>width*(random()+random()-1);
-    const lifetime=(linked?1800+Math.min(path.length,950)*3:920+path.length*5)*(.7+.75*random());
-    return {dot,path,birth,lifetime,reach:linked && random()<.70?1:.51+.51*random(),
-      a:across(),b:across()*1.7,c:across()*1.7,d:across(),
-      fade:.56+.33*random(),brightness:.54+.46*random(),level:stream.level};
+    const lifetime=(linked?1320+Math.min(path.length,950)*2.2:1040+path.length*5.5)*(.7+.75*random());
+    // Spread inward births along and across the approach, tapering to the shoot edge.
+    const origin=stream.inward ? .8-1.65*random():0;
+    const reach=stream.inward?1:linked && random()<.70?1:.51+.51*random();
+    return {dot,path,birth,lifetime,origin,reach,
+      a:across()*(stream.inward?2.2:1),b:across()*1.7,c:across()*1.7,d:across()*(stream.inward ? .55 : 1),
+      fade:(linked ? .56 : .40)+.33*random(),brightness:.54+.46*random(),level:stream.level};
   }
   function drawGrain(g,u,path,level=g.level) {
     const v=1-u, side=v*v*v*g.a+3*v*v*u*g.b+3*v*u*u*g.c+u*u*u*g.d;
     const {x,y,dx,dy,length}=path;
-    g.dot.setAttribute("cx",x+dx*u*g.reach-dy/length*side);
-    g.dot.setAttribute("cy",y+dy*u*g.reach+dx/length*side);
+    const along=g.origin*v+g.reach*u;
+    g.dot.setAttribute("cx",x+dx*along-dy/length*side);
+    g.dot.setAttribute("cy",y+dy*along+dx/length*side);
     g.dot.style.opacity=g.brightness*level*Math.min(1,u/.13,v/(1-g.fade));
   }
   function drawStreams(now) {
@@ -1606,7 +1670,7 @@ function run(gl, scene, initialSelection) {
         // Stagger births at the source. A recently reactivated emitter never
         // catches up on births missed while the pointer was elsewhere.
         if (stream.level) {
-          const interval=linked?42:26;
+          const interval=linked?22:32;
           stream.nextBirth=Math.max(stream.nextBirth,now-2*interval);
           while (stream.nextBirth<=now) {
             const g=emitGrain(stream,linked,stream.nextBirth);
@@ -1677,7 +1741,8 @@ function run(gl, scene, initialSelection) {
     });
     const labels=splitPlan?.labels||parts.map(()=>{
       const label=document.createElement("div");label.className="split-piece"; label.dataset.key=s.key;
-      label.setAttribute("aria-hidden","true");label.append(document.createElement("span"));timeline.append(label);return label;
+      label.setAttribute("aria-hidden","true");
+      const heading=document.createElement("span"); heading.className="shoot-heading"; label.append(heading);timeline.append(label);return label;
     });
     for (const part of parts) {
       const text=part.name+" · "+plural(part.times.length,"file");
@@ -1786,7 +1851,6 @@ function run(gl, scene, initialSelection) {
   function cancelEdit() {
     if (fitFrame) fitFrame();
     if (mode==="merge") {
-      document.removeEventListener("pointermove",movePull);
       arrangeRows(null); animateBubbles(0);
     }
     if (picked.size===1) picked.clear();
@@ -1805,11 +1869,12 @@ function run(gl, scene, initialSelection) {
     if (mode==="split" && picked.has(key)) {
       next=key;
       if (event) {
-        splitPointer=event.clientX-timeline.getBoundingClientRect().left-timeline.clientLeft;
+        splitUsesPointer=true;
+        const splitPointer=event.clientX-timeline.getBoundingClientRect().left-timeline.clientLeft;
         const perPixel=span/timeline.clientWidth;
         const boundary=cutAtPointer(offset+splitPointer*perPixel,perPixel);
         if (boundary) cut=boundary; else next=null;
-      } else splitPointer=null;
+      } else splitUsesPointer=false;
     }
     if (mode==="merge" && next!==candidate) arrangeRows(shootFor(next));
     if (mode==="merge" && next===candidate) return;
@@ -1838,7 +1903,7 @@ function run(gl, scene, initialSelection) {
     (button.hidden?timeline:button).focus({preventScroll:true});
     if (!button.hidden) button.scrollIntoView({block:"nearest"});
     if (mode==="split") {
-      splitPointer=null;
+      splitUsesPointer=true;
       cutTimes=s.incoming.map(i=>s.times[i]);
       if (cutTimes.length<2) { cancelEdit(); return; }
       cut=1;
@@ -1854,10 +1919,11 @@ function run(gl, scene, initialSelection) {
       }
     }
     if (mode==="merge") {
-      document.addEventListener("pointermove",movePull,{passive:true});
+      pullPoint=lastPointer && {x:lastPointer.clientX,y:lastPointer.clientY};
       setBubbles(editable.filter(s=>picked.size===1 || picked.has(s.key)));
       animateBubbles(1);
     }
+    previewAtPointer();
     paintSelection(); hint();
   }
   function applyEdit() {
@@ -1960,6 +2026,26 @@ function run(gl, scene, initialSelection) {
     return routes.some(r=>r.src===src && r.dst===dst)?"pair-"+src+"-"+dst:key;
   }
   if (actionsButton) actionsButton.onclick=e=>openActions(timeline,e,true,true);
+  let scrub=null, scrubClick=null;
+  timeline.addEventListener("pointerdown",e=>{
+    scrubClick=null;
+    if (mode || committing || layerRows.length || e.button!==0 || !e.isPrimary ||
+        e.pointerType==="touch" || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+    const button=e.target.closest(".shoot");
+    if (!button || e.target.closest(".shoot-heading")) return;
+    const key=button.dataset.key, hadPicks=picked.size>0;
+    scrub={id:e.pointerId,button,key,x:e.clientX,dragging:false};
+    button.setPointerCapture(e.pointerId);
+    activeCapture=captureAt(key,e);
+    picked.clear(); pickedDestinations.clear(); anchor=key;
+    change(key,key,hadPicks); markCapture(); paintSelection(); refreshPhotos();
+  });
+  timeline.addEventListener("dragstart",e=>{if (scrub) e.preventDefault();});
+  function endScrub(e) {
+    if (scrub?.id===e.pointerId) {scrubClick=scrub.button; scrub=null;}
+  }
+  document.addEventListener("pointerup",endScrub,true);
+  document.addEventListener("pointercancel",endScrub,true);
   for (const view of [map,timeline]) {
     if (actionsButton) view.addEventListener("contextmenu",e=>{
       e.preventDefault(); openActions(view,e,false);
@@ -1967,6 +2053,17 @@ function run(gl, scene, initialSelection) {
     const tip=byId("chartTip");
     view.addEventListener("pointermove",e=>{
       keyboardTarget=null;
+      if (scrub && !(e.buttons & 1)) scrub=null;
+      if (view===timeline && scrub?.id===e.pointerId && !mode) {
+        tip.hidden=true;
+        if (!scrub.dragging && Math.abs(e.clientX-scrub.x)<2) return;
+        scrub.dragging=true;
+        const r=scrub.button.getBoundingClientRect();
+        if (e.clientX<r.left || e.clientX>=r.right || e.clientY<r.top || e.clientY>=r.bottom) return;
+        const index=captureAtX(scrub.key,e.clientX);
+        if (index!==activeCapture) {activeCapture=index; markCapture(); refreshPhotos();}
+        return;
+      }
       const key=pointerKey(e,view);
       if(mode && view===timeline) targetEdit(key,e); else change(key);
       tip.hidden=true;
@@ -1988,9 +2085,15 @@ function run(gl, scene, initialSelection) {
     view.addEventListener("pointerleave",()=>{tip.hidden=true;});
     view.addEventListener("pointerdown",()=>{tip.hidden=true;});
     view.addEventListener("pointerleave",()=>mode ? targetEdit(null) : change(null));
-    view.addEventListener("focusin",e=>{keyboardTarget=null; change(e.target.dataset.key||null);});
-    view.addEventListener("focusout",()=>change(null));
+    view.addEventListener("focusin",e=>{
+      keyboardTarget=null;
+      const key=e.target.dataset.key;
+      focusedShoot=e.target.classList.contains("shoot") ? shootFor(key).id : -1;
+      change(key||null);schedule();
+    });
+    view.addEventListener("focusout",()=>{focusedShoot=-1;change(null);schedule();});
     view.addEventListener("click",e=>{
+      if (view===timeline && e.detail && scrubClick && scrubClick.contains(e.target)) {scrubClick=null;return;}
       if (committing) return;
       const hit=view===timeline && layerHit(e);
       const key=hit?hit.shoot.key:e.detail?pointerKey(e,view):e.target.dataset.key;
@@ -2061,6 +2164,7 @@ function run(gl, scene, initialSelection) {
         else if (e.key.startsWith("Arrow")) {
           const step=e.key==="ArrowLeft"?-1:1;
           if (mode==="split") {
+            splitUsesPointer=false;
             cut=Math.max(1,Math.min(cutTimes.length-1,cut+step));
             const mid=(cutTimes[cut-1]+cutTimes[cut])/2;
             if (mid<offset || mid>offset+span) {
@@ -2174,6 +2278,7 @@ function run(gl, scene, initialSelection) {
     gl.useProgram(program);
     gl.disable(gl.DITHER);
     gl.uniform1f(uDpr,scale); gl.uniform1f(uZoom,zoomY-1);
+    gl.uniform1f(uMergeAmount,bubbleAmount);
     // Resolve colors with multisampling. IDs must stay exact at boundaries.
     for (const ids of [false,true]) {
       gl.bindFramebuffer(gl.FRAMEBUFFER,ids?buffers[1].framebuffer:multisampling?coverage:buffers[0].framebuffer);
@@ -2182,6 +2287,8 @@ function run(gl, scene, initialSelection) {
       gl.clear(gl.COLOR_BUFFER_BIT); gl.enable(gl.SCISSOR_TEST);
       gl.uniform1i(uIds,Number(ids));
       draw(ribbons,geometry[0],0,map.scrollTop,1,geometry[0].h,scale);
+      if (bubbles.size && mergeBodies.length)
+        draw(mergeBodies,geometry[1],0,timeline.scrollTop,geometry[1].w,geometry[1].h,scale);
       draw(marks,geometry[1],offset,timeline.scrollTop,span,geometry[1].h,scale);
     }
     gl.disable(gl.SCISSOR_TEST);
@@ -2277,8 +2384,7 @@ function run(gl, scene, initialSelection) {
     const box=geometry[1], bottom=canvas.height-(box.y+box.h)*scale;
     gl.uniform4f(uTimelineBounds,box.x*scale,bottom,(box.x+box.w)*scale,rulerView?bottom+box.h*scale:bottom);
     gl.uniform3f(uGrid,(box.x+(rulerView?.phase||0))*scale,(rulerView?.step||100)*scale,scale);
-    gl.uniform1f(uEase,progress);
-    gl.uniform1f(uBubbleFade,bubbleAmount);
+    gl.uniform1f(uEase,progress);gl.uniform1i(uFocusedShoot,focusedShoot);
     const selected=chosen?.startsWith("route-")?Number(chosen.slice(6)):-1;
     gl.uniform1i(uSelected,selected);
     if (selected>=0) {
@@ -2391,7 +2497,9 @@ function run(gl, scene, initialSelection) {
     for (const piece of moving) {
       const label=document.createElement("div");
       label.className="edit-piece";layer.append(label);piece.label=label;
-      label.textContent=piece.src.name+" · "+plural(piece.src.files.length,"file");
+      const heading=document.createElement("span");
+      heading.className="shoot-heading"; heading.textContent=piece.src.name+" · "+plural(piece.src.files.length,"file");
+      label.append(heading);
     }
     for (const id of new Set([...beforePhotos.keys(),...afterPhotos.keys()])) {
       const piece=byFile.get(id);
@@ -2435,7 +2543,6 @@ function run(gl, scene, initialSelection) {
     finishEditMotion();
     if (transition) transition();
     if (fitFrame) fitFrame();
-    document.removeEventListener("pointermove",movePull);
     stopBubbles?.(); cancelAnimationFrame(pullFrame); pullFrame=0;
     if (!next?.assignmentsOnly) clearStreams();
     else for (const stream of streams.values()) {stream.level=0;stream.group.dataset.emitting=false;}
@@ -2449,6 +2556,7 @@ function run(gl, scene, initialSelection) {
       next.matches=initialScene.matches;
       next.metadata=initialScene.metadata;
     }
+    scrub=null; scrubClick=null; focusedShoot=-1;
     scene=next;
     ({folders,routes,shoots,ends}=next||initialScene);
     if (next?.assignmentsOnly) for (const s of shoots) {
@@ -2483,9 +2591,14 @@ function run(gl, scene, initialSelection) {
     stopWheel();
     finishEditMotion();
     document.removeEventListener("click",dismissOutside,true);
+    document.removeEventListener("pointerup",endScrub,true);
+    document.removeEventListener("pointercancel",endScrub,true);
     stopSplit?.();
     contextLost = true; disposed=true; waiting.clear(); cancelAnimationFrame(photosFrame); cancelAnimationFrame(lensFrame);
-    document.removeEventListener("pointermove",movePull);
+    document.removeEventListener("pointermove",rememberPointer,true);
+    document.removeEventListener("pointerdown",rememberPointer,true);
+    document.removeEventListener("pointerout",forgetPointer,true);
+    window.removeEventListener("blur",forgetPointer);
     stopBubbles?.(); cancelAnimationFrame(pullFrame); clearStreams();
     if (transition) transition();
     if (fitFrame) fitFrame();
