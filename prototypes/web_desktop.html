@@ -46,8 +46,13 @@
   #shootActions::after { content:""; display:inline-block; margin-left:8px; border:4px solid transparent; border-bottom:0; border-top-color:currentColor; vertical-align:middle }
   #shootActions[aria-expanded=true]::after { transform:rotate(180deg) }
   .browse-contour { position:fixed; inset:0; z-index:3; pointer-events:none }
-  .browse-crest { position:absolute; inset:0; width:100%; height:100%; z-index:-1; pointer-events:none; stroke:#54887b; stroke-linejoin:round }
+  .browse-crest { position:absolute; inset:0; width:100%; height:100%; z-index:2; pointer-events:none; stroke:#54887b; stroke-linejoin:round }
   .browse-contour .browse-photo { bottom:auto }
+  .browse-contour .shoot-heading { bottom:auto; right:auto; padding:0 3px; text-align:center; font:13px/18px "Segoe UI",system-ui,sans-serif }
+  .shoot.hover-lens > .shoot-heading { visibility:hidden }
+  .split-piece .browse-crest { overflow:visible; z-index:auto }
+  .split-piece .shoot-heading { z-index:1; text-align:center }
+  .split-source .film-photo.focus-photo { top:50%; bottom:auto; transform:translate(-50%,calc(-50% + var(--split-row,0px))); transform-origin:center }
   .shoot.hover-lens { z-index:2 }
   #ribbon { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding-bottom:12px }
   #ribbon [role=group] { margin-left:auto; display:flex; gap:4px }
@@ -79,7 +84,7 @@
   .split-source .shoot-content { overflow:visible }
   .split-source > .shoot-heading { visibility:hidden }
   .film-photo { position:absolute; overflow:hidden; text-align:center; background:#d5e6e1 }
-  .film-photo { height:60px; bottom:16px; transform:translateX(-50%); border-radius:3px }
+  .film-photo { height:52px; bottom:20px; transform:translateX(-50%); border-radius:3px }
   .film-photo img { height:100%; width:100%; object-fit:contain; object-position:center bottom; display:block }
   .film-photo.found img { opacity:.65 }
   .film-photo::after { content:attr(data-caption); position:absolute; inset:auto 0 0;

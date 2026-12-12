@@ -81,7 +81,9 @@ def check_installed(api_type, create_window, engine):
                         b.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,clientX:r.left+r.width/2,clientY:r.top+30}));""")
                     until("document.querySelector('.browse-photo img')?.naturalWidth>0")
                     assert window.evaluate_js("""const crest=document.querySelector('#stage > .browse-crest');
-                        getComputedStyle(crest).zIndex==='-1' && crest.firstChild.getAttribute('stroke')==='none' &&
+                        const edges=crest.lastChild.getAttribute('d');
+                        getComputedStyle(crest).zIndex==='2' && crest.firstChild.getAttribute('stroke')==='none' &&
+                        (edges.match(/ H /g)||[]).length===2 && (edges.match(/M /g)||[]).length===2 &&
                         !crest.lastChild.getAttribute('d').includes('Z')""")
                     window.evaluate_js("""const b=document.querySelector('.shoot'),r=b.getBoundingClientRect(); b.focus();
                         b.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,clientX:r.left+r.width/2,clientY:r.top+30}));""")
@@ -579,7 +581,7 @@ def run_smoke(api_type, create_window, engine):
                     tiles.length===2 && tiles.every(t=>t.firstChild.naturalWidth) && tiles.map(t=>
                     [t.offsetLeft,t.offsetWidth,t.offsetHeight,t.firstChild.naturalWidth/t.firstChild.naturalHeight])""")
                 dimensions.sort(key=lambda frame:frame[0])
-                assert all(h==60 and abs(w-r*h)<1 for _,w,h,r in dimensions),dimensions
+                assert all(h==52 and abs(w-r*h)<1 for _,w,h,r in dimensions),dimensions
                 assert dimensions[1][0]-dimensions[0][0]>=(dimensions[0][1]+dimensions[1][1])/2-1,dimensions
                 print("Adjacent portrait and landscape frames:",dimensions,flush=True)
                 js("document.querySelector('#timeline').dispatchEvent(new KeyboardEvent('keydown',{key:'0',ctrlKey:true,bubbles:true}))")
