@@ -12,7 +12,7 @@ import updates
 
 
 class UpdateTests(unittest.TestCase):
-    def test_update_waits_for_other_renderer_and_rechecks_at_install(self):
+    def test_update_waits_for_other_window_and_rechecks_at_install(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(updates,"state_dir",return_value=Path(tmp)):
             session=updates.UpdateSession()
             self.addCleanup(session.lease.handle.close)
@@ -51,9 +51,8 @@ class UpdateTests(unittest.TestCase):
 
     def test_installer_relaunch_is_opt_in(self):
         with tempfile.TemporaryDirectory() as temp:
-            updater = updates.Updates.__new__(updates.Updates)
+            updater = updates.UpdateSession.__new__(updates.UpdateSession)
             updater.folder = Path(temp)
-            updater.renderer = "classic"
             path = updater.folder / "installer with spaces"
             path.write_bytes(self.data)
             updater.ready = ("v99.0.0", path, updates.checksum(path))
@@ -64,11 +63,6 @@ class UpdateTests(unittest.TestCase):
                     updater._install(restart=True)
                     self.assertIn(marker, launch.call_args.args[0])
                     self.assertIn(str(path), launch.call_args.args[0])
-                    updater.renderer = "webgl"
-                    updater._install(restart=True)
-                    self.assertIn("/RENDERER=webgl" if platform == "win32" else "--args --webgl",
-                                  " ".join(launch.call_args.args[0]))
-                    updater.renderer = "classic"
             path.write_bytes(b"changed")
             with patch.object(updates.subprocess, "Popen") as launch, self.assertRaises(ValueError):
                 updater._install(restart=True)

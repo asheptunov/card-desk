@@ -1,9 +1,28 @@
 """Chart geometry and selection membership for the GPU review windows."""
 from collections import Counter, defaultdict
+from datetime import timedelta
 
 from file_browser import IMAGE_TYPES, RAW_TYPES
-from filmstrip import capture_clusters
 from folder_map import FOUND_COLOR, folder_bands, section_identity
+
+
+def capture_clusters(model):
+    clusters = []
+    routes = []
+    latest = {}
+    for i, item in enumerate(model.items):
+        dest = model.target.get(item.path) or model.matched_target.get(item.path)
+        kind = "found" if item.match else "copy"
+        route = (model.item_sources[i], dest, kind)
+        routes.append(route)
+        key = dest, item.match == "import history"
+        cluster = latest.get(key)
+        if cluster is None or (dest is None and item.when - model.items[cluster[-1]].when > timedelta(minutes=60)):
+            cluster = []
+            clusters.append(cluster)
+            latest[key] = cluster
+        cluster.append(i)
+    return routes, clusters
 
 
 class WebReview:

@@ -91,7 +91,7 @@
 <script type="module">
 const byId = id => document.getElementById(id);
 function sampleScene() {
-  // Match prototypes.hover_benchmark: 500 consecutive captures per shoot,
+  // Benchmark fixture: 500 consecutive captures per shoot,
   // one every 30 seconds, distributed round-robin across twelve folders.
   const count = 12, captures = 6000, band=7;
   const palette = ["177568","426bb2","b25b24","8a599c","726624","356e86"];
@@ -131,7 +131,7 @@ document.addEventListener("carddesk-scene", ({detail}) => {
   rebuild(detail.scene,detail.selection,detail.scene && Object.values(detail.scene.folders).some(list=>list.length));
 });
 
-// Match the Classic ruler's camera wall-time origin, intervals and subdivisions.
+// Use camera wall time for the ruler origin, intervals and subdivisions.
 function rulerScale(start,span,width,first) {
   const day=86400, target=span/Math.max(1,Math.floor(width/115));
   const steps=[1,2,5,10,15,30,60,120,300,600,900,1800,3600,7200,10800,21600,43200,
@@ -728,7 +728,7 @@ function run(gl, scene, initialSelection) {
     shootButtons.forEach((b,i)=>{
       shoots[i].row=rows[i]; b.style.top=(shootTop+lanePitch*rows[i])+"px";
     });
-    // Fit the pane once per mounted scan, as in Classic. Extra rows scroll inside it.
+    // Fit the pane once per mounted scan. Extra rows scroll inside it.
     if (!timeline.style.height) timeline.style.height=Math.min(285,12+Math.max(1,lanes.length)*lanePitch)+"px";
     binWidth=0;
   }

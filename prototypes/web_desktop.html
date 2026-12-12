@@ -203,7 +203,6 @@
     <label><input type="checkbox" name="hover_timing" aria-keyshortcuts="Alt+H" title="Alt + H to toggle hover timing"> Show hover timing</label>
     <button type="button" id="clearChecksums">Clear checksum cache</button>
     <button type="button" id="openReports">Error reports…</button>
-    <button type="button" id="classic" hidden aria-keyshortcuts="Alt+V" title="Alt + V to open the classic view">Open classic view</button>
     <p id="settingsError" role="alert"></p>
     <button type="button" class="cancel" id="settingsCancel">Cancel</button> <button>Save</button>
   </form>
@@ -828,7 +827,6 @@ function render(state,preferred=null) {
   el("cancelScan").textContent=state.importing?"Cancel import":"Cancel scan";
   el("cancelScan").title=state.importing?"Esc to cancel import":"Esc to cancel scan";
   for (const key of ["undo","redo"]) el(key).disabled=state.busy || !state[key];
-  el("classic").hidden = !state.switchable;
   const started = !busy && state.busy;
   const returnToScan = busy && !state.busy && (document.activeElement === el("cancelScan") || state.message === "Scan cancelled.");
   busy = state.busy;
@@ -893,7 +891,7 @@ async function refresh() {
     el("scanStats").hidden = true;
     el("scanMeter").hidden = true;
     el("scanEta").hidden = true;
-    el("scanMessage").textContent = "The scan connection was interrupted. Reopen the trial to reconnect.";
+    el("scanMessage").textContent = "The scan connection was interrupted. Reopen Card Desk to reconnect.";
   }
 }
 for (const side of sides) el(side).onclick = async () => {
@@ -937,7 +935,6 @@ el("importButton").onclick = async () => {
   try {await api.start_import(version); await refresh();}
   catch (error) {awaitingImport=false; await refresh(); el("scanMessage").textContent=error.message;}
 };
-let openingClassic = false;
 el("cancelScan").onclick = async () => {
   el("cancelScan").disabled = true;
   try { await api.cancel_scan(); }
@@ -949,25 +946,14 @@ el("cancelScan").onkeydown = e => {
     el("cancelScan").click();
   }
 };
-el("classic").onclick = async () => {
-  if (openingClassic) return;
-  openingClassic = true;
-  try { await api.open_classic(); }
-  catch { (settingsDialog.open ? el("settingsError") : el("workspaceStatus")).textContent = "Couldn’t open the classic view. Try again."; }
-  finally { openingClassic = false; }
-};
 document.addEventListener("keydown", e => {
-  if (e.altKey && e.key.toLowerCase()==="v" && !el("classic").hidden &&
-      (!document.querySelector("dialog[open]") || settingsDialog.open)) {
-    e.preventDefault(); el("classic").click(); return;
-  }
   if (document.querySelector("dialog[open]:not(#importDialog)")) return;
   if (!importDialog.open && ((e.altKey && ["s","d","i","l","u"].includes(e.key)) ||
       ((e.ctrlKey || e.metaKey) && [",","Enter"].includes(e.key)))) {
     el("openImport").click();
     if (e.altKey && e.key==="i") {e.preventDefault();return;}
   }
-  if (importDialog.open && e.altKey && ["v","ArrowLeft","ArrowRight"].includes(e.key)) return;
+  if (importDialog.open && e.altKey && ["ArrowLeft","ArrowRight"].includes(e.key)) return;
   if(e.altKey && e.key==="u" && !el("updatesPanel").hidden) {
     e.preventDefault();if (!el("settingsButton").disabled) el("settingsButton").onclick().then(()=>{
       el("updatesPanel").open=true;el("checkUpdates").focus();
@@ -975,7 +961,7 @@ document.addEventListener("keydown", e => {
   }
   if ((e.ctrlKey || e.metaKey) && e.key===",") {e.preventDefault();el("settingsButton").click();return;}
   const alt = e.altKey && !e.ctrlKey && !e.metaKey;
-  const id = alt ? ({s:"source", d:"destination", i:"importButton", l:"detailsButton", v:"classic", ArrowLeft:"previous", ArrowRight:"next"})[e.key] :
+  const id = alt ? ({s:"source", d:"destination", i:"importButton", l:"detailsButton", ArrowLeft:"previous", ArrowRight:"next"})[e.key] :
     e.ctrlKey && e.key === "Enter" ? "scan" : null;
   if (id && !el(id).disabled && el(id).getClientRects().length) {
     e.preventDefault();

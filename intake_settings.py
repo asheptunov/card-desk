@@ -63,7 +63,6 @@ class Preferences:
     destination_device: str = ""
     layout: Layout = field(default_factory=Layout)
     import_what_fits: bool = False
-    shoot_thumbnails: bool = False
     smooth_scrolling: bool = True
     scan_statistics: bool = False
     hover_timing: bool = False
@@ -71,8 +70,6 @@ class Preferences:
     def __post_init__(self):
         if type(self.import_what_fits) is not bool:
             raise ValueError("Import what fits must be on or off.")
-        if type(self.shoot_thumbnails) is not bool:
-            raise ValueError("Shoot thumbnails must be on or off.")
         if type(self.scan_statistics) is not bool:
             raise ValueError("Scan statistics must be on or off.")
         if type(self.hover_timing) is not bool:
@@ -95,6 +92,9 @@ class Preferences:
     def load(cls):
         try:
             data = json.loads(settings_file().read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return cls()
+            data.pop("shoot_thumbnails", None)  # Older preference files.
             return cls(**{**data, "layout": Layout(**data["layout"])})
         except (OSError, ValueError, TypeError, KeyError):
             return cls()

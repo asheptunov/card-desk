@@ -1,4 +1,4 @@
-"""Standalone, local WebGL review trial. Run with python -m prototypes.web_desktop."""
+"""Card Desk desktop interface. Run with python -m prototypes.web_desktop."""
 import base64
 import io
 import sys
@@ -15,8 +15,7 @@ from comparison_cache import clear_cache
 from diagnostics import open_local, record_error, report_folder
 from file_browser import IMAGE_TYPES, RAW_TYPES, directory_files, thumbnail
 from folder_map import FolderMap
-from intake_settings import Layout, device, inside
-from renderer_switch import ViewSwitch
+from intake_settings import Layout, Preferences, device, inside
 from safe_eject import eject_drive
 from updates import UpdateSession
 from prototypes.web_review import WebReview
@@ -38,11 +37,9 @@ def _jpeg(path, size, stamp, bounds=(256,160)):
 
 
 class ReviewAPI:
-    def __init__(self, preferences, switch=None, updates=None):
+    def __init__(self, preferences, *, updates=None):
         self._preferences = preferences
         self._locations = {k: preferences.available_path(k) for k in ("source", "destination")}
-        self._destination_device = preferences.destination_device
-        self._switch = switch
         self._updates = updates
         self._restart_requested = False
         self._layout = preferences.layout
@@ -100,7 +97,6 @@ class ReviewAPI:
                         return
                     candidate.save()
                     self._preferences = candidate
-                    self._destination_device = candidate.destination_device
                     self._locations[side] = choice[0]
                     self._reset()
                     self._message = "Ready to scan." if all(self._locations.values()) else "Choose both folders to scan."
@@ -116,7 +112,7 @@ class ReviewAPI:
                           percent=self._percent if self._busy else None,
                           eta=(self._search_times.label(now) or self._eta.label(now)) if self._busy else "",
                           undo=bool(self._history.undo), redo=bool(self._history.redo),
-                          version=self._version, switchable=self._switch is not None,
+                          version=self._version,
                           can_scan=bool(self._preferences.source and self._preferences.destination))
             if not self._busy and not self._import_complete and self._review and self._review.items:
                 result["capacity"], result["can_import"] = import_capacity(
@@ -240,13 +236,6 @@ class ReviewAPI:
                 self._message = "Settings saved. Scan folders to apply the new layout."
             self._preferences = prefs
             self._layout = layout
-
-    def open_classic(self):
-        if self._switch:
-            with self._lock:
-                paths = self._locations.copy()
-                destination_device = self._destination_device
-            self._switch.open(**paths, destination_device=destination_device)
 
     def _locations_ready(self):
         self._locations = {key: self._preferences.available_path(key) for key in self._locations}
@@ -610,9 +599,7 @@ class ReviewAPI:
 
 
 def desktop_page():
-    # Use the package location in both the classic and trial executable entry points.
-    from prototypes import web_review
-    folder = Path(web_review.__file__).parent
+    folder = Path(__file__).resolve().parent
     chart = (folder / "gpu_preview.html").read_text(encoding="utf-8")
     shell = (folder / "web_desktop.html").read_text(encoding="utf-8")
     controls, gallery = shell.split("<!-- gallery -->")
@@ -628,12 +615,12 @@ def desktop_page():
 def create_window(api):
     import webview
     webview.settings["ALLOW_FILE_URLS"] = False
-    window = webview.create_window("Card Desk · WebGL trial", html=desktop_page(),
+    window = webview.create_window("Card Desk", html=desktop_page(),
                                    width=1280, height=880, min_size=(640, 480),
                                    background_color="#f6f8f8", text_select=True)
     window.expose(api.settings, api.save_settings, api.browse_setting, api.start_import, api.eject, api.update_state,
                   api.clear_checksums, api.open_reports, api.scan_details, api.open_dialog_file,
-                  api.choose, api.state, api.start_scan, api.cancel_scan, api.files, api.photo, api.open_classic,
+                  api.choose, api.state, api.start_scan, api.cancel_scan, api.files, api.photo,
                   api.actions, api.dialog, api.dialog_photo, api.apply_edit)
     api._window = window
     def finish_restart(event, key, value):
@@ -660,7 +647,7 @@ def create_window(api):
         def require_webview2(renderer):
             if renderer != "edgechromium":
                 import ctypes
-                ctypes.windll.user32.MessageBoxW(0, "Install the Microsoft Edge WebView2 Runtime, then reopen the trial.",
+                ctypes.windll.user32.MessageBoxW(0, "Install the Microsoft Edge WebView2 Runtime, then reopen Card Desk.",
                                                  "Card Desk", 0x10)
                 return False
 
@@ -691,12 +678,11 @@ def run_web(installed=False):
         from prototypes.web_desktop_smoke import run_smoke
         run_smoke(ReviewAPI, create_window, engine)
     else:
-        switch = ViewSwitch("classic")
         prototype_marker=Path(__file__).resolve().parents[1]/"prototype-build"
         updates=None
         if installed and getattr(sys,"frozen",False) and not prototype_marker.is_file():
-            updates=UpdateSession("webgl")
-        api=ReviewAPI(switch.preferences(),switch if switch.available() else None,updates)
+            updates=UpdateSession()
+        api=ReviewAPI(Preferences.load(), updates=updates)
         create_window(api)
         webview.start(gui=engine)
         if api._scan_worker:
@@ -705,13 +691,17 @@ def run_web(installed=False):
             try:
                 updates.install_on_quit(restart=api._restart_requested)
             except (OSError, ValueError) as error:
-                from tkinter import messagebox
-                messagebox.showerror("Update could not start", str(error))
+                record_error(error, "Starting update")
+                if sys.platform == "win32":
+                    import ctypes
+                    ctypes.windll.user32.MessageBoxW(0, str(error), "Update could not start", 0x10)
+                elif sys.platform == "darwin":
+                    from AppKit import NSAlert
+                    alert = NSAlert.alloc().init()
+                    alert.setMessageText_("Update could not start")
+                    alert.setInformativeText_(str(error))
+                    alert.runModal()
 
 
 if __name__ == "__main__":
-    if "--classic" in sys.argv:
-        from card_desk import run_classic
-        run_classic(trial=True)
-    else:
-        run_web()
+    run_web()

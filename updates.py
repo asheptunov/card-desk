@@ -11,9 +11,7 @@ import sys
 import tempfile
 import threading
 import time
-import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, ttk
 from urllib.request import Request, urlopen
 
 VERSION = "1.4.0"
@@ -145,8 +143,7 @@ class WindowLease:
 
 
 class UpdateSession:
-    def __init__(self, renderer="classic"):
-        self.renderer=renderer
+    def __init__(self):
         self.folder = state_dir()
         self.ready = None
         self.running = False
@@ -215,53 +212,12 @@ class UpdateSession:
                        "/NOCLOSEAPPLICATIONS", f"/LOG={self.folder / 'installer.log'}"]
             if restart:
                 command.append("/RELAUNCH=1")
-                if self.renderer=="webgl":
-                    command.append("/RENDERER=webgl")
         else:
             command = ["/usr/sbin/installer", "-pkg", str(path), "-target", "CurrentUserHomeDirectory"]
             if restart:
                 launch='"$@" && exec /usr/bin/open "$HOME/Applications/Card Desk.app"'
-                if self.renderer=="webgl":
-                    launch+=' --args --webgl'
                 command = ["/bin/sh", "-c", launch,
                            "card-desk-update", *command]
         with (self.folder / "update.log").open("ab") as log:
             subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                              cwd=self.folder, env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"})
-
-
-class Updates(UpdateSession):
-    def __init__(self, root, bar, restart, is_busy):
-        super().__init__()
-        self.root = root
-        self.is_busy = is_busy
-        self.restart_button = ttk.Button(bar, text="Restart to apply update", command=restart)
-        self.auto = tk.BooleanVar(value=not self.off.exists())
-        self.label = tk.StringVar(value=self.message)
-        menu_button = ttk.Menubutton(bar, text="Updates")
-        menu = tk.Menu(menu_button, tearoff=False)
-        menu.add_command(label="Check for Updates Now", command=lambda: self.check(True))
-        menu.add_checkbutton(label="Update automatically", variable=self.auto,
-                             command=lambda: self.set_automatic(self.auto.get()))
-        menu.add_command(label="Update privacy…", command=lambda: messagebox.showinfo("Update privacy",
-            "Update checks send your IP address and Card Desk version to GitHub. Downloads also identify the installer for your computer.", parent=root))
-        menu_button.configure(menu=menu)
-        menu_button.pack(side="right")
-        ttk.Label(bar, textvariable=self.label).pack(side="right", padx=8)
-        root.after(2000, self.periodic)
-        root.after(300, self.poll)
-
-    def periodic(self):
-        self.check_due()
-        self.root.after(3600000, self.periodic)
-
-    def poll(self):
-        self.refresh()
-        alone = not self.ready or self.lease.alone()
-        self.label.set(self.message if alone else self.message+" · Close the other Card Desk window to apply")
-        if self.ready:
-            self.restart_button.pack(side="right")
-            self.restart_button.state(["disabled" if self.is_busy() or not alone else "!disabled"])
-        else:
-            self.restart_button.pack_forget()
-        self.root.after(300, self.poll)

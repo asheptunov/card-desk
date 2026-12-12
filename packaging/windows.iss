@@ -21,10 +21,11 @@ Source: "MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterin
 Source: "..\dist\Card Desk\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 [Icons]
 Name: "{group}\Card Desk"; Filename: "{app}\Card Desk.exe"
-Name: "{group}\Card Desk WebGL"; Filename: "{app}\Card Desk.exe"; Parameters: "--webgl"
+[InstallDelete]
+Type: files; Name: "{group}\Card Desk WebGL.lnk"
 [Run]
 Filename: "{tmp}\MicrosoftEdgeWebview2Setup.exe"; Parameters: "/silent /install"; StatusMsg: "Installing Microsoft Edge WebView2…"; Check: NeedsWebView2; Flags: waituntilterminated
-Filename: "{app}\Card Desk.exe"; Parameters: "{code:RestartArguments}"; Flags: nowait; Check: RestartRequested
+Filename: "{app}\Card Desk.exe"; Flags: nowait; Check: RestartRequested
 [Code]
 function NeedsWebView2: Boolean;
 var
@@ -38,10 +39,4 @@ end;
 function RestartRequested: Boolean;
 begin
   Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
-end;
-
-function RestartArguments(Param: String): String;
-begin
-  Result := '';
-  if ExpandConstant('{param:RENDERER|classic}') = 'webgl' then Result := '--webgl';
 end;

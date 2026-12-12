@@ -53,7 +53,7 @@ jobs:
           python -m unittest discover -s tests
         env:
           PUBLISH_TAG: ${{ inputs.tag }}
-      - name: Bundle application and Tk runtime
+      - name: Bundle desktop application
         shell: bash
         run: |
           options=()
@@ -76,10 +76,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $installed = Start-Process release/CardDesk-Windows-x64.exe -ArgumentList '/VERYSILENT','/NORESTART','/SP-' -PassThru -Wait
           if ($installed.ExitCode -ne 0) { exit $installed.ExitCode }
-          $app = Start-Process "$env:LOCALAPPDATA\Programs\Card Desk\Card Desk.exe" -ArgumentList '--smoke-test' -PassThru -Wait
-          if ($app.ExitCode -ne 0) { exit $app.ExitCode }
-          $web = Start-Process "$env:LOCALAPPDATA\Programs\Card Desk\Card Desk.exe" -ArgumentList '--webgl','--installed-smoke-test' -PassThru -Wait
-          exit $web.ExitCode
+          $app = Start-Process "$env:LOCALAPPDATA\Programs\Card Desk\Card Desk.exe" -ArgumentList '--installed-smoke-test' -PassThru -Wait
+          exit $app.ExitCode
       - name: Build and test macOS installer
         timeout-minutes: 5
         if: runner.os == 'macOS'
@@ -105,8 +103,7 @@ jobs:
           pkg="release/CardDesk-macOS-$ARCH.pkg"
           productbuild --distribution packaging/macos.xml --package-path . "$pkg"
           /usr/sbin/installer -pkg "$pkg" -target CurrentUserHomeDirectory
-          "$HOME/Applications/Card Desk.app/Contents/MacOS/Card Desk" --smoke-test
-          "$HOME/Applications/Card Desk.app/Contents/MacOS/Card Desk" --webgl --installed-smoke-test
+          "$HOME/Applications/Card Desk.app/Contents/MacOS/Card Desk" --installed-smoke-test
       - uses: actions/upload-artifact@v4
         with:
           name: installer-${{ matrix.os }}

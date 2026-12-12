@@ -1,12 +1,11 @@
 import json
 import tempfile
-import tkinter as tk
 import unittest
 from concurrent.futures import CancelledError
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
-from card_desk import Desk, ingest, scan
+from card_desk import ingest, scan
 from intake_settings import Layout, Preferences, device
 
 
@@ -43,7 +42,7 @@ class IntakeTests(unittest.TestCase):
             with patch("intake_settings.settings_file", return_value=settings):
                 for legacy, expected in [("Old library", ("Old library",)), ("", ())]:
                     settings.write_text(json.dumps({"layout": {"archive": legacy, "staging": "Inbox"},
-                                                    "smooth_scrolling": False}), encoding="utf-8")
+                                                    "smooth_scrolling": False, "shoot_thumbnails": True}), encoding="utf-8")
                     prefs = Preferences.load()
                     self.assertEqual(prefs.layout.archive, expected)
                     self.assertEqual(prefs.layout.staging, "Inbox")
@@ -70,54 +69,6 @@ class IntakeTests(unittest.TestCase):
             with patch("comparison_cache.cache_file", return_value=root / "cache.db"):
                 items, _ = scan(source, library, lambda *args: None, layout)
             self.assertEqual({item.path.name: item.match for item in items}, expected)
-
-    def test_settings_folder_controls(self):
-        try:
-            window = tk.Tk()
-        except tk.TclError as error:
-            self.skipTest(str(error))
-        self.addCleanup(window.destroy)
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            card, library = root / "card", root / "library"
-            card.mkdir()
-            inbox = library / "Shoots" / "Inbox"
-            inbox.mkdir(parents=True)
-            desk = Mock(root=window, busy=False, prefs=Preferences(str(card), str(library)))
-            Desk.edit_settings(desk)
-            dialog = window.winfo_children()[0]
-            form = dialog.winfo_children()[0]
-            source, staging, archives = [form.grid_slaves(row=row, column=1)[0] for row in (0, 2, 4)]
-            source.delete("1.0", "end")
-            archives.delete("1.0", "end")
-            archives.insert("1.0", "First")
-            with patch("card_desk.filedialog.askdirectory", side_effect=[
-                    str(card), str(inbox), str(inbox.parent), str(inbox.parent), "", str(card)]) as picker:
-                source.focus_force()
-                window.update()
-                modifier = "Command" if window.tk.call("tk", "windowingsystem") == "aqua" else "Control"
-                source.event_generate(f"<{modifier}-o>")
-                self.assertEqual(source.get("1.0", "end-1c"), ".")
-                self.assertEqual(Path(picker.call_args.kwargs["initialdir"]), card)
-                form.grid_slaves(row=2, column=2)[0].invoke()
-                self.assertEqual(staging.get(), "Shoots/Inbox")
-                add = form.grid_slaves(row=4, column=2)[0]
-                for _ in range(3):
-                    add.invoke()
-                with patch("card_desk.messagebox.showerror") as error:
-                    add.invoke()
-                    error.assert_called_once()
-                self.assertEqual(archives.focus_get(), archives)
-                self.assertEqual(Path(picker.call_args.kwargs["initialdir"]), library)
-                self.assertEqual(archives.get("1.0", "end-1c"), "First\nShoots")
-            buttons = [b for frame in form.winfo_children() if frame.winfo_class() == "TFrame"
-                       for b in frame.winfo_children()]
-            with patch("intake_settings.settings_file", return_value=root / "prefs.json"):
-                next(b for b in buttons if b["text"] == "Save settings").invoke()
-                layout = Preferences.load().layout
-                self.assertEqual(layout.source_dirs, (".",))
-                self.assertEqual(layout.staging, "Shoots/Inbox")
-                self.assertEqual(layout.archive, ("First", "Shoots"))
 
     def test_preferences_and_disconnected_destination(self):
         with tempfile.TemporaryDirectory() as temp:

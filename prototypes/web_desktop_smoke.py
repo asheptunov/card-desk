@@ -31,9 +31,9 @@ def check_installed(api_type, create_window, engine):
         photo=card/"DCIM"/"capture.jpg"
         Image.new("RGB",(48,32),"#176b60").save(photo)
         with patch("updates.state_dir",return_value=root/"updates"):
-            updates=UpdateSession("webgl")
+            updates=UpdateSession()
         updates.set_automatic(False)
-        api=api_type(Preferences(str(card),str(library)),switch=MockSwitch(),updates=updates)
+        api=api_type(Preferences(str(card),str(library)),updates=updates)
         module=sys.modules[api_type.__module__]
         page=module.desktop_page()
         page=page.replace('<meta charset="utf-8">','''<meta charset="utf-8"><script>
@@ -112,7 +112,7 @@ def check_installed(api_type, create_window, engine):
                 until("document.querySelector('#scanMessage').textContent==='1 file verified.'")
                 assert window.evaluate_js("!document.querySelector('#importDialog').open && !document.querySelector('#charts').hidden")
                 assert next(library.rglob('capture.jpg')).read_bytes()==photo.read_bytes()
-                # Losing WebGL availability leaves the file controls and Classic launch reachable.
+                # Losing WebGL availability leaves the file controls reachable.
                 window.evaluate_js("""const original=HTMLCanvasElement.prototype.getContext;
                     HTMLCanvasElement.prototype.getContext=function(type,...args){
                       return type==='webgl2'?null:original.call(this,type,...args);};
@@ -122,11 +122,6 @@ def check_installed(api_type, create_window, engine):
                 window.evaluate_js("document.querySelector('#closeImport').click();document.querySelector('.fallback-shoot').click()")
                 until("document.querySelector('#files img')?.naturalWidth>0")
                 window.evaluate_js("document.querySelector('#openImport').click();document.querySelector('#settingsButton').click()")
-                until("document.querySelector('#settingsDialog').open && document.querySelector('#settingsDialog #classic').offsetWidth>0")
-                window.evaluate_js("document.querySelector('#classic').click()")
-                deadline=time.monotonic()+5
-                while not api._switch.opened and time.monotonic()<deadline: time.sleep(.05)
-                assert api._switch.opened
                 until("!document.querySelector('#restartUpdates').disabled")
                 window.evaluate_js("setTimeout(()=>document.querySelector('#restartUpdates').click(),0);true")
                 deadline=time.monotonic()+5
@@ -147,17 +142,10 @@ def check_installed(api_type, create_window, engine):
             print("Installed renderer closed and updater handoff verified.",flush=True)
 
 
-class MockSwitch:
-    opened=False
-
-    def open(self,**locations):
-        self.opened=True
-
-
 def run_smoke(api_type, create_window, engine):
     import webview
     failures = []
-    with tempfile.TemporaryDirectory(prefix="card-desk-trial-") as temp:
+    with tempfile.TemporaryDirectory(prefix="card-desk-smoke-") as temp:
         root = Path(temp)
         source, dest = root / "Card", root / "Library"
         dest.mkdir()
@@ -194,7 +182,7 @@ def run_smoke(api_type, create_window, engine):
         shutil.copyfile(path, staged / path.name)
         (staged / "library-only.txt").write_text("Existing file")
         (source / "DCIM/0/notes.txt").write_text("Unsupported source file")
-        api = api_type(Preferences(source=str(source), destination=str(dest),shoot_thumbnails=True))
+        api = api_type(Preferences(source=str(source), destination=str(dest)))
         # Exercise the standalone benchmark fixture inside the embedded renderer.
         module = sys.modules[api_type.__module__]
         benchmark_page = module.desktop_page().replace('<section id="charts" hidden>', '<section id="charts">')
