@@ -118,7 +118,8 @@ def check_installed(api_type, create_window, engine):
                       return type==='webgl2'?null:original.call(this,type,...args);};
                     document.querySelector('#openImport').click();document.querySelector('#scan').click();""")
                 until("document.querySelector('#report').textContent.includes('need WebGL 2')")
-                until("!document.querySelector('#closeImport').hidden")
+                until("""document.querySelector('#scanMessage').textContent.startsWith('Scan complete') &&
+                    !document.querySelector('#closeImport').hidden && !!document.querySelector('.fallback-shoot')""")
                 window.evaluate_js("document.querySelector('#closeImport').click();document.querySelector('.fallback-shoot').click()")
                 until("document.querySelector('#files img')?.naturalWidth>0")
                 window.evaluate_js("document.querySelector('#openImport').click();document.querySelector('#settingsButton').click()")
