@@ -22,7 +22,7 @@ from pathlib import Path
 from intake_settings import Layout, inside
 from review import exif_labels
 from scan_stats import ScanStats
-from comparison_cache import ComparisonCache
+from comparison_cache import ComparisonCache, signature
 
 
 BLOCK = 4 * 1024 * 1024
@@ -451,7 +451,7 @@ def folder_name(name):
     return name
 
 
-def copy_verified(item, folder, advance=lambda n:None, submit=None, check=lambda:None):
+def copy_verified(item, folder, advance=lambda n:None, submit=None, check=lambda:None, cache=None):
     source = item.path
     current = source.stat()
     if (current.st_size,current.st_mtime_ns)!=(item.size,item.stamp):
@@ -462,15 +462,30 @@ def copy_verified(item, folder, advance=lambda n:None, submit=None, check=lambda
     try:
         hash_worker = submit if item.size >= BLOCK else None
         with os.fdopen(fd,"wb") as dest, source.open("rb") as src:
+            opened = os.fstat(src.fileno())
             expected = hash_stream(src, advance, dest, hash_worker)
+            if not os.path.samestat(current, opened) or signature(os.fstat(src.fileno())) != signature(opened):
+                raise IOError(f"Source changed during copy: {source}")
             dest.flush()
             os.fsync(dest.fileno())
         after = source.stat()
-        if ((after.st_size,after.st_mtime_ns)!=(item.size,item.stamp)
-                or (item.sha and item.sha != expected) or digest(pending,advance,hash_worker)!=expected):
-            raise IOError(f"Verification failed: {source}")
         os.utime(pending, ns=(current.st_atime_ns,item.stamp))
-        return publish(pending,folder,source,expected,item.size,check)
+        written = pending.stat()
+        if (signature(after) != signature(current) or (item.sha and item.sha != expected)
+                or digest(pending,advance,hash_worker)!=expected or signature(pending.stat()) != signature(written)):
+            raise IOError(f"Verification failed: {source}")
+        target, created, verified = publish(pending,folder,source,expected,item.size,check)
+        if cache:
+            cache.remember_verified(source, current, expected)
+            if created:
+                # Publication can change ctime. Check the same inode and data timestamps.
+                pending.unlink(missing_ok=True)
+                verified = target.stat()
+                if (not os.path.samestat(written, verified) or written.st_size != verified.st_size
+                        or written.st_mtime_ns != verified.st_mtime_ns):
+                    raise IOError(f"Published file changed: {target}")
+            cache.remember_verified(target, verified, expected)
+        return expected,target,created
     finally:
         pending.unlink(missing_ok=True)
 
@@ -500,10 +515,13 @@ def publish(pending,folder,source,expected,size,check=lambda:None):
                     os.fsync(fd)
                 finally:
                     os.close(fd)
-            return expected,target
+            return target,True,None
         except FileExistsError:
-            if target.is_file() and target.stat().st_size==size and digest(target,lambda _:check())==expected:
-                return expected,target
+            if target.is_file():
+                existing = target.stat()
+                if (existing.st_size==size and digest(target,lambda _:check())==expected
+                        and signature(target.stat())==signature(existing)):
+                    return target,False,existing
             n += 1
 
 
@@ -583,17 +601,17 @@ def import_lock(brick):
         yield
 
 
-def ingest(brick,items,groups,progress,partial=False,layout=DEFAULT_LAYOUT,check=lambda:None):
+def ingest(brick,items,groups,progress,partial=False,layout=DEFAULT_LAYOUT,check=lambda:None,verified=None):
     stage = inside(brick,layout.staging)
     plan = [(folder_name(name), group) for name,group in groups]
     needed = sum(item.size for _,group in plan for item in group)
     if needed and needed > available(brick,layout) and not partial:
         raise IOError("There isn’t enough space for every file. Free up space or choose “Import what fits”.")
     with import_lock(brick):
-        return import_plan(brick,stage,plan,items,needed,partial,progress,layout,check)
+        return import_plan(brick,stage,plan,items,needed,partial,progress,layout,check,verified)
 
 
-def import_plan(brick,stage,plan,items,needed,partial,progress,layout,check=lambda:None):
+def import_plan(brick,stage,plan,items,needed,partial,progress,layout,check=lambda:None,verified=None):
     stage.mkdir(parents=True,exist_ok=True)
     count = 0
     skipped = 0
@@ -601,7 +619,7 @@ def import_plan(brick,stage,plan,items,needed,partial,progress,layout,check=lamb
     processed=0
     companions={item.path:unit for unit in families(items,layout) for item in unit}
     progress("Recording existing matches",0,None)
-    with closing(sqlite3.connect(brick/DB)) as db, background_reader() as submit:
+    with closing(sqlite3.connect(brick/DB)) as db, background_reader() as submit, ComparisonCache() as cache:
         db.execute("pragma synchronous=FULL")
         db.execute("create table if not exists seen (sha text primary key,size integer,path text)")
         def remember(sha,item,location):
@@ -633,7 +651,7 @@ def import_plan(brick,stage,plan,items,needed,partial,progress,layout,check=lamb
                         progress(f"Copying and verifying {count+1:,} of up to {total:,} · {item.path.name}",processed,2*needed)
                     advance(0)
                     try:
-                        sha,target = copy_verified(item,dest,advance,submit,check)
+                        sha,target,created = copy_verified(item,dest,advance,submit,check,cache)
                     except OSError as error:
                         if error.errno==errno.ENOSPC or getattr(error,"winerror",0) in (39,112):
                             raise IOError(f"Destination ran out of space. {count:,} files verified. Free space and preview again.") from error
@@ -641,6 +659,8 @@ def import_plan(brick,stage,plan,items,needed,partial,progress,layout,check=lamb
                     remember(sha,item,target.relative_to(brick))
                     db.commit()
                     count += 1
+                    if verified:
+                        verified(item,sha,target.relative_to(brick),created)
     return count,skipped
 
 

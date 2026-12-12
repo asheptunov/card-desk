@@ -832,14 +832,15 @@ function render(state,preferred=null) {
   busy = state.busy;
   if (strip.open && version===state.version) drawStrip();
   el("openImport").disabled=false;
-  el("closeImport").hidden=busy;
+  el("closeImport").hidden=busy && !state.importing;
+  el("closeImport").title=state.importing ? "Watch the files as they copy" : "Esc to return to the workspace";
   el("closeImport").textContent=el("detailsButton").dataset.available==="yes" ? "Review files" : "Close";
   el("importButton").hidden=busy;
   if (awaitingImport && !busy) {
     awaitingImport=false;
     if (state.import_complete && importDialog.open) importDialog.close();
   }
-  el("workspaceStatus").textContent=state.import_complete ? state.message :
+  el("workspaceStatus").textContent=state.import_complete || state.importing || state.needs_rescan ? state.message :
     (el("detailsButton").dataset.available==="yes" ? "" : "Open Import to scan a card.");
   for (const side of sides) {
     el(side).disabled = busy || choosing;
@@ -875,7 +876,7 @@ function render(state,preferred=null) {
   const selection = preferred || state.remap?.[selected?.key] || null;
   const chartFocus = el("charts").contains(document.activeElement);
   showFiles(null, "");
-  document.dispatchEvent(new CustomEvent("carddesk-scene", {detail:{scene:state.scene, selection, edit:"selection" in state}}));
+  document.dispatchEvent(new CustomEvent("carddesk-scene", {detail:{scene:state.scene, selection, edit:"selection" in state || state.importing || state.import_complete}}));
   if (chartFocus || (focusResults && document.activeElement === document.body && (state.scene?.captures || !busy))) {
     const target = selection && el("charts").querySelector('[data-key="'+selection+'"]');
     (target || (state.scene?.captures ? el("map") : el("scan"))).focus({preventScroll:true});

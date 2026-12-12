@@ -8,7 +8,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from card_desk import scan
+from card_desk import ingest, scan
 from comparison_cache import ComparisonCache, clear_cache, full_digest
 
 
@@ -56,6 +56,26 @@ class CacheTests(unittest.TestCase):
             photo.write_bytes(b"else" * 10000)
             self.assertNotEqual(cache.digest(photo), original)
             self.assertEqual(cache.hits, 0)
+
+    def test_import_seeds_both_files_and_a_changed_copy_is_rechecked(self):
+        card, library = self.root / "card", self.root / "library"
+        source = card / "DCIM" / "a.jpg"
+        source.parent.mkdir(parents=True)
+        library.mkdir()
+        source.write_bytes(b"a" * 20000)
+        with patch("comparison_cache.cache_file", return_value=self.db):
+            items, _ = scan(card, library, lambda *args: None)
+            self.assertFalse(items[0].sha)
+            ingest(library, items, [("Shoot", items)], lambda *args: None)
+            target = library / "Photos to cull/Shoot/a.jpg"
+            with patch("comparison_cache.full_digest", side_effect=AssertionError("unexpected full read")):
+                items, _ = scan(card, library, lambda *args: None)
+                self.assertEqual(items[0].match, str(target.relative_to(library)))
+            target.write_bytes(b"b" * 20000)
+            with patch("comparison_cache.full_digest", wraps=full_digest) as read:
+                items, _ = scan(card, library, lambda *args: None)
+                self.assertEqual(items[0].match, "import history")
+                read.assert_called_once()
 
     def test_scan_restart_deletion_clear_and_history(self):
         card = self.root / "card"

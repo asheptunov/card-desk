@@ -37,6 +37,11 @@ class WebReviewTests(unittest.TestCase):
                 with patch.object(api,"_progress",pause):
                     api.start_import(api._version)
                     self.assertTrue(reached.wait(5))
+                    live = api.state(-1)
+                    self.assertTrue(live["importing"])
+                    self.assertEqual({r["kind"]: r["files"] for r in live["scene"]["routes"]},
+                                     {"copy": 1, "found": 1})
+                    self.assertEqual(sum(len(s["incoming"]) for s in live["scene"]["shoots"]), 1)
                     api._window = Mock()
                     api._window.create_confirmation_dialog.side_effect = [False, True]
                     self.assertFalse(api._confirm_close())
@@ -48,6 +53,12 @@ class WebReviewTests(unittest.TestCase):
                 api.start_import(api._version)
                 api._import_worker.join(5)
                 self.assertEqual(api.state(-1)["message"],"1 file verified.")
+                scene = api.state(-1)["scene"]
+                self.assertTrue(all(scene["matches"]))
+                self.assertTrue(all(s["found"] and not s["incoming"] for s in scene["shoots"]))
+                with patch("comparison_cache.full_digest", side_effect=AssertionError("unexpected full read")):
+                    api._scan(card,library)
+                self.assertEqual(api.state(-1)["scene"], dict(scene, version=api._version))
 
     def test_partial_import_capacity_and_companion_family(self):
         with TemporaryDirectory() as temp:

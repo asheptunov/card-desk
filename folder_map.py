@@ -17,6 +17,7 @@ class FolderMap:
         self.staging=staging
         self.existing=existing
         self.excluded=set(excluded)
+        self.ignored=tuple(ignored)
         self.items=items
         self.target={item.path:name for name,group in groups for item in group}
         self.incoming=Counter(self.target.values())
@@ -60,7 +61,7 @@ class FolderMap:
             copies = sum(sources.values())
             for folder, count in sources.items():
                 self.matched_weights[folder][name] += count / copies
-        for rel in ignored:
+        for rel in self.ignored:
             folder=Path(rel).parent
             self.unsupported[folder]+=1
             self.rows[folder].append((root/rel,"Unsupported file type"))

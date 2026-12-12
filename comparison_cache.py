@@ -78,6 +78,26 @@ class ComparisonCache:
     def __exit__(self, *exc):
         self.close()
 
+    def remember_verified(self, path, verified, sha):
+        """Seed a scan entry only while the verified file identity still matches."""
+        if self.db is None:
+            return
+        try:
+            with path.open("rb") as stream:
+                opened = os.fstat(stream.fileno())
+                identity = signature(opened)
+                # Windows can report different ctimes for stat and fstat.
+                if not os.path.samestat(opened, verified) or signature(path.stat()) != signature(verified):
+                    return
+                probe = fingerprint(stream, verified.st_size)
+                if signature(os.fstat(stream.fileno())) != identity or signature(path.stat()) != signature(verified):
+                    return
+            with self.lock:
+                self.db.execute("INSERT OR REPLACE INTO checksums VALUES (?,?,?,?)",
+                                (os.path.normcase(str(path)), identity, probe, sha))
+        except (OSError, sqlite3.Error):
+            pass
+
     def digest(self, path, side=0):
         self.check()
         path_identity = signature(path.stat())

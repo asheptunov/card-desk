@@ -59,6 +59,9 @@ class ReviewAPI:
         self._remap = {}
         self._busy = False
         self._import_complete = False
+        self._needs_rescan = False
+        self._verified = []
+        self._next_import_refresh = 0
         self._importing = False
         self._import_worker = None
         self._stats = None
@@ -70,6 +73,8 @@ class ReviewAPI:
 
     def _reset(self):
         self._import_complete = False
+        self._needs_rescan = False
+        self._verified.clear()
         self._stats = None
         self._version += 1
         self._review = None
@@ -104,8 +109,12 @@ class ReviewAPI:
     def state(self, seen):
         with self._lock:
             now = time.monotonic()
+            if self._verified and now >= self._next_import_refresh:
+                self._show_verified()
+                self._next_import_refresh = time.monotonic() + 0.5
             result = dict(locations=self._locations.copy(), busy=self._busy, cancelling=self._cancel.is_set(), message=self._message,
-                          importing=self._importing, import_complete=self._import_complete, capacity="", can_import=False,
+                          importing=self._importing, import_complete=self._import_complete, needs_rescan=self._needs_rescan,
+                          capacity="", can_import=False,
                           smooth_scrolling=self._preferences.smooth_scrolling, hover_timing=self._preferences.hover_timing,
                           scan_statistics=self._stats.text() if self._stats and self._preferences.scan_statistics and not self._importing else "",
                           updates_enabled=self._updates is not None,
@@ -114,7 +123,7 @@ class ReviewAPI:
                           undo=bool(self._history.undo), redo=bool(self._history.redo),
                           version=self._version,
                           can_scan=bool(self._preferences.source and self._preferences.destination))
-            if not self._busy and not self._import_complete and self._review and self._review.items:
+            if not self._busy and not self._needs_rescan and not self._import_complete and self._review and self._review.items:
                 result["capacity"], result["can_import"] = import_capacity(
                     self._locations["destination"], self._groups, self._preferences)
             if seen != self._version:
@@ -270,7 +279,7 @@ class ReviewAPI:
 
     def start_import(self, version):
         with self._lock:
-            if self._closed.is_set() or self._busy or self._import_complete or version != self._version or not self._review or not self._review.items:
+            if self._closed.is_set() or self._busy or self._needs_rescan or self._import_complete or version != self._version or not self._review or not self._review.items:
                 raise ValueError("Scan the folders again before importing.")
             if not self._locations_ready():
                 return
@@ -280,6 +289,7 @@ class ReviewAPI:
                 self._message = capacity
                 return
             self._busy = self._importing = True
+            self._next_import_refresh = 0
             self._cancel.clear()
             self._message = "Starting import…"
             self._eta = PhaseETA()
@@ -299,11 +309,40 @@ class ReviewAPI:
             self._percent = None if total is None else 100 * done / max(1, total)
             self._eta.observe(message.partition(" ")[0], done, total, time.monotonic())
 
+    def _file_verified(self, item, sha, location, created):
+        with self._lock:
+            self._verified.append((item, sha, location, created))
+
+    def _show_verified(self):
+        if not self._verified:
+            return
+        previous = self._review
+        model = previous.model
+        existing = model.existing.copy()
+        for item, sha, location, created in self._verified:
+            item.sha, item.match = sha, str(location)
+            name = location.relative_to(model.staging).parts[0]
+            existing[name] = max(1, existing.get(name, 0) + int(created))
+        self._verified.clear()
+        groups = []
+        for name, group in self._groups:
+            remaining = [item for item in group if not item.match]
+            if remaining:
+                groups.append((name, remaining))
+        updated = FolderMap(model.root, model.items, groups, model.ignored, model.excluded, existing, model.staging)
+        # Keep each shoot's color stable as earlier shoots finish.
+        updated.colors.update(model.colors)
+        review = WebReview(updated)
+        self._review, self._groups = review, groups
+        self._remap = review.remap(previous)
+        self._version += 1
+        self._history = PlanHistory()
+
     def _import(self, destination, items, groups, prefs):
         complete = False
         try:
             count, skipped = ingest(destination, items, groups, self._progress, prefs.import_what_fits,
-                                    prefs.layout, self._check_cancel)
+                                    prefs.layout, self._check_cancel, self._file_verified)
             message = f"{count:,} {'file' if count == 1 else 'files'} verified."
             complete = not skipped
             if skipped:
@@ -314,10 +353,9 @@ class ReviewAPI:
             message = self._error_message(error, "Import") + " Scan again to resume."
         finally:
             with self._lock:
-                if complete:
-                    self._import_complete = True
-                else:
-                    self._reset()
+                self._show_verified()
+                self._import_complete = complete
+                self._needs_rescan = not complete
                 self._cancel.clear()
                 self._busy = self._importing = False
                 self._message = message
