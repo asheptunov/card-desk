@@ -7,3 +7,7 @@ Treat switching the default renderer or retiring Classic as a separate migration
 ## UI review
 
 When creating or changing a user-facing interface, apply the shared UI review skill before delivery. For new UI rules, rule adjustments or banned phrases, update its canonical ruleset. Read and edit `~/.agents/skills/ui-review/SKILL.md` for those rules.
+
+## Headless browser checks on Windows
+
+Run the entire visual-test driver through `python -m prototypes.run_browser_check -- node <driver.js>`, including for one-off probes. For direct Edge commands, pass the Edge executable and its arguments in place of Node and the script. Give Edge a fresh temporary browser profile and pass `--edge-skip-compat-layer-relaunch` so the driver can track the browser it started. The wrapper contains descendant processes in a Windows Job Object and enforces a 120-second default deadline. Use `--timeout SECONDS` before `--` for a check that needs a different deadline.
