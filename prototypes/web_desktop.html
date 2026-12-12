@@ -1,14 +1,70 @@
 <style>
   main { max-width: 1600px; padding: 16px clamp(12px, 2vw, 32px) 24px }
-  #locations { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto;
-    gap: 12px; align-items: center; margin: 10px 0 4px }
-  .location { display:flex; align-items:center; gap:8px; min-width:0 }
+  main { height:100dvh; display:flex; flex-direction:column }
+  #charts, #stage { display:flex; flex-direction:column; min-height:0 }
+  #stage > :not(#map,#timeline,canvas), #charts > :not(#stage) { flex-shrink:0 }
+  #map { min-height:54px }
+  #timeline { min-height:54px; max-height:max(96px,calc(100dvh - 18rem)); flex-shrink:0 }
+  main:has(#gallery[open]), main:has(#gallery[open]) :is(#stage,#charts) { display:block; height:auto }
+  main:has(#gallery[open]) { min-height:100dvh }
+  html:has(#gallery[open]) { scrollbar-gutter:stable }
+  #gallery summary { cursor:pointer; font-weight:600 }
+  #filmstrip { width:96vw; max-width:none; padding:16px; border:1px solid #9aa9ab; border-radius:8px; color:inherit }
+  #stripViewport { overflow:clip; overscroll-behavior:contain; margin-top:8px }
+  #stripTrack { position:relative }
+  #stripTrack figure { position:absolute; top:50%; transform:translate(-50%,-50%); margin:0; padding:0 5px; display:grid; grid-template-rows:minmax(0,1fr) auto }
+  #stripTrack .frame { display:grid; place-items:center; min-height:0; background:#e7eded; border-radius:5px; overflow:hidden }
+  #stripTrack img { width:100%; height:100%; object-fit:contain }
+  #stripTrack figcaption { padding:6px 0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+  #timelineTools,#timelineStatus { display:flex; align-items:center; flex-wrap:wrap; gap:4px 12px; margin-top:4px }
+  #timelineStatus { display:grid; grid-template-columns:minmax(9rem,auto) minmax(0,1fr) }
+  #shootActions,#keys { margin-left:auto }
+  #keys { text-align:right }
+  #timelineStatus p { margin-block:0 }
+  #filmstrip[open] { display:flex; flex-direction:column; gap:6px; max-height:95dvh; overflow:auto }
+  #filmstrip header { gap:6px 12px }
+  #stripActions { display:flex; align-items:center; gap:6px; margin-left:auto }
+  #stripViewport { min-height:80px; flex:1 1 auto }
+  #stripTrack { height:min(66dvh,740px,calc(95dvh - 180px)) }
+  #stripTrack [data-distance="0"] .frame { border:2px solid #316a63 }
+  #stripScrub { position:relative; flex:none; margin:4px 0; min-height:36px; background:#e6ecea; border-radius:4px; overflow:hidden }
+  #stripMini { display:flex; height:clamp(36px,6vh,56px) }
+  #stripMini span { display:grid; place-items:center; color:#41575b; flex:1 1 0; min-width:0; border-inline-end:1px solid white; overflow:hidden; font-size:10px }
+  #stripMini img { width:100%; height:100%; min-height:0; object-fit:cover }
+  #stripScrub { cursor:ew-resize; touch-action:none; user-select:none }
+  #stripMini,#stripCursor { pointer-events:none }
+  #stripScrub:focus-visible { outline:2px solid #206586; outline-offset:2px }
+  #stripCursor { position:absolute; inset-block:0; width:4px; background:white; border:1px solid #165d55; pointer-events:none }
+  #stripApply { background:#176b60; color:white }
+  #filmstrip footer { margin-top:0 }
+
+  #stripTrack[data-split]::after { content:""; position:absolute; left:50%; top:8%; bottom:8%; border-left:2px solid #176b60 }
+  #stripTrack figcaption { text-align:center }
+  #stripError:empty { display:none }
+  #stripCount { margin-right:auto }
+  #filmstrip footer { align-items:center; flex-wrap:wrap }
+  #shootActions::after { content:""; display:inline-block; margin-left:8px; border:4px solid transparent; border-bottom:0; border-top-color:currentColor; vertical-align:middle }
+  #shootActions[aria-expanded=true]::after { transform:rotate(180deg) }
+  .browse-contour { position:fixed; inset:0; z-index:3; pointer-events:none }
+  .browse-crest { position:absolute; inset:0; width:100%; height:100%; z-index:-1; pointer-events:none; stroke:#54887b; stroke-linejoin:round }
+  .browse-contour .browse-photo { bottom:auto }
+  .shoot.hover-lens { z-index:2 }
+  #ribbon { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding-bottom:12px }
+  #ribbon [role=group] { margin-left:auto; display:flex; gap:4px }
+  #importDialog { width:min(36rem,92vw); max-height:88vh; overflow:auto; border:1px solid #9aa9ab; border-radius:8px; padding:20px; color:inherit }
+  dialog::backdrop { background:#172e3545 }
+  #locations { display:grid; gap:8px; margin:16px 0 }
+  .location { display:grid; grid-template-columns:8rem minmax(0,1fr) auto; align-items:center; gap:8px }
+  .location button:first-child { text-align:left }
+  #capacity:not(:empty) { display:block; margin-top:12px }
+  button.cancel, button.cancel:hover:enabled { border-color:#ac3838 }
+  #workspaceStatus:empty { display:none }
   .path { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; color:#465c63 }
   button:hover:enabled { border-color:#206586; background-color:#edf5f4 }
   .folder:hover:enabled, .shoot:hover:enabled { background-color:transparent }
   button:disabled { opacity:.55; cursor:default }
-  #scan { background:#176b60; color:white; border-color:#176b60 }
-  #scan:hover:enabled { background:#11584f }
+  #openImport, #importButton:enabled, #importDialog:has(#importButton:disabled) #scan:enabled { background:#176b60; color:white; border-color:#176b60 }
+  #openImport:hover:enabled, #importButton:hover:enabled { background:#11584f }
   #timeline:focus-visible { outline:1px dashed #244f62; outline-offset:-1px }
   .shoot:focus-visible { outline:none }
   .shoot { z-index:1; transition:outline-color .18s }
@@ -96,31 +152,34 @@
   .photo { height:84px; display:grid; place-items:center; background:#edf1f1; font-size:12px; color:#465c63 }
   .photo img { width:100%; height:84px; object-fit:contain }
   .name { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:3px 2px 0; font-size:13px }
-  @media(max-width:760px) {
-    #locations { grid-template-columns:minmax(0,1fr) auto }
-    .location { grid-column:1 }
-    #scan, #cancelScan { grid-column:2; grid-row:1 / span 2 }
-  }
 </style>
-<header><h1>Card Desk</h1><button id="classic" hidden aria-keyshortcuts="Alt+V" title="Alt + V to open the classic view">Open classic view</button></header>
-<div id="locations">
-  <div class="location"><button id="source" disabled title="Alt + S to choose the source" aria-describedby="sourcePath">Source…</button><span class="path" id="sourcePath">Choose a folder</span><button id="sourceEject" disabled>Eject source</button></div>
-  <div class="location"><button id="destination" disabled title="Alt + D to choose the destination" aria-describedby="destinationPath">Destination…</button><span class="path" id="destinationPath">Choose a folder</span><button id="destinationEject" disabled>Eject destination</button></div>
-  <button id="scan" disabled title="Ctrl + Enter to scan both folders">Scan folders</button>
-  <button id="cancelScan" hidden aria-keyshortcuts="Escape" title="Esc to cancel scan">Cancel scan</button>
+<div id="ribbon" role="group" aria-label="Workspace actions">
+  <button id="openImport" aria-haspopup="dialog" aria-keyshortcuts="Alt+I" title="Alt + I to open import" disabled>Import…</button>
+  <div role="group" aria-label="Shoot edit history">
+    <button id="undo" aria-label="Undo shoot edit" title="Ctrl / ⌘ + Z to undo" disabled>↶</button>
+    <button id="redo" aria-label="Redo shoot edit" title="Ctrl / ⌘ + Shift + Z to redo" disabled>↷</button>
+  </div>
 </div>
-<button id="settingsButton" disabled title="Ctrl + , to open settings">Settings…</button>
-<details id="updatesPanel" hidden>
-  <summary title="Alt + U to open updates">Updates</summary>
-  <p>Update checks send your IP address and Card Desk version to GitHub. Downloads also identify the installer for your computer.</p>
-  <label><input id="automaticUpdates" type="checkbox"> Update automatically</label>
-  <button id="checkUpdates">Check for updates now</button>
-  <button id="restartUpdates" hidden>Restart to apply update</button>
-</details>
-<span id="updateMessage" role="status" hidden></span>
-<button id="importButton" disabled title="Alt + I to import the reviewed files" aria-describedby="capacity">Import files</button>
-<span id="capacity"></span>
-<button id="detailsButton" disabled title="Alt + L to show scan details">Scan details…</button>
+<p id="workspaceStatus" role="status">Open Import to scan a card.</p>
+<dialog id="importDialog" aria-labelledby="importTitle">
+  <h2 id="importTitle">Import files</h2>
+  <div id="locations">
+    <div class="location"><button id="source" disabled title="Alt + S to choose the source" aria-describedby="sourcePath">Source…</button><span class="path" id="sourcePath">Choose a folder</span><button id="sourceEject" disabled>Eject source</button></div>
+    <div class="location"><button id="destination" disabled title="Alt + D to choose the destination" aria-describedby="destinationPath">Destination…</button><span class="path" id="destinationPath">Choose a folder</span><button id="destinationEject" disabled>Eject destination</button></div>
+  </div>
+  <button id="settingsButton" disabled title="Ctrl + , to open settings">Folder layout and settings…</button>
+  <button id="detailsButton" disabled title="Alt + L to show scan details">Scan details…</button>
+  <span id="capacity"></span>
+  <p id="scanMessage" role="status">Connecting…</p>
+  <progress id="scanMeter" max="100" aria-label="Progress" aria-describedby="scanMessage" hidden></progress>
+  <p id="scanEta" role="status" hidden></p>
+  <footer>
+    <button id="closeImport" title="Esc to return to the workspace">Close</button>
+    <button id="scan" disabled title="Ctrl + Enter to scan both folders">Scan folders</button>
+    <button class="cancel" id="cancelScan" hidden aria-keyshortcuts="Escape" title="Esc to cancel scan">Cancel scan</button>
+    <button id="importButton" disabled title="Alt + I to import the reviewed files" aria-describedby="capacity">Import files</button>
+  </footer>
+</dialog>
 <dialog id="detailsDialog" aria-labelledby="detailsTitle">
   <h2 id="detailsTitle">Scan details</h2>
   <pre id="detailsText" tabindex="0"></pre>
@@ -139,15 +198,23 @@
     <label>Companion file types (space-separated)<input name="sidecars"></label>
     <label>Keep free (GiB)<input type="number" name="reserve_gib" min="0" max="100000" required></label>
     <label><input type="checkbox" name="import_what_fits"> Import what fits when space is low</label>
-    <label><input type="checkbox" name="shoot_thumbnails"> Show photo thumbnails on shoots</label>
     <label><input type="checkbox" name="smooth_scrolling"> Smooth scrolling</label>
     <label><input type="checkbox" name="scan_statistics" aria-keyshortcuts="Alt+G" title="Alt + G to toggle scan statistics"> Show scan statistics</label>
     <label><input type="checkbox" name="hover_timing" aria-keyshortcuts="Alt+H" title="Alt + H to toggle hover timing"> Show hover timing</label>
     <button type="button" id="clearChecksums">Clear checksum cache</button>
     <button type="button" id="openReports">Error reports…</button>
+    <button type="button" id="classic" hidden aria-keyshortcuts="Alt+V" title="Alt + V to open the classic view">Open classic view</button>
     <p id="settingsError" role="alert"></p>
-    <button type="button" id="settingsCancel">Cancel</button> <button>Save</button>
+    <button type="button" class="cancel" id="settingsCancel">Cancel</button> <button>Save</button>
   </form>
+<details id="updatesPanel" hidden>
+  <summary title="Alt + U to open updates">Updates</summary>
+  <p>Update checks send your IP address and Card Desk version to GitHub. Downloads also identify the installer for your computer.</p>
+  <label><input id="automaticUpdates" type="checkbox"> Update automatically</label>
+  <button id="checkUpdates">Check for updates now</button>
+  <button id="restartUpdates" hidden>Restart to apply update</button>
+</details>
+<span id="updateMessage" role="status" hidden></span>
 </dialog>
 <style>
   #settingsDialog {width:min(32rem,85vw); max-height:80vh; overflow:auto}
@@ -158,9 +225,6 @@
   <details id="scanStats" open hidden><summary>Scan statistics</summary><div id="scanStatsBody"></div></details>
   <details id="hoverStats" open hidden><summary>Hover timing</summary><div id="hoverControls"></div></details>
 </aside>
-<p id="scanMessage" role="status">Opening the preview…</p>
-<progress id="scanMeter" max="100" aria-label="Current scan stage" aria-describedby="scanMessage" hidden></progress>
-<p id="scanEta" role="status" hidden></p>
 <!-- gallery -->
 <div id="reviewMenu" role="menu" aria-label="Review actions" hidden></div>
 <dialog id="renameDialog" aria-labelledby="renameTitle">
@@ -168,7 +232,7 @@
     <h2 id="renameTitle">Rename shoot</h2>
     <label>Shoot name <input id="shootName" maxlength="160" required></label>
     <p id="renameError" role="alert"></p>
-    <footer><button id="cancelRename" type="button">Cancel</button> <button>Rename</button></footer>
+    <footer><button class="cancel" id="cancelRename" type="button">Cancel</button> <button>Rename</button></footer>
   </form>
 </dialog>
 <dialog id="reviewDialog" aria-labelledby="dialogTitle">
@@ -183,12 +247,23 @@
   <p id="dialogError" role="alert"></p>
   <footer><button id="dialogCancel">Close</button><button id="dialogOpen" title="Enter to open the selected file">Open file</button><button id="dialogApply">Apply</button></footer>
 </dialog>
-<div role="group" aria-label="Shoot edit history">
-  <button id="undo" aria-label="Undo shoot edit" title="Ctrl / ⌘ + Z to undo" disabled>↶</button>
-  <button id="redo" aria-label="Redo shoot edit" title="Ctrl / ⌘ + Shift + Z to redo" disabled>↷</button>
-</div>
-<section id="gallery" aria-labelledby="galleryTitle">
-  <div class="section-title"><h2 id="galleryTitle">Source files</h2>
+<dialog id="filmstrip" aria-labelledby="stripTitle">
+  <header><h2 id="stripTitle">Filmstrip</h2><div id="stripActions">
+    <button id="stripSplitMode" aria-keyshortcuts="S" title="S to choose a split point">Split shoot…</button>
+    <button id="stripCancel" class="cancel" title="Esc to cancel the split" hidden>Cancel</button>
+    <button id="stripApply" title="Enter to split the shoot" hidden>Split</button>
+    <button id="closeStrip" title="Esc to close the filmstrip">Close</button></div></header>
+  <div id="stripViewport" tabindex="0" role="region" aria-label="Shoot filmstrip" aria-describedby="stripHint"><div id="stripTrack"></div></div>
+  <div id="stripScrub" role="slider" tabindex="0" aria-label="Photo" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+    <div id="stripMini" aria-hidden="true"></div><span id="stripCursor" aria-hidden="true"></span>
+  </div>
+  <p id="stripError" role="alert"></p>
+  <footer><span id="stripCount" role="status"></span><span id="stripHint">← / → to browse</span>
+  </footer>
+</dialog>
+<details hidden id="gallery">
+  <summary id="galleryTitle">Source files</summary>
+  <div class="section-title">
     <div id="paging" hidden>
       <button id="previous" title="Alt + ← to show the previous page">Previous</button>
       <span id="pageCount"></span>
@@ -197,10 +272,192 @@
   </div>
   <p id="fileMessage" class="help" role="status">Scan your folders to see photo previews.</p>
   <ul id="files" aria-label="Selected files"></ul>
-</section>
+</details>
 <script type="module">
 const el = id => document.getElementById(id);
 const sides = ["source", "destination"];
+const strip=el("filmstrip"), stripViewport=el("stripViewport"), stripTrack=el("stripTrack");
+const stripScrub=el("stripScrub");
+let stripShoot=null, stripOrigin=null, stripIndex=0, stripCut=null, stripLoading=0, stripSaving=false, stripClosing=false;
+function moveStrip(value) {
+  if (stripClosing || stripSaving) return;
+  const next=Math.max(Number(stripScrub.ariaValueMin),Math.min(Number(stripScrub.ariaValueMax),value));
+  if (stripCut===null) stripIndex=next;
+  else stripCut=next;
+  drawStrip();
+}
+function loadStripPhotos() {
+  const pending=[...stripTrack.querySelectorAll(".frame[data-pending]"),...el("stripMini").querySelectorAll("[data-pending]")];
+  const priority=frame=>Number(frame.parentElement.dataset.distance??10);
+  pending.sort((a,b)=>priority(a)-priority(b));
+  for (const frame of pending) {
+    if (stripLoading>=2) break;
+    const id=Number(frame.dataset.pending);
+    delete frame.dataset.pending;
+    stripLoading++;
+    void (async()=>{
+      try {
+        const uri=await api.photo(version,id,frame.classList.contains("frame"));
+        if (!frame.isConnected) return;
+        if (uri) {
+          const img=new Image(); img.alt=""; img.src=uri; frame.replaceChildren(img);
+        } else frame.textContent="Preview unavailable";
+      } catch { if (frame.isConnected) frame.textContent="Preview unavailable"; }
+      finally {stripLoading--; loadStripPhotos();}
+    })();
+  }
+}
+function drawMiniStrip(order,position) {
+  const mini=el("stripMini"), min=Number(stripScrub.ariaValueMin), max=Number(stripScrub.ariaValueMax);
+  const slots=Math.max(1,Math.min(max-min+1,Math.floor(mini.clientWidth/42)));
+  const layout=[version,stripShoot.key,min,slots].join("/");
+  if (mini.dataset.layout!==layout) {
+    const cells=document.createDocumentFragment();
+    for (let slot=0;slot<slots;slot++) {
+      const at=min+Math.round(slot*(max-min)/Math.max(1,slots-1));
+      const i=order?order[at]:at, cell=document.createElement("span");
+      cell.textContent=stripShoot.names[i].split(".").at(-1).toUpperCase();
+      if (stripShoot.photoSet.has(i)) cell.dataset.pending=stripShoot.files[i];
+      cells.append(cell);
+    }
+    mini.replaceChildren(cells); mini.dataset.layout=layout;
+  }
+  const fraction=max===min ? .5 : (position-min)/(max-min);
+  el("stripCursor").style.left="calc("+fraction*100+"% - "+fraction*4+"px)";
+}
+function drawStrip() {
+  if (!stripShoot) return;
+  const splitting=stripCut!==null, order=splitting?stripShoot.incoming:null;
+  const count=splitting?order.length:stripShoot.files.length;
+  const position=splitting?stripCut:stripIndex;
+  const label=splitting?"Split between "+stripShoot.names[order[position-1]]+" and "+stripShoot.names[order[position]]:
+    (position+1)+" of "+count+" · "+stripShoot.names[position];
+  if (el("stripCount").textContent!==label) el("stripCount").textContent=label;
+  stripScrub.ariaValueMin=splitting?"1":"0"; stripScrub.ariaValueMax=String(count-1); stripScrub.ariaValueNow=String(position);
+  stripScrub.ariaDisabled=String(Number(stripScrub.ariaValueMin)===count-1 || stripSaving);
+  stripScrub.setAttribute("aria-label",splitting?"Split point":"Photo");
+  stripScrub.setAttribute("aria-valuetext",label);
+  stripTrack.toggleAttribute("data-split",splitting);
+  const splitReason=busy?"Wait for the scan or import to finish.":stripShoot.incoming.length<2?"Splitting needs two files to import in this shoot.":"";
+  el("stripHint").textContent=splitting?"← / → to move the cut · Enter to split · Esc to cancel":splitReason || "← / → to browse · S to split";
+  el("stripSplitMode").hidden=splitting;
+  el("stripSplitMode").disabled=Boolean(splitReason);
+  drawMiniStrip(order,position);
+  el("stripCancel").hidden=el("stripApply").hidden=!splitting;
+  el("stripCancel").disabled=el("stripApply").disabled=el("closeStrip").disabled=stripSaving;
+  const visible=new Map([...stripTrack.children].map(card=>[Number(card.dataset.index),card]));
+  // Lay out the two sides from the middle outward so scrubbing always lands on a frame or gap.
+  const sizes=splitting?[.35,.105,.045,.025]:[.73,.18,.09];
+  const middle=splitting?position-.5:position;
+  const first=Math.max(0,Math.ceil(middle-sizes.length)), last=Math.min(count-1,Math.floor(middle+sizes.length));
+  for (let n=first;n<=last;n++) {
+    const distance=Math.floor(Math.abs(n-middle));
+    if (distance>=sizes.length) continue;
+    const i=splitting?order[n]:n, width=sizes[distance];
+    const offset=sizes.slice(0,distance).reduce((sum,w)=>sum+w,0)+width/2-(splitting?0:sizes[0]/2);
+    let card=visible.get(i);
+    if (card) visible.delete(i);
+    else {
+      card=document.createElement("figure"); card.dataset.index=i;
+      const frame=document.createElement("div"), name=document.createElement("figcaption");
+      frame.className="frame"; name.textContent=stripShoot.names[i];
+      if (stripShoot.photoSet.has(i)) { frame.dataset.pending=stripShoot.files[i]; frame.textContent="Loading…"; }
+      else frame.textContent="Preview unavailable";
+      card.append(frame,name); stripTrack.append(card);
+    }
+    card.dataset.distance=distance;
+    card.style.left=(50+Math.sign(n-middle)*100*offset)+"%";
+    card.style.width=width*100+"%";
+    card.style.height=(distance===0?100:Math.max(22,100*width/sizes[0]))+"%";
+  }
+  for (const card of visible.values()) card.remove();
+  loadStripPhotos();
+}
+function animateStrip(opening) {
+  if (!stripOrigin?.isConnected || matchMedia("(prefers-reduced-motion:reduce)").matches) return;
+  for (const animation of strip.getAnimations()) animation.cancel();
+  const from=stripOrigin.getBoundingClientRect(), to=strip.getBoundingClientRect();
+  const small={transformOrigin:"top left",transform:
+    "translate("+(from.left-to.left)+"px,"+(from.top-to.top)+"px) scale("+from.width/to.width+","+from.height/to.height+")",borderRadius:"6px"};
+  const large={transformOrigin:"top left",transform:"none"};
+  return strip.animate(opening?[small,large]:[large,small],{duration:opening?230:180,easing:"cubic-bezier(.2,.7,.2,1)",fill:"both"});
+}
+async function closeStrip() {
+  if (stripClosing) return;
+  stripClosing=true;
+  const animation=animateStrip(false);
+  if (animation) await animation.finished.catch(()=>{});
+  if (strip.open) strip.close();
+  animation?.cancel();
+}
+document.addEventListener("carddesk-filmstrip",({detail})=>{
+  if (!detail.shoot.files.length || strip.open) return;
+  stripShoot=detail.shoot; stripIndex=detail.index; stripOrigin=detail.origin;
+  stripClosing=false; stripSaving=false; stripCut=null; el("stripError").textContent="";
+  el("stripTitle").textContent=stripShoot.name;
+  strip.showModal(); drawStrip(); stripViewport.focus();
+  if (detail.split) startStripSplit();
+  if (detail.preview) {
+    const frame=stripTrack.querySelector('[data-index="'+stripIndex+'"] .frame');
+    const img=new Image(); img.alt=""; img.src=detail.preview; frame.replaceChildren(img);
+  }
+  const animation=animateStrip(true);
+  if (animation) animation.onfinish=()=>animation.cancel();
+});
+function startStripSplit() {
+  if (busy || stripClosing || stripShoot.incoming.length<2) return;
+  const next=stripShoot.incoming.findIndex(index=>index>=stripIndex);
+  stripCut=Math.max(1,next<0?stripShoot.incoming.length-1:next);
+  drawStrip(); el("stripApply").focus();
+}
+function cancelStripSplit() {
+  stripCut=null; el("stripError").textContent=""; drawStrip(); stripViewport.focus();
+}
+async function applyStripSplit() {
+  if (stripCut===null || stripSaving || stripClosing || applying || busy) return;
+  stripSaving=true; applying=true; drawStrip();
+  try {
+    const state=await api.apply_edit(version,"split",stripShoot.key,stripShoot.incoming[stripCut],null,stripCut);
+    await closeStrip(); render(state,state.selection); el("timeline").focus({preventScroll:true});
+  } catch (error) { el("stripError").textContent=error.message || String(error); }
+  finally { applying=false; stripSaving=false; if (strip.open) drawStrip(); }
+}
+new ResizeObserver(()=>{if (strip.open && stripShoot) drawStrip();}).observe(stripScrub);
+function scrubAtPointer(e) {
+  const box=stripScrub.getBoundingClientRect(), min=Number(stripScrub.ariaValueMin), max=Number(stripScrub.ariaValueMax);
+  moveStrip(Math.round(min+(max-min)*(e.clientX-box.left)/box.width));
+}
+let scrubPointer=null;
+stripScrub.onpointerdown=e=>{
+  if (e.button!==0 || !e.isPrimary || stripScrub.ariaDisabled==="true") return;
+  scrubPointer=e.pointerId;
+  e.preventDefault(); stripScrub.focus({preventScroll:true}); stripScrub.setPointerCapture(scrubPointer);
+  scrubAtPointer(e);
+};
+stripScrub.onpointermove=e=>{if (e.pointerId===scrubPointer) scrubAtPointer(e);};
+stripScrub.onpointerup=e=>{
+  if (e.pointerId===scrubPointer) {scrubAtPointer(e);scrubPointer=null;}
+};
+stripScrub.onlostpointercapture=stripScrub.onpointercancel=()=>{scrubPointer=null;};
+strip.onkeydown=e=>{
+  if (e.altKey || e.ctrlKey || e.metaKey || stripClosing || stripSaving) return;
+  const pos=stripCut??stripIndex;
+  const to={ArrowLeft:pos-1,ArrowRight:pos+1,Home:Number(stripScrub.ariaValueMin),End:Number(stripScrub.ariaValueMax)};
+  if (Object.hasOwn(to,e.key)) { e.preventDefault(); moveStrip(to[e.key]); }
+  else if (e.key.toLowerCase()==="s" && stripCut===null) {e.preventDefault();startStripSplit();}
+  else if (e.key==="Enter" && stripCut!==null && !e.target.closest("#stripCancel,#closeStrip")) {e.preventDefault();applyStripSplit();}
+};
+strip.addEventListener("wheel",e=>{
+  if (e.ctrlKey) return;
+  const delta=Math.abs(e.deltaY)>=Math.abs(e.deltaX)?e.deltaY:e.deltaX;
+  if (delta) {e.preventDefault();moveStrip((stripCut??stripIndex)+Math.sign(delta));}
+},{passive:false});
+el("stripSplitMode").onclick=startStripSplit;
+el("stripCancel").onclick=cancelStripSplit;
+el("stripApply").onclick=applyStripSplit;
+el("closeStrip").onclick=closeStrip;
+strip.oncancel=e=>{e.preventDefault();if (!stripSaving && !stripClosing) {if (stripCut!==null) cancelStripSplit();else closeStrip();}};
+strip.onclose=()=>{stripShoot=null;stripOrigin=null;stripTrack.replaceChildren();el("stripMini").replaceChildren();delete el("stripMini").dataset.layout;};
 const settingsDialog=el("settingsDialog"), form=el("settingsForm");
 el("clearChecksums").onclick=async ()=>{
   try {await api.clear_checksums(); settingsDialog.close(); await refresh();}
@@ -252,14 +509,22 @@ form.onsubmit=async e=>{
   for (const key of ["source_dirs","archive"]) values[key]=f[key].value.split("\n").map(v=>v.trim().replaceAll("\\","/")).filter(Boolean);
   for (const key of ["media","sidecars"]) values[key]=f[key].value.toLowerCase().split(/\s+/).filter(Boolean).map(v=>v.replace(/^\./,""));
   try {
-    await api.save_settings(values,f.import_what_fits.checked,f.shoot_thumbnails.checked,f.smooth_scrolling.checked,f.scan_statistics.checked,f.hover_timing.checked);
-    const photos=el("showPhotos");
-    if (photos && photos.checked!==f.shoot_thumbnails.checked) {photos.checked=f.shoot_thumbnails.checked;photos.dispatchEvent(new Event("change"));}
+    await api.save_settings(values,f.import_what_fits.checked,f.smooth_scrolling.checked,f.scan_statistics.checked,f.hover_timing.checked);
     settingsDialog.close();
     await refresh();
   } catch(error) {el("settingsError").textContent=error.message;}
 };
 let api, version = -1, busy = false, choosing = false, selected = null, page = 0;
+const importDialog=el("importDialog");
+let awaitingImport=false;
+el("openImport").onclick=()=>importDialog.showModal();
+el("closeImport").onclick=()=>importDialog.close();
+importDialog.oncancel=e=>{
+  if (busy || awaitingImport) {
+    e.preventDefault();
+    if (busy) el("cancelScan").click();
+  }
+};
 let updateTimer, nextPeriodic=0;
 async function pollUpdates(command=null) {
   clearTimeout(updateTimer);
@@ -293,10 +558,11 @@ let menuRequest=0, restoreFocus, editTarget, photoRequest=0;
 function dismissMenu(restore=true) {
   menuRequest++;
   menu.hidden=true;
+  el("shootActions")?.setAttribute("aria-expanded","false");
   if (restore) restoreFocus?.focus({preventScroll:true});
 }
 document.addEventListener("pointerdown",e=>{
-  if (!menu.hidden && !menu.contains(e.target)) dismissMenu(false);
+  if (!menu.hidden && !menu.contains(e.target) && !e.target.closest("#shootActions")) dismissMenu(false);
 });
 menu.onkeydown=e=>{
   const buttons=[...menu.querySelectorAll("button:enabled")], i=buttons.indexOf(document.activeElement);
@@ -307,7 +573,9 @@ menu.onkeydown=e=>{
   }
 };
 document.addEventListener("carddesk-menu",async ({detail:d})=>{
+  const toggleClosed=!menu.hidden && d.trigger===el("shootActions") && d.trigger===restoreFocus;
   dismissMenu(false);
+  if (toggleClosed) return;
   const request=menuRequest, revision=version;
   restoreFocus=d.trigger;
   let a={};
@@ -341,6 +609,7 @@ document.addEventListener("carddesk-menu",async ({detail:d})=>{
   for (const [label,factor] of [["Zoom in",2],["Zoom out",.5],[d.view==="map"?"Reset zoom":"Fit",0]])
     add(label,true,()=>d.zoom(factor));
   menu.hidden=false;
+  if (d.trigger===el("shootActions")) d.trigger.setAttribute("aria-expanded","true");
   menu.style.left=Math.max(0,Math.min(d.x,innerWidth-menu.offsetWidth))+"px";
   menu.style.top=Math.max(0,Math.min(d.y,innerHeight-menu.offsetHeight))+"px";
   menu.querySelector("button:enabled")?.focus({preventScroll:true});
@@ -409,6 +678,7 @@ async function openDialog(revision,d,action) {
     el("dialogOpen").hidden=editing;
     el("dialogOpen").disabled=!data.rows.length;
     el("dialogApply").textContent="Apply to selected files";
+    el("dialogCancel").classList.toggle("cancel",editing);
     el("dialogCancel").textContent=editing?"Cancel":"Close";
     el("folderName").value=action==="rename"?data.name:"";
     el("folderChoices").replaceChildren(...data.choices.map(n=>new Option(n,n)));
@@ -490,10 +760,12 @@ async function showFiles(key, label, newPage = 0) {
   const pagingFocus = [el("previous"), el("next")].includes(document.activeElement);
   pendingPhotos = [];
   selected = key ? {key, label} : null;
+  el("gallery").hidden = !key;
   page = newPage;
   el("files").replaceChildren();
   el("paging").hidden = true;
   el("galleryTitle").textContent = "Source files";
+  if (!el("gallery").open) return;
   if (!key || revision <= 0) {
     el("fileMessage").textContent = revision <= 0 ? "Scan your folders to see photo previews." :
       "Select a folder, ribbon or shoot to see its files.";
@@ -527,6 +799,7 @@ async function showFiles(key, label, newPage = 0) {
   }
 }
 document.addEventListener("carddesk-selection", e => showFiles(e.detail.key, e.detail.label));
+el("gallery").ontoggle=()=>{if (selected) showFiles(selected.key,selected.label,page);};
 for (const [id, step] of [["previous",-1], ["next",1]])
   el(id).onclick = () => selected && showFiles(selected.key, selected.label, page+step);
 
@@ -559,6 +832,17 @@ function render(state,preferred=null) {
   const started = !busy && state.busy;
   const returnToScan = busy && !state.busy && (document.activeElement === el("cancelScan") || state.message === "Scan cancelled.");
   busy = state.busy;
+  if (strip.open && version===state.version) drawStrip();
+  el("openImport").disabled=false;
+  el("closeImport").hidden=busy;
+  el("closeImport").textContent=el("detailsButton").dataset.available==="yes" ? "Review files" : "Close";
+  el("importButton").hidden=busy;
+  if (awaitingImport && !busy) {
+    awaitingImport=false;
+    if (state.import_complete && importDialog.open) importDialog.close();
+  }
+  el("workspaceStatus").textContent=state.import_complete ? state.message :
+    (el("detailsButton").dataset.available==="yes" ? "" : "Open Import to scan a card.");
   for (const side of sides) {
     el(side).disabled = busy || choosing;
     el(side+"Eject").disabled=busy || choosing || !state.locations[side];
@@ -569,8 +853,8 @@ function render(state,preferred=null) {
   el("cancelScan").hidden = !busy;
   el("scan").hidden = busy;
   el("cancelScan").disabled = state.cancelling;
-  if (started && document.activeElement === document.body) el("cancelScan").focus();
-  if (returnToScan) el("scan").focus();
+  if (started && importDialog.open) el("cancelScan").focus();
+  if (returnToScan && importDialog.open) el("scan").focus();
   if (el("scanMessage").textContent !== state.message) el("scanMessage").textContent = state.message;
   const eta = el("scanEta");
   eta.hidden = !busy;
@@ -584,6 +868,7 @@ function render(state,preferred=null) {
     focusResults = false;
   }
   if (version === state.version) return;
+  if (el("filmstrip").open) el("filmstrip").close();
   dismissMenu(false);
   if (dialog.open) dialog.close();
   if (renameDialog.open) renameDialog.close();
@@ -647,8 +932,10 @@ el("scan").onclick = async () => {
 };
 el("importButton").onclick = async () => {
   el("importButton").disabled=true;
+  el("closeImport").hidden=true;
+  awaitingImport=true;
   try {await api.start_import(version); await refresh();}
-  catch (error) {await refresh(); el("scanMessage").textContent=error.message;}
+  catch (error) {awaitingImport=false; await refresh(); el("scanMessage").textContent=error.message;}
 };
 let openingClassic = false;
 el("cancelScan").onclick = async () => {
@@ -666,13 +953,25 @@ el("classic").onclick = async () => {
   if (openingClassic) return;
   openingClassic = true;
   try { await api.open_classic(); }
-  catch { el("scanMessage").textContent = "Couldn’t open the classic view. Try again."; }
+  catch { (settingsDialog.open ? el("settingsError") : el("workspaceStatus")).textContent = "Couldn’t open the classic view. Try again."; }
   finally { openingClassic = false; }
 };
 document.addEventListener("keydown", e => {
-  if (document.querySelector("dialog[open]")) return;
+  if (e.altKey && e.key.toLowerCase()==="v" && !el("classic").hidden &&
+      (!document.querySelector("dialog[open]") || settingsDialog.open)) {
+    e.preventDefault(); el("classic").click(); return;
+  }
+  if (document.querySelector("dialog[open]:not(#importDialog)")) return;
+  if (!importDialog.open && ((e.altKey && ["s","d","i","l","u"].includes(e.key)) ||
+      ((e.ctrlKey || e.metaKey) && [",","Enter"].includes(e.key)))) {
+    el("openImport").click();
+    if (e.altKey && e.key==="i") {e.preventDefault();return;}
+  }
+  if (importDialog.open && e.altKey && ["v","ArrowLeft","ArrowRight"].includes(e.key)) return;
   if(e.altKey && e.key==="u" && !el("updatesPanel").hidden) {
-    e.preventDefault();el("updatesPanel").open=true;el("checkUpdates").focus();return;
+    e.preventDefault();if (!el("settingsButton").disabled) el("settingsButton").onclick().then(()=>{
+      el("updatesPanel").open=true;el("checkUpdates").focus();
+    });return;
   }
   if ((e.ctrlKey || e.metaKey) && e.key===",") {e.preventDefault();el("settingsButton").click();return;}
   const alt = e.altKey && !e.ctrlKey && !e.metaKey;

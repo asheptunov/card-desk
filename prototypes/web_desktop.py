@@ -46,7 +46,6 @@ class ReviewAPI:
         self._updates = updates
         self._restart_requested = False
         self._layout = preferences.layout
-        self._shoot_thumbnails = preferences.shoot_thumbnails
         self._lock = threading.RLock()
         self._decoders = threading.BoundedSemaphore(2)
         self._closed = threading.Event()
@@ -62,6 +61,7 @@ class ReviewAPI:
         self._thumbnails = lru_cache(maxsize=128)(_jpeg)
         self._remap = {}
         self._busy = False
+        self._import_complete = False
         self._importing = False
         self._import_worker = None
         self._stats = None
@@ -72,6 +72,7 @@ class ReviewAPI:
         self._message = "Ready to scan." if all(self._locations.values()) else "Choose your folders to scan a card."
 
     def _reset(self):
+        self._import_complete = False
         self._stats = None
         self._version += 1
         self._review = None
@@ -108,7 +109,7 @@ class ReviewAPI:
         with self._lock:
             now = time.monotonic()
             result = dict(locations=self._locations.copy(), busy=self._busy, cancelling=self._cancel.is_set(), message=self._message,
-                          importing=self._importing, capacity="", can_import=False,
+                          importing=self._importing, import_complete=self._import_complete, capacity="", can_import=False,
                           smooth_scrolling=self._preferences.smooth_scrolling, hover_timing=self._preferences.hover_timing,
                           scan_statistics=self._stats.text() if self._stats and self._preferences.scan_statistics and not self._importing else "",
                           updates_enabled=self._updates is not None,
@@ -117,11 +118,11 @@ class ReviewAPI:
                           undo=bool(self._history.undo), redo=bool(self._history.redo),
                           version=self._version, switchable=self._switch is not None,
                           can_scan=bool(self._preferences.source and self._preferences.destination))
-            if not self._busy and self._review and self._review.items:
+            if not self._busy and not self._import_complete and self._review and self._review.items:
                 result["capacity"], result["can_import"] = import_capacity(
                     self._locations["destination"], self._groups, self._preferences)
             if seen != self._version:
-                result.update(scene=dict(self._review.scene,version=self._version,thumbnails=self._shoot_thumbnails) if self._review else None, remap=self._remap)
+                result.update(scene=dict(self._review.scene,version=self._version) if self._review else None, remap=self._remap)
             return result
 
     def eject(self, side):
@@ -154,7 +155,7 @@ class ReviewAPI:
         with self._lock:
             prefs = self._preferences
             return dict(layout=asdict(prefs.layout), scan_statistics=prefs.scan_statistics, hover_timing=prefs.hover_timing, import_what_fits=prefs.import_what_fits,
-                        shoot_thumbnails=prefs.shoot_thumbnails, smooth_scrolling=prefs.smooth_scrolling)
+                        smooth_scrolling=prefs.smooth_scrolling)
 
     def update_state(self, command=None):
         with self._lock:
@@ -224,7 +225,7 @@ class ReviewAPI:
         replace(self._layout, **{key: relative if key == "staging" else (relative,)})
         return relative
 
-    def save_settings(self, values, partial, thumbnails, smooth, scan_statistics=None, hover_timing=None):
+    def save_settings(self, values, partial, smooth, scan_statistics=None, hover_timing=None):
         with self._lock:
             if self._busy:
                 raise ValueError("Wait for the current operation to finish.")
@@ -232,14 +233,13 @@ class ReviewAPI:
             prefs = replace(self._preferences, layout=layout, import_what_fits=partial,
                             scan_statistics=self._preferences.scan_statistics if scan_statistics is None else scan_statistics,
                             hover_timing=self._preferences.hover_timing if hover_timing is None else hover_timing,
-                            shoot_thumbnails=thumbnails, smooth_scrolling=smooth)
+                            smooth_scrolling=smooth)
             prefs.save()
             if layout != self._layout:
                 self._reset()
                 self._message = "Settings saved. Scan folders to apply the new layout."
             self._preferences = prefs
             self._layout = layout
-            self._shoot_thumbnails = thumbnails
 
     def open_classic(self):
         if self._switch:
@@ -281,7 +281,7 @@ class ReviewAPI:
 
     def start_import(self, version):
         with self._lock:
-            if self._closed.is_set() or self._busy or version != self._version or not self._review or not self._review.items:
+            if self._closed.is_set() or self._busy or self._import_complete or version != self._version or not self._review or not self._review.items:
                 raise ValueError("Scan the folders again before importing.")
             if not self._locations_ready():
                 return
@@ -311,10 +311,12 @@ class ReviewAPI:
             self._eta.observe(message.partition(" ")[0], done, total, time.monotonic())
 
     def _import(self, destination, items, groups, prefs):
+        complete = False
         try:
             count, skipped = ingest(destination, items, groups, self._progress, prefs.import_what_fits,
                                     prefs.layout, self._check_cancel)
             message = f"{count:,} {'file' if count == 1 else 'files'} verified."
+            complete = not skipped
             if skipped:
                 message += f" {skipped:,} skipped for lack of space. Free space and scan again."
         except CancelledError:
@@ -323,7 +325,10 @@ class ReviewAPI:
             message = self._error_message(error, "Import") + " Scan again to resume."
         finally:
             with self._lock:
-                self._reset()
+                if complete:
+                    self._import_complete = True
+                else:
+                    self._reset()
                 self._cancel.clear()
                 self._busy = self._importing = False
                 self._message = message
@@ -591,7 +596,7 @@ class ReviewAPI:
                 state["scene"]["assignmentsOnly"] = True
             return dict(state,selection=selected)
 
-    def photo(self, version, index):
+    def photo(self, version, index, large=False):
         with self._decoders:
             with self._lock:
                 if (version != self._version or self._review is None or type(index) is not int
@@ -599,6 +604,8 @@ class ReviewAPI:
                     return None
                 item = self._review.items[index]
                 decode = self._thumbnails
+            if large:
+                return decode(item.path, item.size, item.stamp, (1280, 800))
             return decode(item.path, item.size, item.stamp)
 
 
@@ -610,9 +617,11 @@ def desktop_page():
     shell = (folder / "web_desktop.html").read_text(encoding="utf-8")
     controls, gallery = shell.split("<!-- gallery -->")
     chart = chart.replace('<section id="charts">', '<section id="charts" hidden>')
-    chart = chart.replace("<h1>Import preview</h1>", "<h2>Import preview</h2>")
-    chart = chart.replace('<h2 id="timelineTitle">Capture timeline</h2>',
-                          '<h2 id="timelineTitle">Capture timeline</h2><button id="previousFile" title="Alt + ← to select the previous file">Previous file</button><button id="nextFile" title="Alt + → to select the next file">Next file</button><label><input type="checkbox" id="showPhotos"> Show thumbnails</label><label title="Alt + E to toggle elapsed time"><input type="checkbox" id="elapsed" aria-keyshortcuts="Alt+E"> Elapsed time</label><button id="shootActions" aria-haspopup="menu" title="Shift-click to select a range. Ctrl-click to select individual shoots.">Shoot actions</button>')
+    chart = chart.replace("<h1>Import preview</h1>", "")
+    chart = chart.replace('<span class="help">Shift + wheel to pan</span>', '')
+    chart = chart.replace('Ctrl + 0 to fit</p>', 'Ctrl + 0 to fit · Shift + wheel to pan · F to open filmstrip · S to split</p>')
+    chart = chart.replace('<!-- desktop shoot actions -->',
+                          '<button id="shootActions" aria-haspopup="menu" aria-controls="reviewMenu" aria-expanded="false" title="Shift-click to select a range. Ctrl-click to select individual shoots.">Shoot actions</button>')
     return chart.replace("<!-- desktop controls -->", controls).replace("<!-- desktop gallery -->", gallery)
 
 

@@ -69,16 +69,19 @@
     <div id="paneDivider" role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="map timeline"
       aria-label="Resize folder map and timeline" title="Drag or use Alt + Up / Down to resize panes"></div>
     <div class="section-title"><h2 id="timelineTitle">Capture timeline</h2><span class="help">Shift + wheel to pan</span></div>
-    <div id="layerControls" hidden><label>Date <select id="timelineDay"></select></label>
-      <label>Show <select id="timelineLayer"></select></label></div>
     <div id="times" aria-label="Time ruler"></div>
     <div id="timeline" role="group" tabindex="0" aria-labelledby="timelineTitle" aria-describedby="keys"></div>
     <svg id="tickFoot" aria-hidden="true"><path fill="none" stroke="currentColor"/></svg>
     <div id="timeScroll" tabindex="0" role="scrollbar" aria-label="Pan capture timeline" aria-orientation="horizontal" aria-controls="timeline" aria-valuemin="0" aria-valuemax="100"><div></div></div>
   </div>
-  <p id="status" role="status">Select a folder, ribbon or shoot.</p>
+  <div id="timelineTools">
+    <div id="layerControls" hidden><label>Date <select id="timelineDay"></select></label>
+      <label>Show <select id="timelineLayer"></select></label></div>
+    <!-- desktop shoot actions -->
+  </div>
+  <div id="timelineStatus"><p id="status" role="status">Select a folder, ribbon or shoot.</p>
   <div id="chartTip" aria-hidden="true" hidden></div>
-  <p class="help" id="keys">← / → to browse ribbons or shoots · Enter to select · Esc to clear · Ctrl + / − to zoom · Ctrl + 0 to fit</p>
+  <p class="help" id="keys">← / → to browse ribbons or shoots · Enter to select · Esc to clear · Ctrl + / − to zoom · Ctrl + 0 to fit</p></div>
   <output id="report" aria-live="polite"></output>
   </section>
   <!-- desktop gallery -->
@@ -109,7 +112,6 @@ function sampleScene() {
     folders:{source:folderList("Folder "),destination:folderList("Shoot ")},routes,shoots,ends:[]};
 }
 
-let showPhotos;
 const blankCharts = byId("charts").cloneNode(true);
 const snapshot = byId("snapshot");
 let chart = blankCharts.hidden ? null : mountChart(snapshot ? JSON.parse(snapshot.textContent) : null);
@@ -130,12 +132,12 @@ document.addEventListener("carddesk-scene", ({detail}) => {
 });
 
 // Match the Classic ruler's camera wall-time origin, intervals and subdivisions.
-function rulerScale(start,span,width,first,elapsed) {
+function rulerScale(start,span,width,first) {
   const day=86400, target=span/Math.max(1,Math.floor(width/115));
   const steps=[1,2,5,10,15,30,60,120,300,600,900,1800,3600,7200,10800,21600,43200,
     day,2*day,7*day,14*day,28*day,91*day,365*day];
   const major=steps.find(n=>n>=target)??Math.ceil(target/day)*day;
-  const origin=elapsed?0:Date.UTC(1970,0,5)/1000-first/1000;
+  const origin=Date.UTC(1970,0,5)/1000-first/1000;
   const firstMajor=origin+Math.ceil((start-origin)/major)*major;
   return {major,firstMajor,step:major/span*width,phase:(firstMajor-start)/span*width};
 }
@@ -146,6 +148,7 @@ function mountChart(scene, initialSelection = null) {
   if (!probe) {
     const data=scene||sampleScene(), list=document.createElement("div");
     byId("stage").hidden=true;
+    byId("timelineTools").hidden=true;
     byId("measure").hidden=true;
     byId("keys").hidden=true;
     byId("status").hidden=true;
@@ -624,10 +627,6 @@ function run(gl, scene, initialSelection) {
     const shoot=chosen?.startsWith("shoot-") && shoots[Number(chosen.slice(6))];
     const when=shoot && shoot.times[activeCapture];
     const current=shoot?.files?.[activeCapture];
-    if (byId("previousFile")) {
-      byId("previousFile").disabled=!orderedFiles.length || current===firstFile;
-      byId("nextFile").disabled=!orderedFiles.length || current===lastFile;
-    }
     marker.hidden=!shoot || when===undefined || when<offset || when>offset+span;
     if (!marker.hidden) {
       marker.style.left=(100*(when-offset)/span)+"%";
@@ -684,6 +683,11 @@ function run(gl, scene, initialSelection) {
       heading.className="shoot-heading"; heading.textContent=label;
       content.className="shoot-content"; button.replaceChildren(heading,content);
       button.setAttribute("aria-label",label); button.dataset.name=s.name;
+      if (byId("filmstrip") && s.files?.length) {
+        button.setAttribute("aria-keyshortcuts","F");
+        button.setAttribute("aria-haspopup","dialog");
+        button.setAttribute("aria-description","Double-click or press F to open the filmstrip.");
+      }
       shootButtons.push(button);
     });
     orderedFiles=[];
@@ -699,11 +703,8 @@ function run(gl, scene, initialSelection) {
     change(shoot.key,shoot.key);
     markCapture(); paintSelection(); refreshPhotos();
     (layerRows[fileRows.get(shoot.files[index])]?.button||shootButtons[shoots.indexOf(shoot)]).scrollIntoView({block:"nearest"});
+    if (!mode) magnifyCapture(shoot,index);
     status.textContent=(shoot.names?.[index]||shoot.name)+" · "+captureDate(time);
-  }
-  if (byId("previousFile")) {
-    byId("previousFile").onclick=()=>stepFile(-1);
-    byId("nextFile").onclick=()=>stepFile(1);
   }
   function packShoots(items,scale) {
     const ends=[];
@@ -733,22 +734,18 @@ function run(gl, scene, initialSelection) {
   }
   // Only request images that still have a visible tile, with edge previews first.
   const imageCache=new Map(), photoRatios=new Map(), waiting=new Map(), loading=new Set();
-  const photosToggle=byId("showPhotos");
   let disposed=false, photosFrame=0;
-  if (photosToggle) {
-    photosToggle.checked=showPhotos ?? Boolean(scene?.thumbnails);
-    photosToggle.disabled=!scene?.version;
-    photosToggle.onchange=()=>{showPhotos=photosToggle.checked; refreshPhotos();};
-  }
   function setImage(img,uri) {
     const tile=img.parentElement;
     if (!tile) return;
     if (uri) {
       img.onload=()=>{
-        if (!tile.isConnected) return;
+        if (!tile.isConnected || img.parentElement!==tile) return;
         tile.dataset.ratio=img.naturalWidth/img.naturalHeight;
         photoRatios.set(Number(tile.dataset.file),Number(tile.dataset.ratio));
-        if (tile.classList.contains("focus-photo")) {
+        if (tile.classList.contains("browse-photo")) {
+          if (browseLens?.tile===tile) positionBrowseLens();
+        } else if (tile.classList.contains("focus-photo")) {
           if (focusBand) {focusBand.dirty=true; splitGap();}
         } else positionPhoto(tile,tile.closest(".shoot"));
       };
@@ -804,7 +801,7 @@ function run(gl, scene, initialSelection) {
     shoots.forEach((s,n)=>{
       const button=shootButtons[n], wanted=new Map();
       const rows=splitPlan?.source===s?splitPlan.parts:[splitPlan?.others.get(s)||s];
-      if (photosToggle?.checked && s.photos?.length && !button.hidden &&
+      if (scene?.version && byId("filmstrip") && s.photos?.length && !button.hidden &&
           rows.some(v=>v.row*lanePitch<bottom && v.row*lanePitch+shootTop+shootHeight>top)) {
         const l=Math.max(0,(s.start-offset)*w/span),r=Math.min(w,(s.end-offset)*w/span);
         const slots=Math.max(1,Math.floor((r-l)/82));
@@ -964,27 +961,26 @@ function run(gl, scene, initialSelection) {
     }
     upload(marks,vertices);
   }
-  const axis=byId("times"), foot=byId("tickFoot"), panBar=byId("timeScroll"), elapsed=byId("elapsed");
+  const axis=byId("times"), foot=byId("tickFoot"), panBar=byId("timeScroll");
   let rulerView=null, syncedScroll=0;
   const calendarDay=new Intl.DateTimeFormat(undefined,{timeZone:"UTC",month:"short",day:"numeric",weekday:"short"});
   const calendarYear=new Intl.DateTimeFormat(undefined,{timeZone:"UTC",month:"short",day:"numeric",year:"numeric"});
   const padTime=n=>String(n).padStart(2,"0");
   function paintRuler() {
-    const width=timeline.clientWidth, relative=Boolean(elapsed?.checked);
+    const width=timeline.clientWidth;
     if (!width || !(span>0)) return;
-    if (elapsed) elapsed.disabled=!captures;
     if (!captures || !Number.isFinite(firstTime)) {
       rulerView=null;axis.replaceChildren();foot.firstElementChild.removeAttribute("d");
       panBar.firstElementChild.style.width="100%";panBar.setAttribute("aria-valuenow","0");
       panBar.setAttribute("aria-disabled","true");panBar.removeAttribute("aria-valuetext");return;
     }
-    rulerView=rulerScale(offset,span,width,firstTime,relative);
+    rulerView=rulerScale(offset,span,width,firstTime);
     const {major,phase,step,firstMajor}=rulerView, labels=document.createDocumentFragment();
     let previousDay="",previousRight=0;
     for (let i=0,x=phase;x<=width+.001;x=phase+(++i)*step) {
       const t=firstMajor+i*major,date=new Date(firstTime+t*1000);
-      const day=relative?"+"+Math.floor(t/86400)+"d":(span>=366*86400?calendarYear:calendarDay).format(date);
-      const clock=relative?[Math.floor(t/3600)%24,Math.floor(t/60)%60,t%60]:[date.getUTCHours(),date.getUTCMinutes(),date.getUTCSeconds()];
+      const day=(span>=366*86400?calendarYear:calendarDay).format(date);
+      const clock=[date.getUTCHours(),date.getUTCMinutes(),date.getUTCSeconds()];
       const time=clock.slice(0,major<60?3:2).map(padTime).join(":");
       const label=document.createElement("time"); label.dateTime=date.toISOString();
       label.textContent=major>=86400?day:(day===previousDay?"":day)+"\n"+time;
@@ -1028,7 +1024,6 @@ function run(gl, scene, initialSelection) {
     wheelMotion("pan", (e.deltaX||e.deltaY)*(e.deltaMode===1?16:e.deltaMode===2?timeline.clientWidth:1),
       d=>panTo(offset+d*span/timeline.clientWidth));
   },{passive:false});
-  if (elapsed) elapsed.onchange=()=>{paintRuler();schedule();};
   function timelineLabels() {
     geometryDirty=true;
     shoots.forEach((s,i) => {
@@ -1039,6 +1034,10 @@ function run(gl, scene, initialSelection) {
       b.hidden=!!layerRows.length || right<=left || s.times.at(-1)<dayStart || s.times[0]>dayStart+daySpan;
       b.style.left=100*left+"%"; b.style.width=100*Math.max(0,right-left)+"%";
     });
+    if (browseLens) {
+      if (browseLens.button.hidden) clearBrowseLens();
+      else positionBrowseLens();
+    }
     paintRuler();
     markCapture();
     refreshPhotos();
@@ -1241,6 +1240,73 @@ function run(gl, scene, initialSelection) {
   let transition=0, fitFrame=0;
   const shootFor=key=>shoots.find(s=>s.key===key);
   let lenses=[], focusBand=null, splitUsesPointer=false, lensFrame=0;
+  let browseLens=null;
+  function clearBrowseLens() {
+    if (!browseLens) return;
+    const {button,overlay,svg}=browseLens;
+    browseLens=null; overlay.remove(); svg.remove(); button.classList.remove("hover-lens");
+    button.querySelectorAll(".film-photo:not(.focus-photo)").forEach(photo=>positionPhoto(photo,button));
+  }
+  function positionBrowseLens() {
+    const {tile,button,index,shoot,svg,fill,edge,clientX}=browseLens;
+    const box=button.getBoundingClientRect(), view=timeline.getBoundingClientRect();
+    if (box.bottom<=view.top || box.top>=view.bottom) {clearBrowseLens();return;}
+    const ratio=Number(tile.dataset.ratio)||1.5;
+    const left=Math.max(view.left+2,box.left), right=Math.min(view.right-2,box.right);
+    const w=Math.max(1,Math.min(250,144*ratio,right-left-4)), h=w/ratio;
+    const x=(shoot.times[index]-offset)*timeline.clientWidth/span-button.offsetLeft;
+    const center=Math.max(left+w/2,Math.min(right-w/2,clientX??(box.left+x)));
+    const base=Math.min(box.bottom-10,view.bottom-2), top=Math.min(box.top,base-h-6);
+    const l=center-w/2-5,r=center+w/2+5;
+    const start=Math.max(box.left,l-40),end=Math.min(box.right,r+40);
+    const crest=top+1, shoulder=box.top+1;
+    const stageBox=stage.getBoundingClientRect();
+    svg.setAttribute("viewBox",[stageBox.left,stageBox.top,stageBox.width,stageBox.height].join(" "));
+    // Round the shoulders into the original top edge, following the cursor between captures.
+    const rise=`M ${start} ${shoulder} C ${(start+l)/2} ${shoulder} ${l-8} ${crest} ${l+5} ${crest}`;
+    const fall=`C ${r+8} ${crest} ${(end+r)/2} ${shoulder} ${end} ${shoulder}`;
+    fill.setAttribute("d",`${rise} H ${r-5} ${fall} Z`);
+    edge.setAttribute("d",`${rise} M ${r-5} ${crest} ${fall}`);
+    svg.style.fill=shoot.found?"#ebf0f2":"#d6ebe6";
+    tile.style.left=center+"px"; tile.style.top=(base-h)+"px"; tile.style.width=w+"px"; tile.style.height=h+"px";
+    const local=center-box.left;
+    browseLens.band={button,width:button.clientWidth,first:index,last:index,firstX:local,lastX:local,left:local-w/2,right:local+w/2};
+    button.querySelectorAll(".film-photo:not(.focus-photo)").forEach(photo=>positionPhoto(photo,button));
+  }
+  function magnifyCapture(shoot,index,clientX=null) {
+    if (!byId("filmstrip") || !shoot?.files?.length || layerRows.length) {clearBrowseLens();return;}
+    if (browseLens?.shoot!==shoot) {
+      clearBrowseLens();
+      const button=shootButtons[shoots.indexOf(shoot)], overlay=document.createElement("div");
+      overlay.className="browse-contour"; overlay.setAttribute("aria-hidden","true");
+      const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+      const fill=document.createElementNS(svg.namespaceURI,"path"), edge=document.createElementNS(svg.namespaceURI,"path");
+      fill.setAttribute("stroke","none"); edge.setAttribute("fill","none"); svg.append(fill,edge);
+      const tile=document.createElement("span"); tile.className="film-photo focus-photo open browse-photo";
+      svg.classList.add("browse-crest"); stage.append(svg); overlay.append(tile); document.body.append(overlay); button.classList.add("hover-lens");
+      browseLens={button,shoot,overlay,svg,fill,edge,tile,index:-1};
+    }
+    if (browseLens.index===index && browseLens.clientX===clientX) return;
+    browseLens.clientX=clientX;
+    if (browseLens.index!==index) {
+      const tile=browseLens.tile;
+      browseLens.index=index; tile.replaceChildren(); delete tile.dataset.ratio;
+      tile.dataset.caption=shoot.names[index]; tile.classList.toggle("unavailable",!shoot.photoSet.has(index));
+      if (shoot.photoSet.has(index)) requestImage(tile,shoot,index,true);
+    }
+    positionBrowseLens();
+  }
+  function openFilmstrip(shoot,index,split=false) {
+    if (!byId("filmstrip") || !shoot?.files?.length || mode || committing) return;
+    const origin=shootButtons[shoots.indexOf(shoot)];
+    const preview=browseLens?.shoot===shoot && browseLens.index===index ? browseLens.tile.querySelector("img")?.src : null;
+    clearBrowseLens(); byId("chartTip").hidden=true;
+    document.dispatchEvent(new CustomEvent("carddesk-filmstrip",{detail:{shoot,index,origin,preview,split}}));
+  }
+  timeline.addEventListener("dblclick",e=>{
+    const key=e.target.closest(".shoot")?.dataset.key;
+    if (key && !e.shiftKey && !e.ctrlKey && !e.metaKey) openFilmstrip(shootFor(key),captureAtX(key,e.clientX));
+  });
   function magnification(distance) {
     return 1/(1+(distance/64)**2)**1.5;
   }
@@ -1248,7 +1314,7 @@ function run(gl, scene, initialSelection) {
   function positionPhoto(tile,button) {
     const ratio=Number(tile.dataset.ratio)||1.5;
     let x=Number(tile.dataset.center), h=Math.min(60,80/ratio), w=h*ratio;
-    const band=focusBand?.button===button?focusBand:null;
+    const band=focusBand?.button===button?focusBand:browseLens?.button===button?browseLens.band:null;
     const photo=Number(tile.dataset.photo);
     if (splitPlan?.button===button)
       tile.style.setProperty("--split-row",(splitPlan.parts[partFor(splitPlan,photo)].row-splitPlan.source.row)*lanePitch+"px");
@@ -1890,6 +1956,7 @@ function run(gl, scene, initialSelection) {
     hint();
   }
   function beginEdit(action,key,capture,nextName) {
+    clearBrowseLens();
     finishEditMotion(); removeSplit();
     splitName=nextName;
     if (mode) cancelEdit();
@@ -2028,7 +2095,10 @@ function run(gl, scene, initialSelection) {
     const [src,dst]=side==="source"?[Number(index),opposite]:[opposite,Number(index)];
     return routes.some(r=>r.src===src && r.dst===dst)?"pair-"+src+"-"+dst:key;
   }
-  if (actionsButton) actionsButton.onclick=e=>openActions(timeline,e,true,true);
+  if (actionsButton) {
+    actionsButton.onclick=e=>openActions(timeline,e,true,true);
+    actionsButton.onkeydown=e=>{if (e.key==="ArrowDown") {e.preventDefault();actionsButton.click();}};
+  }
   let scrub=null, scrubClick=null;
   timeline.addEventListener("pointerdown",e=>{
     scrubClick=null;
@@ -2065,15 +2135,20 @@ function run(gl, scene, initialSelection) {
         if (e.clientX<r.left || e.clientX>=r.right || e.clientY<r.top || e.clientY>=r.bottom) return;
         const index=captureAtX(scrub.key,e.clientX);
         if (index!==activeCapture) {activeCapture=index; markCapture(); refreshPhotos();}
+        magnifyCapture(shootFor(scrub.key),index,e.clientX);
         return;
       }
       const key=pointerKey(e,view);
+      if (view===timeline && !mode) {
+        if (key?.startsWith("shoot-") && !layerRows.length) magnifyCapture(shootFor(key),captureAtX(key,e.clientX),e.clientX);
+        else clearBrowseLens();
+      }
       if(mode && view===timeline) targetEdit(key,e); else change(key);
       tip.hidden=true;
       if (mode || !key) return;
       if (key.startsWith("end-")) tip.textContent=description(key);
       else if (key.startsWith("shoot-") && scene) {
-        const shoot=shootFor(key), index=captureAt(key,e), id=shoot.files?.[index];
+        const shoot=shootFor(key), index=browseLens?.shoot===shoot?browseLens.index:captureAt(key,e), id=shoot.files?.[index];
         const path=scene.paths?.[id]||shoot.names?.[index]||shoot.name;
         const target=scene.matches?.[id]||shoot.name;
         const interval=span*6/timeline.clientWidth, time=shoot.times[index];
@@ -2085,7 +2160,7 @@ function run(gl, scene, initialSelection) {
       tip.style.left=Math.max(0,Math.min(innerWidth-tip.offsetWidth,e.clientX+12))+"px";
       tip.style.top=Math.max(0,Math.min(innerHeight-tip.offsetHeight,e.clientY+16))+"px";
     });
-    view.addEventListener("pointerleave",()=>{tip.hidden=true;});
+    view.addEventListener("pointerleave",()=>{tip.hidden=true;if(view===timeline)clearBrowseLens();});
     view.addEventListener("pointerdown",()=>{tip.hidden=true;});
     view.addEventListener("pointerleave",()=>mode ? targetEdit(null) : change(null));
     view.addEventListener("focusin",e=>{
@@ -2094,7 +2169,7 @@ function run(gl, scene, initialSelection) {
       focusedShoot=e.target.classList.contains("shoot") ? shootFor(key).id : -1;
       change(key||null);schedule();
     });
-    view.addEventListener("focusout",()=>{focusedShoot=-1;change(null);schedule();});
+    view.addEventListener("focusout",()=>{focusedShoot=-1;if(view===timeline)clearBrowseLens();change(null);schedule();});
     view.addEventListener("click",e=>{
       if (view===timeline && e.detail && scrubClick && scrubClick.contains(e.target)) {scrubClick=null;return;}
       if (committing) return;
@@ -2146,11 +2221,14 @@ function run(gl, scene, initialSelection) {
     },{passive:false});
     view.addEventListener("keydown",e=>{
       if(e.defaultPrevented)return;
+      if (view===timeline && byId("filmstrip") && !mode && !e.ctrlKey && !e.metaKey && !e.altKey && ["f","s"].includes(e.key.toLowerCase())) {
+        const shoot=shootFor(e.target.closest(".shoot")?.dataset.key || chosen);
+        if (shoot) {e.preventDefault();openFilmstrip(shoot,shoot.key===chosen?activeCapture:0,e.key.toLowerCase()==="s");return;}
+      }
       if (!mode && ["PageUp","PageDown"].includes(e.key)) {
         e.preventDefault();view.scrollTop+=(e.key==="PageDown"?1:-1)*view.clientHeight*.9;return;
       }
       if (committing) {e.preventDefault(); return;}
-      if (elapsed && !elapsed.disabled && e.altKey && e.key.toLowerCase()==="e") {e.preventDefault(); elapsed.click(); return;}
       if (actionsButton && !mode && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key===renameKey) {
         const focused=e.target.dataset.key;
         const key=focused || chosen;
@@ -2541,6 +2619,7 @@ function run(gl, scene, initialSelection) {
     });
   }
   function updateScene(next,selection) {
+    clearBrowseLens();
     const before=!reduced.matches && next?.assignmentsOnly && shoots
       ? (editMotion?.items||splitPlan?.items||shoots).map(s=>({...s})):null;
     const beforePhotos=before && visiblePhotos(),wasPreview=Boolean(splitPlan || mode==="merge");
@@ -2588,10 +2667,12 @@ function run(gl, scene, initialSelection) {
     if (before) {layoutPhotos();settleEdit(before,beforePhotos,wasPreview);}
   }
   updateScene(scene,initialSelection);
+  document.addEventListener("scroll",clearBrowseLens,true);
   const observer = new ResizeObserver(resize);
   observer.observe(stage);
   observer.observe(map);observer.observe(timeline);
   return {update:updateScene, dispose() {
+    clearBrowseLens(); document.removeEventListener("scroll",clearBrowseLens,true);
     stopWheel();
     finishEditMotion();
     document.removeEventListener("click",dismissOutside,true);
