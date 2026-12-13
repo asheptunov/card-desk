@@ -1,5 +1,9 @@
 # Repository guidance
 
+## Desktop test builds
+
+After an interactively testable change, build the Card Desk desktop app from the updated checkout and give the user a clickable link to the runnable desktop artifact. Use the desktop build for hands-on testing because importing requires the desktop app. Reserve standalone Edge previews for automated browser checks.
+
 ## Renderer migration
 
 Treat switching the default renderer or retiring Classic as a separate migration decision.
