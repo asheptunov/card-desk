@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-VERSION = "1.5.2"
+VERSION = "1.6.0"
 REPO = "asheptunov/card-desk"
 DAY = 86400
 
