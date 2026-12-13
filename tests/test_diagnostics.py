@@ -10,6 +10,46 @@ from diagnostics import record_error
 
 
 class DiagnosticTests(unittest.TestCase):
+    def test_new_file_id_requires_stable_matching_reread(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            source = folder / "photo.arw"
+            source.write_bytes(b"photo")
+            stamp = source.stat().st_mtime_ns
+            item = Item(source, 5, stamp, None, "")
+            for scenario in ("matches", "differs", "unstable", "unreadable"):
+                with self.subTest(scenario=scenario):
+                    destination = folder / scenario
+                    destination.mkdir()
+                    target = destination / source.name
+                    cache = Mock()
+
+                    def new_id(*args):
+                        result = publish(*args)
+                        replacement = destination / "replacement"
+                        replacement.write_bytes(b"other" if scenario == "differs" else b"photo")
+                        os.utime(replacement, ns=(stamp, stamp))
+                        replacement.replace(target)
+                        return result
+
+                    def reread(path, *args):
+                        if path == target and scenario == "unreadable":
+                            raise PermissionError("read denied")
+                        sha = digest(path, *args)
+                        if path == target and scenario == "unstable":
+                            os.utime(target, ns=(stamp, stamp - 10_000_000_000))
+                        return sha
+
+                    with patch("card_desk.publish", new_id), patch("card_desk.digest", side_effect=reread) as reads:
+                        if scenario == "matches":
+                            self.assertEqual(copy_verified(item, destination, cache=cache), (digest(source), target, True))
+                            cache.remember_verified.assert_called_with(target, target.stat(), digest(source))
+                        else:
+                            with self.assertRaisesRegex(OSError, "Published file changed"):
+                                copy_verified(item, destination, cache=cache)
+                            self.assertEqual(cache.remember_verified.call_count, 1)
+                        self.assertEqual(reads.call_args.args[0], target)
+
     def test_published_file_report_records_metadata_and_content(self):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)

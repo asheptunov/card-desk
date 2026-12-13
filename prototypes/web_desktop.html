@@ -99,7 +99,10 @@
   .location { display:grid; grid-template-columns:minmax(0,1fr) auto auto 25px; align-items:center; gap:8px }
   #capacity:not(:empty) { display:block; margin-top:12px }
   button.cancel, button.cancel:hover:enabled { border-color:#ac3838 }
-  #workspaceStatus:empty { display:none }
+  #workspaceStatus:empty, #workspaceProgress:has(#workspaceStatus:empty):has(#workspaceRates:empty) { display:none }
+  #workspaceProgress, #transferDetails:not([hidden]) { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:4px 12px; margin:8px 0 }
+  #workspaceStatus, #scanMessage { overflow-wrap:anywhere }
+  .rates { font-variant-numeric:tabular-nums; color:#38545b; white-space:nowrap; font-size:13px }
   .path { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; color:#465c63 }
   button:hover:enabled { border-color:#206586; background-color:#edf5f4 }
   .folder:hover:enabled, .shoot:hover:enabled { background-color:transparent }
@@ -169,8 +172,8 @@
   #hoverStats output:not(:empty) {display:block}
   #hoverStats:has(#hoverControls:empty) {display:none}
   #scanStatsBody {white-space:pre-line; font-variant-numeric:tabular-nums; line-height:1.5}
-  #scanMeter { width:min(100%, 420px) }
-  #scanEta { margin:4px 0 8px; min-height:1.4em; white-space:pre-line }
+  #scanMeter { width:100% }
+  #scanEta { min-height:1.4em; white-space:pre-line }
   #charts { border-top:1px solid #bdcbcc; padding-top:8px }
   #map { height:clamp(170px, 32vh, 440px) }
   #gallery { border-top:1px solid #bdcbcc; margin-top:10px; padding-top:5px }
@@ -202,7 +205,7 @@
     <button id="redo" aria-label="Redo shoot edit" title="Ctrl / ⌘ + Shift + Z to redo" disabled>↷</button>
   </div>
 </div>
-<p id="workspaceStatus" role="status"></p>
+<div id="workspaceProgress"><span id="workspaceStatus" role="status"></span><span class="rates" id="workspaceRates"></span></div>
 <dialog id="importDialog" aria-labelledby="importTitle">
   <div class="dialogTitle"><h2 id="importTitle">Import files</h2><button id="closeImport" class="cross" aria-label="Close import dialog" title="Close"></button></div>
   <div class="importTools"><fieldset id="transfer" disabled aria-label="File action" aria-keyshortcuts="Alt+M" title="Alt + M to choose copy or move">
@@ -224,8 +227,8 @@
   </div>
   <span id="capacity"></span>
   <p id="scanMessage" role="status" aria-label="Scan status" aria-live="polite">Connecting…</p>
-  <progress id="scanMeter" max="100" aria-label="Progress" aria-describedby="scanMessage" hidden></progress>
-  <p id="scanEta" role="status" hidden></p>
+  <progress id="scanMeter" max="100" aria-label="Progress" aria-describedby="scanMessage scanRates" hidden></progress>
+  <div id="transferDetails" hidden><span id="scanEta" role="status"></span><span class="rates" id="scanRates"></span></div>
   <footer>
 
     <button id="settingsButton" disabled aria-label="Settings" title="Ctrl + , to open settings">⚙</button>
@@ -289,7 +292,7 @@
     <h2 id="renameTitle">Rename shoot</h2>
     <label>Shoot name <input id="shootName" maxlength="160" required></label>
     <p id="renameError" role="alert"></p>
-    <footer><button class="cancel" id="cancelRename" type="button">Cancel</button> <button>Rename</button></footer>
+    <footer><button class="cancel" id="cancelRename" type="button">Cancel</button> <button id="applyRename">Rename</button></footer>
   </form>
 </dialog>
 <dialog id="reviewDialog" aria-labelledby="dialogTitle">
@@ -678,10 +681,15 @@ document.addEventListener("carddesk-menu",async ({detail:d})=>{
 });
 const renameDialog=el("renameDialog"), nameField=el("shootName");
 let renameTarget=null;
+nameField.oninput=()=>{
+  const name=nameField.value.replaceAll("\\","/");
+  el("applyRename").textContent=name!==renameTarget.name && renameTarget.existing.includes(name)?"Merge":"Rename";
+};
 document.addEventListener("carddesk-rename",({detail})=>{
   if (!api || busy || version<=0 || renameDialog.open) return;
   renameTarget={...detail,version};
   nameField.value=detail.name;
+  nameField.oninput();
   el("renameError").textContent="";
   renameDialog.showModal(); nameField.focus(); nameField.select();
 });
@@ -865,6 +873,12 @@ el("gallery").ontoggle=()=>{if (selected) showFiles(selected.key,selected.label,
 for (const [id, step] of [["previous",-1], ["next",1]])
   el(id).onclick = () => selected && showFiles(selected.key, selected.label, page+step);
 
+function fileRate(bytes) {
+  if (bytes>=1e9) return (bytes/1e9).toFixed(1)+" GB/s";
+  if (bytes>=1e6) return (bytes/1e6).toFixed(1)+" MB/s";
+  if (bytes>=1000) return (bytes/1000).toFixed(1)+" kB/s";
+  return Math.round(bytes)+" B/s";
+}
 function render(state,preferred=null) {
   if (state.version<version) return;
   if (state.updates_enabled && el("updatesPanel").hidden) {
@@ -940,7 +954,11 @@ function render(state,preferred=null) {
   const message=/^(Ready to scan|Scan folders to review)/.test(state.message)?"":state.message;
   if(el("scanMessage").textContent!==message)el("scanMessage").textContent=message;
   const eta = el("scanEta");
-  eta.hidden = !busy;
+  el("transferDetails").hidden = !busy;
+  const rates=busy && state.rates ? "Read "+fileRate(state.rates[0])+" · Write "+fileRate(state.rates[1]) : "";
+  for (const id of ["scanRates","workspaceRates"]) {
+    if (el(id).textContent!==rates) el(id).textContent=rates;
+  }
   if (eta.textContent !== state.eta) eta.textContent = state.eta;
   const meter = el("scanMeter");
   meter.hidden = !busy;
@@ -960,7 +978,9 @@ function render(state,preferred=null) {
   const selection = preferred || state.remap?.[selected?.key] || null;
   const chartFocus = el("charts").contains(document.activeElement);
   showFiles(null, "");
-  document.dispatchEvent(new CustomEvent("carddesk-scene", {detail:{scene:state.scene, selection, edit:"selection" in state || state.importing || state.import_complete}}));
+  const importRemap=state.importing || state.import_complete ? state.remap : null;
+  document.dispatchEvent(new CustomEvent("carddesk-scene", {detail:{scene:state.scene, selection,
+    edit:"selection" in state || !!importRemap, importRemap}}));
   if (chartFocus || (focusResults && document.activeElement === document.body && (state.scene?.captures || !busy))) {
     const target = selection && el("charts").querySelector('[data-key="'+selection+'"]');
     (target || (state.scene?.captures ? el("map") : el("scan"))).focus({preventScroll:true});
@@ -975,7 +995,8 @@ async function refresh() {
   } catch {
     el("scanStats").hidden = true;
     el("scanMeter").hidden = true;
-    el("scanEta").hidden = true;
+    el("transferDetails").hidden = true;
+    el("workspaceRates").textContent = "";
     el("scanMessage").textContent = "The scan connection was interrupted. Reopen Card Desk to reconnect.";
   }
 }
@@ -1097,7 +1118,7 @@ function updateEject(side,path,button=el(side+"Eject"),extra=null) {
   }
   const available=Boolean(path && check?.path===path && check.available);
   button.disabled=busy || choosing || !available;
-  button.title=available ? (/Mac/.test(navigator.platform)?"Cmd":"Ctrl")+" + E to eject the entire "+side+" drive" :
+  button.title=available ? (/Mac/.test(navigator.platform)?"Cmd":"Ctrl")+" + E to eject the "+side+" drive" :
     "Eject is available for supported external drives.";
 }
 function bindEject(side,eject,extra,focus) {

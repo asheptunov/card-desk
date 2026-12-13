@@ -28,6 +28,10 @@
   .folder-frame { border:1px solid #9aa9ab }
   .folder:hover + .folder-frame,.folder:focus-visible + .folder-frame,.folder[aria-pressed=true] + .folder-frame { border:2px solid #206586 }
   .end-count { text-align:center; font-size:12px; line-height:16px; color:#182d32; text-shadow:0 0 3px white }
+  .route-count { position:absolute; right:1%; max-width:33%; display:flex; pointer-events:none;
+    padding:0 5px; border-radius:3px; color:#182d32; background:#fffffff0; font-size:12px; line-height:16px; white-space:nowrap }
+  .route-count bdi { overflow:hidden; text-overflow:ellipsis; direction:rtl }
+  .route-count span { flex:none; white-space:pre }
   .map-columns { display:flex; justify-content:space-between; color:#465c63; font-size:13px }
   #paneDivider { height:12px; cursor:ns-resize; touch-action:none; display:grid; place-items:center }
   #paneDivider::after { content:""; width:48px; border-top:3px solid #869b9f; border-radius:3px }
@@ -138,7 +142,7 @@ function rebuild(scene,selection,visible) {
 }
 document.addEventListener("carddesk-scene", ({detail}) => {
   if (detail.scene && detail.edit && chart?.update) {
-    chart.update(detail.scene,detail.selection);
+    chart.update(detail.scene,detail.selection,detail.importRemap);
     return;
   }
   rebuild(detail.scene,detail.selection,detail.scene && Object.values(detail.scene.folders).some(list=>list.length));
@@ -407,6 +411,7 @@ function run(gl, scene, initialSelection) {
     in vec4 edges;
     in vec2 band;
     in float item;
+    in float particle;
     uniform float scale,zoom,scroll,height,ease;
     uniform highp sampler2D weights,flowTimes;
     flat out int owner;
@@ -426,7 +431,7 @@ function run(gl, scene, initialSelection) {
         gl_PointSize=1.;
         return;
       }
-      uint seed=uint(gl_VertexID)*8u+uint(gl_InstanceID)*0x9e3779b8u;
+      uint seed=uint(particle)*8u+uint(gl_InstanceID)*0x9e3779b8u;
       float phase=texelFetch(flowTimes,ivec2(route%columns,route/columns),0).r;
       float u=fract(hash(seed)+phase*(.075+.08*hash(seed+1u)));
       float x=mix(.005,.995,u);
@@ -485,9 +490,9 @@ function run(gl, scene, initialSelection) {
     gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,flowWidth,flowHeight,gl.RED,gl.FLOAT,flowTimes);
   }
   gl.bindVertexArray(flowVao);gl.bindBuffer(gl.ARRAY_BUFFER,flowBuffer);
-  for (const [name,size,offset] of [["edges",4,0],["band",2,4],["item",1,6]]) {
+  for (const [name,size,offset] of [["edges",4,0],["band",2,4],["item",1,6],["particle",1,7]]) {
     const attr=gl.getAttribLocation(mapFlow,name);
-    gl.enableVertexAttribArray(attr);gl.vertexAttribPointer(attr,size,gl.FLOAT,false,28,offset*4);
+    gl.enableVertexAttribArray(attr);gl.vertexAttribPointer(attr,size,gl.FLOAT,false,32,offset*4);
   }
   gl.useProgram(program);
   const uniform = name => gl.getUniformLocation(program,name);
@@ -702,6 +707,16 @@ function run(gl, scene, initialSelection) {
         byId("folders").append(f.frame);
         folderButtons.push(f.button);
       });
+    }
+    for (const r of routes) {
+      const label=document.createElement("span"), source=document.createElement("bdi"), count=document.createElement("span");
+      label.className="route-count";
+      label.setAttribute("aria-hidden","true");
+      source.textContent=folders.source[r.src].name;
+      count.textContent=" · "+routeCount(r);
+      label.append(source,count);
+      byId("folders").append(label);
+      r.countLabel=label;
     }
     for (const end of ends) {
       end.countLabel=document.createElement("span");
@@ -921,9 +936,9 @@ function run(gl, scene, initialSelection) {
       const lower=upper.map((y,i)=>y+r.lh+(r.rh-r.lh)*blend[i]);
       const from=src.bands+r.left, to=dst.bands+r.right;
       if (r.kind==="copy") {
-        r.flowPhase=0;r.flowSpeed=idleSpeed;
+        r.flowPhase??=0;r.flowSpeed??=idleSpeed;r.flowSeed??=flow.length/8;
         const count=Math.min(288,Math.ceil(16*Math.sqrt((r.lh+r.rh)/2)));
-        for (let i=0;i<count;i++) flow.push(r.a,r.b,from,to,r.lh,r.rh,r.id);
+        for (let i=0;i<count;i++) flow.push(r.a,r.b,from,to,r.lh,r.rh,r.id,r.flowSeed+i);
       }
       strip(vertices,xs,upper,lower,r.id,r.kind==="copy"?0:3,blend.map(t=>from+(to-from)*t));
     }
@@ -934,13 +949,13 @@ function run(gl, scene, initialSelection) {
     }
     gl.bindBuffer(gl.ARRAY_BUFFER,flowBuffer);
     gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(flow),gl.STATIC_DRAW);
-    flowCount=flow.length/7;
+    flowCount=flow.length/8;
     flowWidth=Math.max(1,Math.min(routes.length,maxTexture));
     flowHeight=Math.max(1,Math.ceil(routes.length/flowWidth));
     flowTimes=new Float32Array(flowWidth*flowHeight);
     gl.activeTexture(gl.TEXTURE4);
     gl.texImage2D(gl.TEXTURE_2D,0,gl.R32F,flowWidth,flowHeight,0,gl.RED,gl.FLOAT,flowTimes);
-    lastFlowFrame=performance.now();
+    if (!lastFlowFrame) lastFlowFrame=performance.now();
     upload(ribbons,vertices);
     positionFolders();
   }
@@ -949,6 +964,8 @@ function run(gl, scene, initialSelection) {
     for (const r of routes) {
       r.a=topOf(folders.source[r.src])+header+r.left*zoomY;
       r.b=topOf(folders.destination[r.dst])+header+r.right*zoomY;
+      r.countLabel.hidden=r.rh*zoomY<20;
+      r.countLabel.style.top=(r.b+r.rh*zoomY/2-8)+"px";
     }
     let bottom=0;
     for (const list of Object.values(folders)) for (const f of list) {
@@ -1124,18 +1141,20 @@ function run(gl, scene, initialSelection) {
     return item=>item.side ? item.side===kind && item.node===n :
       kind==="source" ? item.src===n || !!item.parents?.has(n) : item.dst===n;
   }
+  function routeCount(r) {
+    return r.files.toLocaleString()+(r.kind==="copy"?(scene?.staging==="."?" to move":" to copy"):" already found");
+  }
   function description(key) {
     if (!key) return "Select a folder, ribbon or shoot.";
     const [kind,num]=key.split("-"), n=Number(num);
     if (kind==="pair") {
       const dst=Number(key.split("-")[2]);
       return folders.source[n].name+" → "+folders.destination[dst].name+" · "+
-        routes.filter(r=>r.src===n && r.dst===dst).map(r=>r.files+(r.kind==="copy"?(scene?.staging==="."?" to move":" to copy"):" already found")).join(" · ");
+        routes.filter(r=>r.src===n && r.dst===dst).map(routeCount).join(" · ");
     }
     if (kind==="route") {
       const r=routes[n];
-      return folders.source[r.src].name+" → "+folders.destination[r.dst].name+" · "+r.files+
-        (r.kind==="copy"?(scene?.staging==="."?" to move":" to copy"):" already found");
+      return folders.source[r.src].name+" → "+folders.destination[r.dst].name+" · "+routeCount(r);
     }
     if (kind==="shoot") return shoots[n].name+" · "+plural(shoots[n].times.length,"file");
     if (kind==="end") return ends[n].label;
@@ -1145,7 +1164,7 @@ function run(gl, scene, initialSelection) {
     const t=reduced.matches?1:Math.min(1,Math.max(0,(now-fadeStart)/fadeDuration));
     return t*t*(3-2*t);
   }
-  function change(hover,selection=chosen,refresh=false) {
+  function change(hover,selection=chosen,refresh=false,instant=false) {
     if (!refresh && hover===hovered && selection===chosen) return;
     const switchSelection=refresh || selection!==chosen;
     hovered=hover; chosen=selection;
@@ -1164,7 +1183,7 @@ function run(gl, scene, initialSelection) {
         related.add(folders.source[item.src].id); related.add(folders.destination[item.dst].id);
       }
     }
-    fadeStart=now;
+    fadeStart=instant ? -1000 : now;
     fadeDuration=switchSelection?200:100;
     gl.activeTexture(gl.TEXTURE1);
     gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,texWidth,texHeight,gl.RGBA,gl.UNSIGNED_BYTE,weights);
@@ -1535,7 +1554,8 @@ function run(gl, scene, initialSelection) {
   function rename(key) {
     const s=asShoot(key);
     if (s?.incoming?.length && !mode && picked.size<=1)
-      document.dispatchEvent(new CustomEvent("carddesk-rename",{detail:{name:s.name,key:s.key}}));
+      document.dispatchEvent(new CustomEvent("carddesk-rename",{detail:{name:s.name,key:s.key,
+        existing:scene?.staging==="."?[]:folders.destination.filter(f=>f.existing).map(f=>f.name)}}));
   }
   function paintSelection() {
     pickedDestinations=new Set([...picked].map(k=>shootFor(k).dst));
@@ -2098,7 +2118,8 @@ function run(gl, scene, initialSelection) {
     status.textContent=picked.size>1 ? picked.size+" shoots selected · Alt + M to merge" : description(chosen);
   }
   function allowed() {
-    return editable.filter(s=>picked.has(s.key)===(picked.size>1));
+    return shoots.filter(s=>s.incoming?.length ? picked.has(s.key)===(picked.size>1)
+      : scene?.staging!=="." && s.dst!=null && s.found);
   }
   function targetEdit(key,event) {
     if (committing) return;
@@ -2160,7 +2181,7 @@ function run(gl, scene, initialSelection) {
     }
     if (mode==="merge") {
       pullPoint=lastPointer && {x:lastPointer.clientX,y:lastPointer.clientY};
-      setBubbles(editable.filter(s=>picked.size===1 || picked.has(s.key)));
+      setBubbles([...new Set([s,...allowed()])]);
       animateBubbles(1);
     }
     previewAtPointer();
@@ -2316,7 +2337,7 @@ function run(gl, scene, initialSelection) {
       if(mode && view===timeline) targetEdit(key,e); else change(key);
       tip.hidden=true;
       if (mode || !key) return;
-      if (key.startsWith("end-")) tip.textContent=description(key);
+      if (key.startsWith("end-") || key.startsWith("route-")) tip.textContent=description(key);
       else if (key.startsWith("shoot-") && scene) {
         const shoot=shootFor(key), index=browseLens?.shoot===shoot?browseLens.index:captureAt(key,e), id=shoot.files?.[index];
         const path=scene.paths?.[id]||shoot.names?.[index]||shoot.name;
@@ -2390,6 +2411,7 @@ function run(gl, scene, initialSelection) {
       }
     },{passive:false});
     view.addEventListener("keydown",e=>{
+      tip.hidden=true;
       if(e.defaultPrevented)return;
       if (view===timeline && byId("filmstrip") && !mode && !e.ctrlKey && !e.metaKey && !e.altKey && ["f","s"].includes(e.key.toLowerCase())) {
         const shoot=shootFor(e.target.closest(".shoot")?.dataset.key || chosen);
@@ -2674,6 +2696,7 @@ function run(gl, scene, initialSelection) {
     if (trial || (!reduced.matches && (ease(now)<1 || flowCount>0))) schedule();
   }
   for (const view of [map,timeline]) view.addEventListener("scroll",()=>{
+    byId("chartTip").hidden=true;
     geometryDirty=true;refreshPhotos();
     if (view===timeline && (bubbles.size || streams.size)) paintContours();
     schedule();
@@ -2791,7 +2814,17 @@ function run(gl, scene, initialSelection) {
       if (f===1) finishEditMotion();
     });
   }
-  function updateScene(next,selection) {
+  function updateScene(next,selection,importRemap) {
+    // Route order and particle counts can change as files finish copying.
+    const nextHover=importRemap?.[hovered] ?? null;
+    if (importRemap) for (const r of routes) {
+      const key=importRemap["route-"+r.id];
+      if (r.kind!=="copy" || !key) continue;
+      const updated=next.routes[Number(key.slice(6))];
+      updated.flowPhase=r.flowPhase;
+      updated.flowSpeed=r.flowSpeed;
+      updated.flowSeed=r.flowSeed;
+    }
     clearBrowseLens();
     const before=!reduced.matches && next?.assignmentsOnly && shoots
       ? (editMotion?.items||splitPlan?.items||shoots).map(s=>({...s})):null;
@@ -2835,7 +2868,10 @@ function run(gl, scene, initialSelection) {
     const scroll=timeline.scrollTop, mapScroll=map.scrollTop;
     buildLabels(); updateItemTextures(); buildMap(); updateLayers(false); resize();
     timeline.scrollTop=scroll; map.scrollTop=mapScroll;
-    if (selection) change(null,selection,true);
+    // Rebuilt textures start at full brightness. Apply the current emphasis
+    // before the first import frame instead of replaying a selection fade.
+    if (importRemap) change(nextHover,selection,true,true);
+    else if (selection) change(null,selection,true);
     if (streams.size) {setBubbles([]);paintContours();}
     if (before) {layoutPhotos();settleEdit(before,beforePhotos,wasPreview);}
   }

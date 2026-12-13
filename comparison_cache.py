@@ -89,7 +89,8 @@ class ComparisonCache:
                 # Windows can report different ctimes for stat and fstat.
                 if not os.path.samestat(opened, verified) or signature(path.stat()) != signature(verified):
                     return
-                probe = fingerprint(stream, verified.st_size)
+                advance = (lambda n: self.stats.add(1, "bytes", n)) if self.stats else None
+                probe = fingerprint(stream, verified.st_size, advance)
                 if signature(os.fstat(stream.fileno())) != identity or signature(path.stat()) != signature(verified):
                     return
             with self.lock:

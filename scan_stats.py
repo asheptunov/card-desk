@@ -1,11 +1,11 @@
-"""Opt-in scan diagnostics. Volume activity includes every process on the volume."""
+"""Live file activity and optional scan diagnostics."""
 from contextlib import contextmanager
 import ctypes
 import os
 import re
 import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 
 
 def volume_name(path):
@@ -42,15 +42,39 @@ def amount(value):
         value /= 1024
 
 
-class ScanStats:
-    def __init__(self, source, destination):
-        self.roots = (source, destination)
+class FileActivity:
+    """Logical file bytes, including cached reads. Sample only when the UI polls."""
+    def __init__(self):
         self.rows = [Counter(), Counter()]
         self.lock = threading.Lock()
+        self.started = time.monotonic()
+        self.samples = deque([(self.started, 0, 0)])
+
+    def add(self, side, key, value=1):
+        with self.lock:
+            self.rows[side][key] += value
+
+    def rates(self, now):
+        with self.lock:
+            read = sum(row["bytes"] + row["hashed"] for row in self.rows)
+            written = self.rows[1]["written"]
+            if now - self.samples[-1][0] >= .1:
+                self.samples.append((now, read, written))
+            while len(self.samples)>1 and self.samples[1][0] <= now-2:
+                self.samples.popleft()
+            start, old_read, old_written = self.samples[0]
+            elapsed = max(.25, now-start)
+            return (read-old_read)/elapsed, (written-old_written)/elapsed
+
+
+class ScanStats(FileActivity):
+    def __init__(self, source, destination, *, monitor_volumes=True):
+        super().__init__()
+        self.roots = (source, destination)
+        self.monitor_volumes = monitor_volumes
         self.drives = ()
         self.disk = {}
         self.stop = threading.Event()
-        self.started = time.monotonic()
         self.ended = None
         self.phases = {}
 
@@ -58,12 +82,14 @@ class ScanStats:
         with self.lock:
             self.phases[phase] = time.monotonic()
 
-    def add(self, side, key, value=1):
-        with self.lock:
-            self.rows[side][key] += value
-
     @contextmanager
     def measuring(self):
+        if not self.monitor_volumes:
+            try:
+                yield
+            finally:
+                self.ended = time.monotonic()
+            return
         drives = tuple(volume_name(path) for path in self.roots)
         base = {drive: volume_read_bytes(drive) for drive in dict.fromkeys(drives) if drive}
         with self.lock:

@@ -16,6 +16,15 @@ class EjectError(Exception):
 BUSY = "Close files or apps using this drive, then try again."
 
 
+def windows_shell(script, letter):
+    if not re.fullmatch("[A-Za-z]", letter):
+        raise EjectError("Choose a drive letter.")
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    return subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-STA", "-Command",
+                           script.replace("LETTER", letter)], capture_output=True,
+                          creationflags=subprocess.CREATE_NO_WINDOW, timeout=30)
+
+
 def windows_target(path):
     volume = ctypes.create_unicode_buffer(1024)
     if not ctypes.windll.kernel32.GetVolumePathNameW(str(path), volume, len(volume)):
@@ -34,16 +43,21 @@ $id = (Get-CimInstance Win32_DiskDrive -Filter "Index=$($disk.Number)").PNPDevic
 while ($id -and $id -notlike 'USB\VID_*') {
     $parent = (Get-PnpDeviceProperty -InstanceId $id -KeyName DEVPKEY_Device_Parent).Data
     $children = (Get-PnpDeviceProperty -InstanceId $parent -KeyName DEVPKEY_Device_Children).Data
+    if (@($children).Count -gt 1 -and $children -contains $id) {
+        # Shared reader. Never eject the parent or its other slots.
+        if ($disk.NumberOfPartitions -eq 1 -and
+            [IO.DriveInfo]::new('LETTER:\').DriveType -eq 'Removable') { exit 4 }
+        exit 3
+    }
     if (@($children).Count -ne 1 -or $children[0] -ne $id) { exit 3 }
     $id = $parent
 }
 if (!$id) { exit 3 }
 $id
 """
-    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    result = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-Command",
-                             script.replace("LETTER", letter)], capture_output=True,
-                            creationflags=subprocess.CREATE_NO_WINDOW, timeout=30)
+    result = windows_shell(script, letter)
+    if result.returncode == 4:
+        return Path(volume.value)
     if result.returncode == 2:
         raise EjectError("Choose a folder on an external USB drive.")
     if result.returncode:
@@ -54,8 +68,40 @@ $id
     return instance
 
 
+def windows_eject_media(root):
+    # Explorer dispatches the verb asynchronously. Keep its COM host alive
+    # while the reader processes the request, then verify removal separately.
+    result = windows_shell(r"""
+$ErrorActionPreference = 'Stop'
+$disk = Get-Partition -DriveLetter 'LETTER' | Get-Disk
+if ($disk.BusType -ne 'USB' -or $disk.IsBoot -or $disk.IsSystem -or
+    $disk.NumberOfPartitions -ne 1 -or [IO.DriveInfo]::new('LETTER:\').DriveType -ne 'Removable') { exit 2 }
+Add-Type -AssemblyName System.Windows.Forms
+$shell = New-Object -ComObject Shell.Application
+$drive = $shell.Namespace(17).ParseName('LETTER:\')
+$drive.InvokeVerb('eject')
+for ($i=0; $i -lt 100; $i++) {
+    [System.Windows.Forms.Application]::DoEvents()
+    Start-Sleep -Milliseconds 100
+    if ($i % 5 -eq 4 -and ![IO.DriveInfo]::new('LETTER:\').IsReady) { break }
+}
+""", root.drive[0])
+    if result.returncode:
+        raise EjectError("Use Eject in File Explorer for this card.")
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    for _ in range(8):
+        if not kernel.GetVolumeInformationW(str(root), None, 0, None, None, None, None, 0):
+            if ctypes.get_last_error() in (3, 15, 21):  # path gone, drive gone, no media
+                return
+        time.sleep(.25)
+    raise EjectError(f"Windows hasn’t confirmed removal. In File Explorer, right-click {root.drive} and choose Eject.")
+
+
 def windows_eject(path):
     instance = windows_target(path)
+    if isinstance(instance, Path):
+        windows_eject_media(instance)
+        return f"Safe to remove the card from {instance.drive}"
     cfg = ctypes.windll.cfgmgr32
     node = ctypes.c_ulong()
     if cfg.CM_Locate_DevNodeW(ctypes.byref(node), instance, 0):
@@ -114,7 +160,7 @@ def mac_eject(path):
 def eject_drive(folder):
     path = Path(folder).resolve(strict=True)
     if sys.platform == "win32":
-        windows_eject(path)
+        return windows_eject(path)
     elif sys.platform == "darwin":
         mac_eject(path)
     else:

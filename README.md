@@ -15,6 +15,7 @@ Download the [latest release](https://github.com/asheptunov/card-desk/releases/l
 Use **Cancel scan** or **Cancel import** to stop the current operation. Scan the folders again after cancelling an import.
 
 Each folder row has an **Eject** button for the drive containing that folder. Card Desk enables it for supported external drives while idle. Eject stays disabled for internal disks, including the Windows system drive.
+On Windows, a single-partition removable card in a shared USB reader can be ejected separately. Wait for Card Desk to confirm removal before taking the card out.
 
 Copy mode keeps the originals on the card. Its SQLite history on the library drive remembers confirmed imports, including files later culled. A history match means a file was imported previously. It does not verify the current health or existence of a backup. An interrupted import can be resumed by previewing again. A sudden shutdown may leave a hidden partial file in the staging folder.
 
@@ -32,7 +33,11 @@ Use **+** in **Source** or **Destination** to add a folder. Each row has its own
 
 The settings cog contains recognized media and companion extensions, the free-space reserve and partial import options.
 
-### Search progress during preview
+### Scan and import progress
+
+The Import dialog and workspace show Card Desk’s file reads and writes averaged over the last two seconds. Reads include cached data, checksum checks and verification passes. Folder searches can show zero while listing filenames, and same-drive moves rename files without rewriting their contents. The rates exclude database writes and other apps.
+
+Reading dates, scanning and moving use file counts. Copying and verifying uses bytes for the progress bar and percentage, with the current file number alongside. A large file can take longer than several small ones. Verification must finish before the copy reaches 100%.
 
 Card Desk searches the source and destination at the same time. Each search estimates time left from the space used on that drive and the recent rate of finding file bytes. The source counts files in the selected source folders. The destination counts media and companion bytes in the selected comparison folders. One countdown below the progress bar shows the longer remaining search time. When one search finishes, it follows the remaining drive. Unrelated files on a drive can make its estimate too long, especially when you select a folder on a larger disk. If drive usage is unavailable, the file count still updates.
 

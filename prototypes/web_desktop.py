@@ -10,7 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from card_desk import PhaseETA, SearchTimes, import_capacity, ingest, move_groups, move_targets, scan, shoot_groups
-from scan_stats import ScanStats
+from scan_stats import FileActivity, ScanStats
 from comparison_cache import clear_cache
 from diagnostics import open_local, record_error, report_folder
 from file_browser import IMAGE_TYPES, RAW_TYPES, directory_files, thumbnail
@@ -67,6 +67,7 @@ class ReviewAPI:
         self._importing = False
         self._import_worker = None
         self._stats = None
+        self._activity = None
         self._scan_worker = None
         self._eta = PhaseETA()
         self._search_times = SearchTimes()
@@ -79,6 +80,7 @@ class ReviewAPI:
         self._verified.clear()
         self._moved_paths.clear()
         self._stats = None
+        self._activity = None
         self._version += 1
         self._review = None
         self._remap = {}
@@ -146,6 +148,7 @@ class ReviewAPI:
                           scan_statistics=self._stats.text() if self._stats and self._preferences.scan_statistics and not self._importing else "",
                           updates_enabled=self._updates is not None,
                           percent=self._percent if self._busy else None,
+                          rates=self._activity.rates(now) if self._busy and self._activity else None,
                           eta=(self._search_times.label(now) or self._eta.label(now)) if self._busy else "",
                           undo=bool(self._history.undo), redo=bool(self._history.redo),
                           version=self._version,
@@ -188,14 +191,14 @@ class ReviewAPI:
             self._busy=True
             self._message=f"Ejecting {side} drive…"
         try:
-            eject_drive(folder)
+            confirmation = eject_drive(folder)
         except Exception as error:
             message=f"Couldn’t eject {side}. {error}"
         else:
             with self._lock:
                 self._locations={key:self._preferences.available_path(key) if extra is not None or key!=side else "" for key in self._locations}
                 self._reset()
-            message=f"{side.capitalize()} drive ejected. Safe to unplug."
+            message=confirmation or f"{side.capitalize()} drive ejected. Safe to unplug."
         finally:
             with self._lock:
                 self._busy=False
@@ -372,7 +375,8 @@ class ReviewAPI:
             source, destination = (Path(self._locations[k]) for k in ("source", "destination"))
             destination = Path(self._output_path())
             self._reset()
-            self._stats = ScanStats(source, destination) if self._preferences.scan_statistics else None
+            self._stats = ScanStats(source, destination, monitor_volumes=self._preferences.scan_statistics)
+            self._activity = self._stats
             self._thumbnails = lru_cache(maxsize=128)(_jpeg)
             self._scan_worker=threading.Thread(target=self._scan,args=(source,destination),daemon=True)
             self._scan_worker.start()
@@ -399,6 +403,8 @@ class ReviewAPI:
             self._next_import_refresh = 0
             self._cancel.clear()
             self._message = "Starting import…"
+            self._activity = FileActivity()
+            self._search_times = SearchTimes()
             self._eta = PhaseETA()
             self._percent = None
             self._import_worker = threading.Thread(target=self._import,
@@ -452,10 +458,10 @@ class ReviewAPI:
         try:
             if self._move:
                 count, skipped = move_groups(Path(self._locations["source"]), destination, groups,
-                    self._progress, prefs.layout, self._check_cancel, self._file_verified, prefs.search.sources)
+                    self._progress, prefs.layout, self._check_cancel, self._file_verified, prefs.search.sources,activity=self._activity)
             else:
                 count, skipped = ingest(destination, items, groups, self._progress, prefs.import_what_fits,
-                                    prefs.layout, self._check_cancel, self._file_verified, patterned=True)
+                                    prefs.layout, self._check_cancel, self._file_verified, patterned=True,activity=self._activity)
             message = f"{count:,} {'file' if count == 1 else 'files'} {'moved' if self._move else 'verified'}."
             complete = not skipped
             if skipped:
@@ -587,7 +593,9 @@ class ReviewAPI:
             times = [(review.items[i].when-first).total_seconds() for i in (members[0],members[-1])] if members else []
             node = ("destination",dest) if dest else ("source",display_path(current.path.parent,review.model.root)) if current else None
             return dict(source=bool(members or review.extra_paths.get(key)),destination=dest in review.model.existing,
-                        rename=editable,split=editable and len(group)>1, merge=editable and len(self._groups)>1,
+                        rename=editable,split=editable and len(group)>1,
+                        merge=editable and (len(self._groups)>1 or
+                            (not self._move and any(n != dest for n in review.model.linked_existing))),
                         shoot=review.shoot_by_path[group[0].path] if editable else None,
                         plan=review.keys.get(node) if current else None,times=times,
                         splitName=split_name(dest,review.model.destinations) if editable and len(group)>1 else None)
@@ -668,7 +676,8 @@ class ReviewAPI:
                 if name==dest:
                     return review.keys["destination",dest]
                 if action=="shoot_name":
-                    review.model.check_rename(dest,name)
+                    if self._move or name not in review.model.existing:
+                        review.model.check_rename(dest,name)
                     source = None
                 moved = [i for i in group if source is None or i.path.parent==review.model.root/source]
                 paths = {i.path for i in moved}
@@ -712,11 +721,15 @@ class ReviewAPI:
             names = []
             for key in keys:
                 _,_,_,_,name,_,editable = self._target(version,key,0)
-                if not editable or not key.startswith("shoot-"):
+                existing_target = key == target and not self._move and name in self._review.model.linked_existing
+                if not key.startswith("shoot-") or not (editable or existing_target):
                     raise ValueError("Choose shoots with incoming files.")
                 names.append(name)
             groups = list(self._groups)
             dest = names[keys.index(target)]
+            # A shoot with only verified matches has no incoming group yet.
+            if dest not in self._review.model.incoming:
+                groups.append((dest, []))
             sources = {i for i,(n,_) in enumerate(groups) if n in names and n != dest}
             combine_shoots(groups,next(i for i,(n,_) in enumerate(groups) if n==dest),sources)
             return self._apply(groups,dest,names[0])

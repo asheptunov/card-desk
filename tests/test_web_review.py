@@ -28,7 +28,7 @@ class WebReviewTests(unittest.TestCase):
             reached = Event()
             progress = api._progress
             def pause(label,done,total):
-                if "2 of up to 2" in label:
+                if "File 2 of 2" in label:
                     reached.set()
                     api._cancel.wait(5)
                 progress(label,done,total)
@@ -205,7 +205,7 @@ class WebReviewTests(unittest.TestCase):
         api._groups = groups
         api._review = WebReview(FolderMap(root,items,groups,[],[],existing,"stage"))
         ribbon = api._review.keys[Path("A"),"morning","copy"]
-        for name in ("night","Evening","../Morning"):
+        for name in ("night","../Morning"):
             with self.assertRaises(ValueError):
                 api.edit(0,ribbon,0,"shoot_name",name,0)
         key = api.edit(0,ribbon,0,"shoot_name","Morning",0)
@@ -213,6 +213,42 @@ class WebReviewTests(unittest.TestCase):
         self.assertEqual(dict(api._groups)["Night"],items[2:])
         api.restore(1,False)
         self.assertEqual(api._groups,groups)
+        api.edit(2,ribbon,0,"shoot_name","Evening",0)
+        self.assertEqual(dict(api._groups)["Evening"],items[:2])
+
+    def test_only_incoming_shoot_can_join_an_already_copied_shoot(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            card, library = root/"card", root/"library"
+            (card/"DCIM").mkdir(parents=True)
+            existing = library/"Photos to cull"/"Home"
+            existing.mkdir(parents=True)
+            (card/"DCIM"/"first.jpg").write_bytes(b"verified")
+            (existing/"first.jpg").write_bytes(b"verified")
+            (card/"DCIM"/"next.jpg").write_bytes(b"incoming")
+            (existing/"next.jpg").write_bytes(b"unrelated")
+            api = ReviewAPI(Preferences(str(card),str(library)))
+            with patch("comparison_cache.cache_file",return_value=root/"cache.db"):
+                api._scan(card,library)
+                self.assertEqual(len(api._groups),1)
+                keys = {item.path.name:api._review.shoot_by_path[item.path] for item in api._review.items}
+                source, target = keys["next.jpg"], keys["first.jpg"]
+                version = api._version
+                self.assertTrue(api.actions(version,source,0)["merge"])
+                self.assertFalse(api.actions(version,target,0)["merge"])
+                with self.assertRaises(ValueError):
+                    api.merge(version,[source,target],source)
+                name = existing.relative_to(library).as_posix()
+                api.edit(version,source,0,"shoot_name",name,0)
+                self.assertEqual(api._groups[0][0],name)
+                api.restore(api._version,False)
+                api.apply_edit(api._version,"merge",target,0,[source,target])
+                self.assertEqual(len(api._review.scene["shoots"]),1)
+                self.assertEqual([i.path.name for i in dict(api._groups)[name]],["next.jpg"])
+                api.start_import(api._version)
+                api._import_worker.join(10)
+                self.assertEqual({p.name:p.read_bytes() for p in existing.glob("*.jpg")},
+                                 {"first.jpg":b"verified","next.jpg":b"unrelated","next-2.jpg":b"incoming"})
 
     def test_mixed_shoot_edits_use_incoming_members_and_reset_history(self):
         api = ReviewAPI(Preferences())

@@ -1,5 +1,5 @@
 import plistlib
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -8,6 +8,32 @@ import safe_eject
 
 
 class SafeEjectTests(unittest.TestCase):
+    def test_shared_reader_routes_to_media_only(self):
+        root = Path("F:/")
+        with patch.object(safe_eject,"windows_target",return_value=root), \
+             patch.object(safe_eject,"windows_eject_media") as media, \
+             patch.object(safe_eject.ctypes,"windll",Mock(),create=True) as dll:
+            self.assertIn("card",safe_eject.windows_eject(root/"DCIM"))
+            media.assert_called_once_with(root)
+            dll.cfgmgr32.CM_Request_Device_EjectW.assert_not_called()
+
+    def test_media_removal_requires_confirmation(self):
+        kernel = Mock()
+        with patch.object(safe_eject,"windows_shell",return_value=SimpleNamespace(returncode=0)) as shell, \
+             patch.object(safe_eject.ctypes,"WinDLL",return_value=kernel,create=True), \
+             patch.object(safe_eject.ctypes,"get_last_error",return_value=21,create=True) as error, \
+             patch.object(safe_eject.time,"sleep"):
+            root=PureWindowsPath("F:/")
+            kernel.GetVolumeInformationW.side_effect=[1,0]
+            safe_eject.windows_eject_media(root)
+            self.assertEqual(shell.call_args.args[1],"F")
+            kernel.GetVolumeInformationW.side_effect=None
+            for mounted,code in ((1,21),(0,5)):
+                kernel.GetVolumeInformationW.return_value=mounted
+                error.return_value=code
+                with self.assertRaisesRegex(safe_eject.EjectError,"File Explorer"):
+                    safe_eject.windows_eject_media(root)
+
     @unittest.skipUnless(safe_eject.sys.platform == "win32", "Windows system volume")
     def test_system_folder_never_runs_device_query_or_eject(self):
         with patch.object(safe_eject.subprocess, "run") as run:

@@ -123,6 +123,7 @@ class WebReview:
                 f"{model.found[source]:,} already found · {model.unsupported[source]:,} unsupported"
                 if source not in model.excluded else "Outside scan")
         for n, dest in enumerate(model.destinations):
+            folders["destination"][n]["existing"] = dest in model.existing
             caption = f"{model.existing.get(dest, 0):,} existing · {model.incoming[dest]:,} incoming"
             members = self.members[self.keys["destination", dest]]
             incoming = [self.items[i] for i in members if not self.items[i].match]

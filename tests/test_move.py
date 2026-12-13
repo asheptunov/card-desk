@@ -87,11 +87,16 @@ class MoveTests(unittest.TestCase):
         self.scan()
         progress = self.api._progress
         def cancel(message, done, total):
-            if message.startswith("Moved "):
+            if message.startswith("Moving ") and done:
+                self.assertEqual(message,"Moving 66% (2 of 3 files)")
+                read,written = self.api.state(-1)["rates"]
+                self.assertGreater(read,0)
+                self.assertEqual(written,0)
                 raise CancelledError()
             progress(message, done, total)
         with patch.object(self.api, "_progress", cancel):
             self.assertTrue(self.move()["needs_rescan"])
+        self.assertIsNone(self.api.state(-1)["rates"])
         self.assertEqual([p.name for p in self.source.iterdir()], ["b.jpg"])
         self.scan()
         self.assertEqual(self.move()["message"], "1 file moved.")

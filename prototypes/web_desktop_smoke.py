@@ -98,16 +98,24 @@ def check_installed(api_type, create_window, engine):
                 window.evaluate_js("document.querySelector('#gallery').open=true")
                 until("document.querySelector('#files img')?.naturalWidth>0")
                 def wait_for_cancel(*_, **kwargs):
-                    api._progress("Copying files…", 1, 2)
+                    activity = kwargs["activity"]
+                    activity.add(0,"bytes",8_000_000)
+                    activity.add(1,"written",4_000_000)
+                    api._progress("Copying and verifying 50% · File 1 of 1 · capture.jpg", 1, 2)
                     if not api._cancel.wait(10):
                         raise TimeoutError("Cancel import did not reach the worker")
                     api._check_cancel()
                 with patch.object(module, "ingest", wait_for_cancel):
                     window.evaluate_js("document.querySelector('#openImport').click();document.querySelector('#importButton').click()")
                     until("document.querySelector('#cancelScan').textContent==='Cancel import' && document.querySelector('#scanMeter').value===50")
+                    assert window.evaluate_js("""const rates=document.querySelector('#scanRates');
+                        rates.offsetWidth>0 && rates.textContent===document.querySelector('#workspaceRates').textContent &&
+                        rates.textContent.includes('Read ') && rates.textContent.includes('Write ') &&
+                        document.querySelector('#scanMessage').textContent.includes('50%')""")
                     assert window.evaluate_js("document.activeElement.id==='cancelScan' && getComputedStyle(document.activeElement).borderTopColor==='rgb(172, 56, 56)'")
                     window.evaluate_js("document.querySelector('#cancelScan').click()")
                     until("document.querySelector('#importDialog').open && document.querySelector('#scanMessage').textContent.includes('Import cancelled')")
+                    assert window.evaluate_js("document.querySelector('#transferDetails').hidden && !document.querySelector('#workspaceRates').textContent")
                 window.evaluate_js("document.querySelector('#scan').click()")
                 until("!document.querySelector('#importButton').disabled")
                 window.evaluate_js("document.querySelector('#importButton').click()")
@@ -277,6 +285,16 @@ def run_smoke(api_type, create_window, engine):
                            routes=[dict(src=0,dst=0,kind=kind,files=1,color=color,left=i*32,right=i*32,lh=32,rh=32)
                                    for i,(kind,color) in enumerate((("copy","#177568"),("found","#afb8be"),("copy","#426bb2")))])
                 js(f"window.flowScene={json.dumps(scene)};document.dispatchEvent(new CustomEvent('carddesk-scene',{{detail:{{scene:flowScene}}}}))")
+                until("document.querySelectorAll('.route-count:not([hidden])').length===3")
+                for row,label in enumerate(("1 to copy","1 already found")):
+                    text = js(f"""const m=document.querySelector('#map'),r=m.getBoundingClientRect();
+                        m.dispatchEvent(new PointerEvent('pointermove',{{bubbles:true,
+                            clientX:r.left+m.clientWidth/2,clientY:r.top+45+{row}*32}}));
+                        document.querySelector('#chartTip:not([hidden])')?.textContent""")
+                    assert text == f"source → destination · {label}",text
+                js("document.querySelector('#map').dispatchEvent(new PointerEvent('pointerleave'))")
+                assert js("document.querySelector('#chartTip').hidden")
+                time.sleep(.2)  # Let the hover fade finish before sampling idle pixels.
                 js("""window.readFlow=()=>{
                     const map=document.querySelector('#map'),canvas=document.querySelector('#scene');
                     const gl=canvas.getContext('webgl2'),r=map.getBoundingClientRect(),s=canvas.getBoundingClientRect();
@@ -354,6 +372,34 @@ def run_smoke(api_type, create_window, engine):
                     cleared = phase_ratio(1)
                     print(f"Upper/lower copy travel ratio on hover {hover:.2f}, selection {selected:.2f}, cleared {cleared:.2f}",flush=True)
                 print("Ribbon motion (two copy bands around one found band), full and dim:",bright,dim,flush=True)
+                # Simulate a completed copy band disappearing before the selected
+                # band. The surviving particles and the gray band must not blink.
+                js("""const m=document.querySelector('#map'),r=m.getBoundingClientRect();
+                    m.dispatchEvent(new MouseEvent('click',{detail:1,bubbles:true,clientX:r.left+60,clientY:r.top+109}));
+                    m.dispatchEvent(new PointerEvent('pointerleave'));""")
+                time.sleep(.3)
+                js(f"window.progressScene={json.dumps(scene)}")
+                js("""const next=progressScene,old=flowScene.routes[2];
+                    next.routes=[next.routes[2],next.routes[1]];
+                    const m=document.querySelector('#map'),c=document.querySelector('#scene'),gl=c.getContext('webgl2');
+                    const r=m.getBoundingClientRect(),v=c.getBoundingClientRect();
+                    function gray(){
+                      const p=new Uint8Array(4);
+                      gl.readPixels((r.left+60-v.left)*devicePixelRatio,
+                        c.height-(r.top+77-v.top)*devicePixelRatio,1,1,gl.RGBA,gl.UNSIGNED_BYTE,p);
+                      return p[0];
+                    }
+                    m.dispatchEvent(new Event('scroll'));
+                    requestAnimationFrame(()=>{
+                      const before=gray();
+                      document.dispatchEvent(new CustomEvent('carddesk-scene',{detail:{edit:true,scene:next,
+                        selection:'route-0',importRemap:{'route-2':'route-0','route-1':'route-1'}}}));
+                      const same=['flowPhase','flowSpeed','flowSeed'].every(k=>old[k]===next.routes[0][k]);
+                      requestAnimationFrame(()=>{window.importFrame=[before,gray(),same];});
+                    });""")
+                before,after,same=until("window.importFrame")
+                assert same and before==after and before>180,(before,after,same)
+                print("Import refresh preserved particle motion and gray level",before,flush=True)
                 # Two differently coloured bands cross at the midpoint. Select the
                 # rear band at the left end and sample the front band at the crossing.
                 js("""window.crossScene={...flowScene,routes:[

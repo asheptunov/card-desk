@@ -21,7 +21,6 @@ from datetime import datetime
 from pathlib import Path
 from intake_settings import Layout, display_path, expand_pattern, inside, output_path
 from review import exif_labels
-from scan_stats import ScanStats
 from comparison_cache import ComparisonCache, signature
 
 
@@ -250,6 +249,11 @@ def drive_used(path):
         return 0
 
 
+def file_progress(phase, done, total):
+    noun = "file" if total == 1 else "files"
+    return f"{phase} {done*100//total}% ({done:,} of {total:,} {noun})"
+
+
 def search_status(name, count, size, used):
     files = f"{count:,} {'file' if count == 1 else 'files'} found"
     if not used:
@@ -298,7 +302,7 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
                 labels={}
                 return (*date_taken(p,labels,stats),labels)
         for i,(p,metadata) in enumerate(read_ahead(read_date,files),1):
-            card_status=(f"Reading dates · {(i-1)*100//len(files)}% ({i-1:,} of {len(files):,} files)",i-1,len(files))
+            card_status=(file_progress("Reading dates",i,len(files)),i,len(files))
             if metadata is not None:
                 media_times[p]=media_times[(p.parent,p.stem.lower())]=metadata
         card_status=("File dates read",len(files),len(files))
@@ -431,7 +435,7 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
     early = []
     preview_time = time.monotonic() + 0.25
     for i,(p,item) in enumerate(read_ahead(prepare_item,files),1):
-        scan_status=f"Scanning · {(i-1)*100//len(files)}% ({i-1:,} of {len(files):,} files)"
+        scan_status=file_progress("Scanning",i-1,len(files))
         progress(scan_status,i-1,len(files))
         if item is None:
             ignored.append(str(display_path(p,card)))
@@ -515,7 +519,20 @@ def folder_name(name):
     return name
 
 
-def published_file_error(target, written, verified, expected):
+def checked_read(check, activity, side=1):
+    def advance(n):
+        if activity:
+            activity.add(side, "bytes", n)
+        check()
+    return advance
+
+
+def verify_published(target, written, verified, expected, check, activity=None):
+    same_metadata = (written.st_dev == verified.st_dev and written.st_size == verified.st_size
+                     and written.st_mtime_ns == verified.st_mtime_ns)
+    if same_metadata and written.st_ino == verified.st_ino:
+        return
+
     error = IOError(f"Published file changed: {target}")
     error.add_note("The source and temporary copy matched before publication.")
     for field in ("st_dev", "st_ino", "st_size", "st_mtime_ns"):
@@ -524,16 +541,32 @@ def published_file_error(target, written, verified, expected):
         error.add_note(f"{field}: temporary={before}, published={after}{change}")
     error.add_note(f"Verified SHA-256: {expected}")
     try:
-        observed = digest(target)
+        observed = digest(target, checked_read(check, activity))
     except OSError as read_error:
         error.add_note(f"Published SHA-256 unavailable: {read_error}")
     else:
         result = "matches" if observed == expected else "differs"
         error.add_note(f"Published SHA-256 on reread: {observed} ({result})")
-    return error
+        # On exFAT a rename can assign a new file ID. Trust only a stable reread.
+        if same_metadata and observed == expected:
+            if signature(target.stat()) == signature(verified):
+                return
+            error.add_note("Published file changed during reread.")
+    raise error
 
 
-def copy_verified(item, folder, advance=lambda n:None, submit=None, check=lambda:None, cache=None):
+def copy_verified(item, folder, advance=lambda n:None, submit=None, check=lambda:None, cache=None, activity=None):
+    def copied(n):
+        if activity:
+            activity.add(0, "bytes", n)
+            activity.add(1, "written", n)
+        advance(n)
+
+    def reread(n):
+        if activity:
+            activity.add(1, "bytes", n)
+        advance(n)
+
     source = item.path
     current = source.stat()
     if (current.st_size,current.st_mtime_ns)!=(item.size,item.stamp):
@@ -545,7 +578,7 @@ def copy_verified(item, folder, advance=lambda n:None, submit=None, check=lambda
         hash_worker = submit if item.size >= BLOCK else None
         with os.fdopen(fd,"wb") as dest, source.open("rb") as src:
             opened = os.fstat(src.fileno())
-            expected = hash_stream(src, advance, dest, hash_worker)
+            expected = hash_stream(src, copied, dest, hash_worker)
             if not os.path.samestat(current, opened) or signature(os.fstat(src.fileno())) != signature(opened):
                 raise IOError(f"Source changed during copy: {source}")
             dest.flush()
@@ -554,25 +587,22 @@ def copy_verified(item, folder, advance=lambda n:None, submit=None, check=lambda
         os.utime(pending, ns=(current.st_atime_ns,item.stamp))
         written = pending.stat()
         if (signature(after) != signature(current) or (item.sha and item.sha != expected)
-                or digest(pending,advance,hash_worker)!=expected or signature(pending.stat()) != signature(written)):
+                or digest(pending,reread,hash_worker)!=expected or signature(pending.stat()) != signature(written)):
             raise IOError(f"Verification failed: {source}")
-        target, created, verified = publish(pending,folder,source,expected,item.size,check)
+        target, created, verified = publish(pending,folder,source,expected,item.size,check,activity)
         if cache:
             cache.remember_verified(source, current, expected)
             if created:
-                # Publication can change ctime. Check the same inode and data timestamps.
                 pending.unlink(missing_ok=True)
                 verified = target.stat()
-                if (not os.path.samestat(written, verified) or written.st_size != verified.st_size
-                        or written.st_mtime_ns != verified.st_mtime_ns):
-                    raise published_file_error(target, written, verified, expected)
+                verify_published(target, written, verified, expected, check,activity)
             cache.remember_verified(target, verified, expected)
         return expected,target,created
     finally:
         pending.unlink(missing_ok=True)
 
 
-def publish(pending,folder,source,expected,size,check=lambda:None):
+def publish(pending,folder,source,expected,size,check=lambda:None,activity=None):
     n = 1
     while True:
         check()
@@ -601,7 +631,7 @@ def publish(pending,folder,source,expected,size,check=lambda:None):
         except FileExistsError:
             if target.is_file():
                 existing = target.stat()
-                if (existing.st_size==size and digest(target,lambda _:check())==expected
+                if (existing.st_size==size and digest(target,checked_read(check,activity))==expected
                         and signature(target.stat())==signature(existing)):
                     return target,False,existing
             n += 1
@@ -644,7 +674,7 @@ def families(group, layout=DEFAULT_LAYOUT):
     return result.values()
 
 
-def family_folder(folder,unit,check=lambda:None):
+def family_folder(folder,unit,check=lambda:None,activity=None):
     if len(unit)==1:
         return folder
     # Preserve exact companion filenames when a camera reuses a clip/RAW number.
@@ -657,8 +687,8 @@ def family_folder(folder,unit,check=lambda:None):
             if existing.exists():
                 if not existing.is_file() or existing.stat().st_size!=item.size:
                     break
-                item.sha=item.sha or digest(item.path,lambda _:check())
-                if digest(existing,lambda _:check())!=item.sha:
+                item.sha=item.sha or digest(item.path,checked_read(check,activity,0))
+                if digest(existing,checked_read(check,activity))!=item.sha:
                     break
         else:
             candidate.mkdir(exist_ok=True)
@@ -717,7 +747,7 @@ def move_targets(source, brick, groups, layout, extras=()):
     return targets, units
 
 
-def move_groups(source, brick, groups, progress, layout, check, verified, extras=()):
+def move_groups(source, brick, groups, progress, layout, check, verified, extras=(), activity=None):
     source, brick = source.resolve(), brick.resolve()
     sources = [source, *(Path(p).resolve() for p in extras)]
     for root in sources:
@@ -725,7 +755,7 @@ def move_groups(source, brick, groups, progress, layout, check, verified, extras
     volume = brick.stat().st_dev
     targets, units = move_targets(source, brick, groups, layout, extras)
     count = 0
-    with import_lock(brick), ComparisonCache(check=check) as cache, closing(sqlite3.connect(brick/DB)) as db:
+    with import_lock(brick), ComparisonCache(check=check,stats=activity) as cache, closing(sqlite3.connect(brick/DB)) as db:
         db.execute("pragma synchronous=FULL")
         db.execute("create table if not exists seen (sha text primary key,size integer,path text)")
         if "path" not in {r[1] for r in db.execute("pragma table_info(seen)")}:
@@ -753,7 +783,7 @@ def move_groups(source, brick, groups, progress, layout, check, verified, extras
             prepared = []
             for item in unit:
                 path = item.path
-                progress(f"Preparing move · {path.name}", count, len(targets))
+                progress(f"{file_progress('Moving',count,len(targets))} · {path.name}", count, len(targets))
                 if not any(path.is_relative_to(s) for s in sources) or path.resolve() != path:
                     raise ValueError(f"Source location changed. Scan again: {path}")
                 before = path.stat()
@@ -792,11 +822,11 @@ def move_groups(source, brick, groups, progress, layout, check, verified, extras
                 db.commit()
                 verified(item,sha,location,True)
                 count += 1
-            progress(f"Moved {count:,} of {len(targets):,} files", count, len(targets))
+            progress(file_progress("Moving",count,len(targets)), count, len(targets))
     return count, 0
 
 
-def ingest(brick,items,groups,progress,partial=False,layout=DEFAULT_LAYOUT,check=lambda:None,verified=None, patterned=False):
+def ingest(brick,items,groups,progress,partial=False,layout=DEFAULT_LAYOUT,check=lambda:None,verified=None, patterned=False,activity=None):
     brick = brick.resolve()
     stage = brick if patterned else inside(brick,layout.staging)
     plan = [(output_path(name), group) for name,group in groups]
@@ -804,18 +834,26 @@ def ingest(brick,items,groups,progress,partial=False,layout=DEFAULT_LAYOUT,check
     if needed and needed > available(brick,layout) and not partial:
         raise IOError("There isn’t enough space for every file. Free up space or choose “Import what fits”.")
     with import_lock(brick):
-        return import_plan(brick,stage,plan,items,needed,partial,progress,layout,check,verified,record_matches=not patterned)
+        return import_plan(brick,stage,plan,items,needed,partial,progress,layout,check,verified,record_matches=not patterned,activity=activity)
 
 
-def import_plan(brick,stage,plan,items,needed,partial,progress,layout,check=lambda:None,verified=None,record_matches=True):
+def import_plan(brick,stage,plan,items,needed,partial,progress,layout,check=lambda:None,verified=None,record_matches=True,activity=None):
     stage.mkdir(parents=True,exist_ok=True)
     count = 0
     skipped = 0
     total=sum(len(g) for _,g in plan)
     processed=0
+    def copy_progress(detail):
+        # Publication can require another read. Reserve completion until
+        # the final file has been verified and recorded.
+        work = 2*needed or total-skipped
+        done = min(processed,work-1) if needed else count
+        percent = f" {done*100//work}%" if work else ""
+        progress(f"Copying and verifying{percent} · {detail}",done,work or None)
+
     companions={item.path:unit for unit in families(items,layout) for item in unit}
     progress("Recording existing matches",0,None)
-    with closing(sqlite3.connect(brick/DB)) as db, background_reader() as submit, ComparisonCache() as cache:
+    with closing(sqlite3.connect(brick/DB)) as db, background_reader() as submit, ComparisonCache(stats=activity) as cache:
         db.execute("pragma synchronous=FULL")
         db.execute("create table if not exists seen (sha text primary key,size integer,path text)")
         def remember(sha,item,location):
@@ -834,18 +872,18 @@ def import_plan(brick,stage,plan,items,needed,partial,progress,layout,check=lamb
                         raise IOError(f"Destination free space changed. {count:,} files verified. Cull and preview again.")
                     skipped+=len(unit)
                     needed-=unit_size
-                    progress(f"Copying and verifying · {skipped:,} deferred for space",processed,2*needed)
+                    copy_progress(f"{skipped:,} deferred for space")
                     continue
                 folder.mkdir(parents=True,exist_ok=True)
-                dest=family_folder(folder,companions.get(unit[0].path,unit),check)
+                dest=family_folder(folder,companions.get(unit[0].path,unit),check,activity)
                 for item in unit:
                     def advance(n):
                         nonlocal processed
                         processed+=n
-                        progress(f"Copying and verifying {count+1:,} of up to {total:,} · {item.path.name}",processed,2*needed)
+                        copy_progress(f"File {count+1:,} of {total-skipped:,} · {item.path.name}")
                     advance(0)
                     try:
-                        sha,target,created = copy_verified(item,dest,advance,submit,check,cache)
+                        sha,target,created = copy_verified(item,dest,advance,submit,check,cache,activity)
                     except OSError as error:
                         if error.errno==errno.ENOSPC or getattr(error,"winerror",0) in (39,112):
                             raise IOError(f"Destination ran out of space. {count:,} files verified. Free space and preview again.") from error
@@ -855,6 +893,9 @@ def import_plan(brick,stage,plan,items,needed,partial,progress,layout,check=lamb
                     count += 1
                     if verified:
                         verified(item,sha,target.relative_to(brick),created)
+        if count:
+            work = 2*needed or count
+            progress(file_progress("Copying and verifying",count,count),work,work)
     return count,skipped
 
 

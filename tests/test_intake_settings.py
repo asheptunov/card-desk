@@ -24,7 +24,8 @@ class IntakeTests(unittest.TestCase):
                 items, _ = scan(card, library, progress, layout)
                 items.sort(key=lambda item: item.path.name)
                 def cancel(label, done, total):
-                    if "second.jpg" in label and done == total:
+                    if "second.jpg" in label and done == total-1:
+                        self.assertIn(f"{done*100//total}%",label)
                         raise CancelledError()
                 with self.assertRaises(CancelledError):
                     ingest(library, items, [("Shoot", items)], cancel, layout=layout)
