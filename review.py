@@ -80,7 +80,8 @@ def split_name(name, existing):
     number = 2
     while True:
         suffix = f"-{number}"
-        candidate = name[:160-len(suffix)] + suffix
+        parent, separator, leaf = name.rpartition("/")
+        candidate = parent + separator + leaf[:160-len(suffix)] + suffix
         if candidate.casefold() not in used:
             return candidate
         number += 1

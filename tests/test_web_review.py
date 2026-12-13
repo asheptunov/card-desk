@@ -151,10 +151,7 @@ class WebReviewTests(unittest.TestCase):
                 self.assertEqual(api.state(0)["eta"], "")
                 return [], []
 
-            with patch("prototypes.web_desktop.scan", side_effect=scan_phases), \
-                 patch("prototypes.web_desktop.roots", return_value=[]), \
-                 patch("prototypes.web_desktop.outside_scan", return_value=[]), \
-                 patch("prototypes.web_desktop.folder_list", return_value=[]):
+            with patch("prototypes.web_desktop.scan", side_effect=scan_phases):
                 api._scan(Path("card"), Path("library"))
             state = api.state(0)
             self.assertTrue(state["message"].startswith("No supported captures"), state["message"])

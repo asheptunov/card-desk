@@ -1,4 +1,4 @@
-"""Portable, copy-only camera card intake."""
+"""Camera card intake and same-drive shoot organization."""
 import ctypes
 import errno
 import hashlib
@@ -19,7 +19,7 @@ from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from intake_settings import Layout, inside
+from intake_settings import Layout, display_path, expand_pattern, inside, output_path
 from review import exif_labels
 from scan_stats import ScanStats
 from comparison_cache import ComparisonCache, signature
@@ -109,7 +109,7 @@ def date_taken(path, labels=None, stats=None):
     return datetime.fromtimestamp(path.stat().st_mtime), "file time"
 
 
-def entries(folder, check=lambda:None):
+def entries(folder, check=lambda:None, exclude=(), recursive=True):
     pending=[folder]
     while pending:
         with os.scandir(pending.pop()) as listing:
@@ -118,7 +118,10 @@ def entries(folder, check=lambda:None):
                 if entry.name.startswith(".") or entry.is_symlink():
                     continue
                 if entry.is_dir(follow_symlinks=False):
-                    pending.append(entry.path)
+                    if os.name == "nt" and entry.stat(follow_symlinks=False).st_file_attributes & 4:
+                        continue  # System folders on drive roots include the recycle bin.
+                    if recursive and Path(entry.path) not in exclude and not getattr(os.path, "isjunction", lambda p: False)(entry.path):
+                        pending.append(entry.path)
                 elif entry.is_file(follow_symlinks=False):
                     yield entry
 
@@ -198,17 +201,46 @@ class Item:
     sha: str = ""
     match: str = ""
     labels: dict = None
+    resume_folder: Path = None
+    resume_shoot: str = ""
+    move_signature: str = ""
 
 
-def scan(card, brick, progress, layout=DEFAULT_LAYOUT, existing_counts=None, first_captures=None, check=lambda:None, search_times=None, stats=None):
+def validate_move_roots(card, brick):
+    if card == brick or card in brick.parents:
+        raise ValueError("Choose a destination outside the source folder.")
+    if card.stat().st_dev != brick.stat().st_dev:
+        raise ValueError("Choose a destination on the same drive to move files.")
+
+
+def search_roots(primary, options, recursive):
+    roots = {primary:recursive}
+    for path, deep in options.items():
+        root = Path(path).resolve()
+        roots[root] = roots.get(root,False) or deep
+    for root in roots:
+        if not root.is_dir():
+            raise ValueError(f"Reconnect or remove this folder: {root}")
+    return {r:deep for r,deep in roots.items() if not any(roots.get(p,False) for p in r.parents)}
+
+
+def scan(card, brick, progress, layout=DEFAULT_LAYOUT, existing_counts=None, first_captures=None, check=lambda:None, search_times=None, stats=None, move=False, search=None, comparison_root=None):
     card, brick = card.resolve(), brick.resolve()
-    if card == brick or card in brick.parents or brick in card.parents:
+    if search:
+        for source in (card, *(Path(p).resolve() for p in search.sources)):
+            if move:
+                validate_move_roots(source, brick)
+            if brick.is_relative_to(source):
+                raise ValueError("Choose a primary destination outside every source folder.")
+    elif move:
+        validate_move_roots(card, brick)
+    elif card == brick or card in brick.parents or brick in card.parents:
         raise ValueError("Choose separate source and destination folders that do not contain one another.")
     if not card.is_dir() or not brick.is_dir():
         raise ValueError("Reconnect or choose both source and destination folders.")
     measurements = stats.measuring() if stats else nullcontext()
     with measurements, ComparisonCache(check=check, stats=stats) as cache, background_reader() as submit:
-        return scan_drives(card,brick,progress,submit,cache,layout,existing_counts,first_captures,check,search_times)
+        return scan_drives(card,brick,progress,submit,cache,layout,existing_counts,first_captures,check,search_times,move,search,comparison_root)
 
 
 def drive_used(path):
@@ -227,9 +259,10 @@ def search_status(name, count, size, used):
     return f"Searching {name} · estimated {estimate}% ({files})", percent, 100
 
 
-def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,first_captures=None,check=lambda:None,search_times=None):
+def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,first_captures=None,check=lambda:None,search_times=None,move=False,search=None,comparison_root=None):
     stats = cache.stats
     card_status=("Finding files",0,None)
+    sources = search_roots(card, search.source_options, search.source_recursive) if search else dict.fromkeys([card] if move else roots(card, layout),True)
     def prepare_card():
         nonlocal card_status
         used = drive_used(card)
@@ -239,8 +272,8 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
         last = time.monotonic()
         if search_times:
             search_times.observe("Source", 0, used, last)
-        for root in roots(card, layout):
-            for entry in entries(root,check):
+        for root, recursive in sources.items():
+            for entry in entries(root,check,recursive=recursive):
                 files.append(Path(entry.path))
                 if used:
                     try:
@@ -278,8 +311,11 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
     remembered_paths = {}
     staged_sizes = {}
     ignored = []
-    stage = inside(brick, layout.staging)
-    index_roots = [inside(brick, name) for name in layout.archive] + [stage]
+    stage = brick if move or search else inside(brick, layout.staging)
+    index_roots = search_roots(comparison_root or brick, search.destination_options, search.destination_recursive) if search else (
+        [brick] if move else [inside(brick, name) for name in layout.archive] + [stage])
+    deep_sources = {root for root,deep in sources.items() if deep and (move or search)}
+    shallow_sources = {root for root,deep in sources.items() if not deep}
     used_bytes = drive_used(brick)
     found_bytes = files_found = 0
 
@@ -291,18 +327,22 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
         return now
 
     for root in dict.fromkeys(index_roots):
-        if any(parent in root.parents for parent in index_roots):
+        if not search and any(parent in root.parents for parent in index_roots):
             continue
-        name = root.relative_to(brick)
+        if any(root.is_relative_to(s) for s in deep_sources):
+            continue
+        name = display_path(root,brick)
         last_report = report_search(name)
         if root.is_dir():
-            for entry in entries(root,check):
+            for entry in entries(root,check,deep_sources,index_roots[root] if search else True):
+                if Path(entry.path).parent in shallow_sources:
+                    continue
                 files_found += 1
                 p=Path(entry.path)
                 if existing_counts is not None and p.is_relative_to(stage):
                     relative=p.relative_to(stage)
                     if len(relative.parts)>1:
-                        shoot=relative.parts[0]
+                        shoot=relative.parent.as_posix() if search else relative.parts[0]
                         existing_counts[shoot]=existing_counts.get(shoot,0)+1
                 if p.suffix.lower()[1:] in (*layout.media, *layout.sidecars):
                     size = entry.stat(follow_symlinks=False).st_size
@@ -318,11 +358,16 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
         stats.mark("indexed")
     noun = "file" if files_found == 1 else "files"
     progress(f"Search complete · {files_found:,} {noun} found", 100, 100)
+    pending_moves = {}
     if (brick/DB).exists():
         # A hot journal may need SQLite's normal rollback recovery after a crash.
         mode = "rw" if (brick/(DB+"-journal")).exists() else "ro"
         with closing(sqlite3.connect((brick/DB).as_uri()+"?mode="+mode, uri=True)) as db:
-            if db.execute("select 1 from sqlite_master where type='table' and name='seen'").fetchone():
+            if move and db.execute("select 1 from sqlite_master where name='move_family'").fetchone():
+                column = "shoot" if "shoot" in {r[1] for r in db.execute("pragma table_info(move_family)")} else "NULL"
+                for path,size,stamp,sha,folder,shoot in db.execute(f"select source,size,stamp,sha,folder,{column} from move_family"):
+                    pending_moves[Path(path)] = size, stamp, sha, folder, shoot
+            if not move and db.execute("select 1 from sqlite_master where type='table' and name='seen'").fetchone():
                 columns = {row[1] for row in db.execute("pragma table_info(seen)")}
                 location = "path" if "path" in columns else "NULL"
                 for size, sha, path in db.execute(f"select size,sha,{location} from seen"):
@@ -370,6 +415,16 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
         when,clock,labels = time or (*date_taken(p,stats=stats),{})
         stat = p.stat()
         item = Item(p,stat.st_size,stat.st_mtime_ns,when,clock,labels=labels)
+        if move:
+            item.move_signature = signature(stat)
+        pending = pending_moves.get(p)
+        if pending and pending[:2] == (item.size, item.stamp):
+            folder = Path(pending[3])
+            if (not folder.anchor and folder.parts
+                    and all(folder_name(part) == part for part in folder.parts)
+                    and cache.digest(p) == pending[2]):
+                item.sha, item.resume_folder = pending[2], folder
+                item.resume_shoot = output_path(pending[4] or folder.parts[0])
         if item.size in history or named.get((item.size,p.name.casefold())):
             item.sha = cache.digest(p)
         return item
@@ -379,11 +434,11 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
         scan_status=f"Scanning · {(i-1)*100//len(files)}% ({i-1:,} of {len(files):,} files)"
         progress(scan_status,i-1,len(files))
         if item is None:
-            ignored.append(str(p.relative_to(card)))
+            ignored.append(str(display_path(p,card)))
             continue
         candidates = sizes.get(item.size, [])
         # Size narrows candidates. Only a full content digest establishes a match.
-        if candidates or item.size in history:
+        if not item.resume_folder and (candidates or item.size in history):
             if item.sha and item.sha in history.get(item.size, ()):
                 if stats:
                     stats.add(0, "history")
@@ -392,12 +447,12 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
                 nearby = (p for p in named[item.size,item.path.name.casefold()] if p in staged_sizes)
                 for other in dict.fromkeys(([known] if known else []) + list(nearby)):
                     if matches(item, other):
-                        item.match = str(other.relative_to(brick))
+                        item.match = str(display_path(other,brick))
                         break
             else:
                 for other in named[item.size,p.name.casefold()]:
                     if matches(item,other):
-                        item.match = str(other.relative_to(brick))
+                        item.match = str(display_path(other,brick))
                         break
                 if not item.match and candidates:
                     if item.size not in samples:
@@ -410,7 +465,7 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
                         samples[item.size] = by_prefix
                     for other in samples[item.size].get(sample(p,stats), ()):
                         if matches(item,other):
-                            item.match = str(other.relative_to(brick))
+                            item.match = str(display_path(other,brick))
                             break
         items.append(item)
         # Sidecar decisions can still change during the final family pass.
@@ -423,6 +478,10 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
         stats.mark("done")
     progress(f"Scanning complete ({len(files):,} files)",len(files),len(files))
     for unit in families(items,layout):
+        if move and any(not i.match for i in unit):
+            for i in unit:
+                i.match = ""
+            continue
         if any(not i.match and i.path.suffix.lower()[1:] in layout.media for i in unit):
             for i in unit:
                 if i.path.suffix.lower()[1:] in layout.sidecars:
@@ -430,16 +489,21 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
     return sorted(items,key=lambda x:(x.when,x.path.name)), ignored
 
 
-def shoot_groups(items, destinations):
+def shoot_groups(items, destinations, move_layout=None, pattern=None):
     days = defaultdict(list)
-    for item in items:
-        if not item.match:
-            days[item.when.date().isoformat()].append(item)
-    groups = []
+    result = defaultdict(list)
+    incoming = [item for item in items if not item.match]
+    units = families(incoming, move_layout) if move_layout else ([item] for item in incoming)
+    for unit in units:
+        resumed = next((i.resume_shoot for i in unit if getattr(i, "resume_folder", None)), None)
+        if resumed:
+            result[resumed].extend(unit)
+        else:
+            days[expand_pattern(pattern or "{date}",unit[0].when.date())].extend(unit)
     for day, group in days.items():
-        existing = [name for name in destinations if name == day or name.startswith(day + "-")]
-        groups.append((existing[0] if len(existing) == 1 else day, group))
-    return groups
+        existing = [] if pattern else [name for name in destinations if name == day or name.startswith(day + "-")]
+        result[existing[0] if len(existing) == 1 else day].extend(group)
+    return list(result.items())
 
 
 def folder_name(name):
@@ -543,7 +607,10 @@ def publish(pending,folder,source,expected,size,check=lambda:None):
             n += 1
 
 
-def import_capacity(brick, groups, prefs):
+def import_capacity(brick, groups, prefs, move=False):
+    if move:
+        count = sum(len(group) for _, group in groups)
+        return f"{count:,} to move into shoot folders in {brick}", bool(count)
     needed = sum(item.size for _, group in groups for item in group)
     try:
         free = shutil.disk_usage(brick).free
@@ -619,18 +686,128 @@ def import_lock(brick):
         yield
 
 
-def ingest(brick,items,groups,progress,partial=False,layout=DEFAULT_LAYOUT,check=lambda:None,verified=None):
+def rename_exclusive(source, target):
+    """Rename on one filesystem and refuse to replace any existing path."""
+    if os.name == "nt":
+        os.rename(source, target)
+        return
+    native = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == "darwin":
+        result = native.renamex_np(os.fsencode(source), os.fsencode(target), 4)
+    else:
+        result = native.renameat2(-100, os.fsencode(source), -100, os.fsencode(target), 1)
+    if result:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), str(target))
+
+
+def move_targets(source, brick, groups, layout, extras=()):
+    sources = [source, *(Path(p).resolve() for p in extras)]
+    targets = {}
+    for name, group in groups:
+        folder = inside(brick, output_path(name))
+        if any(s.is_relative_to(folder) or folder.is_relative_to(s) for s in sources):
+            raise ValueError(f"Choose a shoot folder outside the source: {name}")
+        for item in group:
+            targets[item.path] = folder
+    units = list(families([i for _, group in groups for i in group], layout))
+    for unit in units:
+        if len({targets[i.path] for i in unit}) > 1:
+            raise ValueError("Keep companion files in the same shoot before moving.")
+    return targets, units
+
+
+def move_groups(source, brick, groups, progress, layout, check, verified, extras=()):
+    source, brick = source.resolve(), brick.resolve()
+    sources = [source, *(Path(p).resolve() for p in extras)]
+    for root in sources:
+        validate_move_roots(root, brick)
+    volume = brick.stat().st_dev
+    targets, units = move_targets(source, brick, groups, layout, extras)
+    count = 0
+    with import_lock(brick), ComparisonCache(check=check) as cache, closing(sqlite3.connect(brick/DB)) as db:
+        db.execute("pragma synchronous=FULL")
+        db.execute("create table if not exists seen (sha text primary key,size integer,path text)")
+        if "path" not in {r[1] for r in db.execute("pragma table_info(seen)")}:
+            db.execute("alter table seen add column path text")
+        db.execute("create table if not exists move_family (source text primary key,size integer,stamp integer,sha text,folder text)")
+        if "shoot" not in {r[1] for r in db.execute("pragma table_info(move_family)")}:
+            db.execute("alter table move_family add column shoot text")
+        for unit in units:
+            check()
+            shoot = targets[unit[0].path].relative_to(brick).as_posix()
+            folder = inside(brick, shoot)
+            folder.mkdir(parents=True,exist_ok=True)
+            dest = folder
+            resume = next((i.resume_folder for i in unit if i.resume_folder and i.resume_shoot == shoot), None)
+            if resume:
+                dest = inside(brick, resume)
+            number = 1
+            while (dest.exists() and not dest.is_dir()) or any(os.path.lexists(dest/i.path.name) for i in unit):
+                check()
+                number += 1
+                dest = inside(folder, folder_name(f"{unit[0].path.stem}-set-{number}"))
+            dest.mkdir(exist_ok=True)
+            if dest.stat().st_dev != volume:
+                raise ValueError(f"Choose a shoot folder on the source drive: {dest}")
+            prepared = []
+            for item in unit:
+                path = item.path
+                progress(f"Preparing move · {path.name}", count, len(targets))
+                if not any(path.is_relative_to(s) for s in sources) or path.resolve() != path:
+                    raise ValueError(f"Source location changed. Scan again: {path}")
+                before = path.stat()
+                if before.st_dev != volume or signature(before) != item.move_signature:
+                    raise ValueError(f"Source changed or is on another drive. Scan again: {path}")
+                sha = cache.digest(path)
+                if signature(path.stat()) != signature(before) or (item.sha and item.sha != sha):
+                    raise ValueError(f"Source changed. Scan again: {path}")
+                prepared.append((item, dest/path.name, before, sha))
+            check()
+            if len(unit) > 1:
+                db.executemany("insert or replace into move_family values (?,?,?,?,?,?)",
+                               [(str(i.path), i.size, i.stamp, sha, str(dest.relative_to(brick)), shoot) for i,_,_,sha in prepared])
+                db.commit()
+            moved = []
+            try:
+                for item, target, before, sha in prepared:
+                    if signature(item.path.stat()) != signature(before) or target.parent.resolve() != dest:
+                        raise ValueError("A file or folder changed. Scan again.")
+                    rename_exclusive(item.path, target)
+                    moved.append((item, target, before))
+            except Exception:
+                for item, target, before in reversed(moved):
+                    if os.path.samestat(before, target.stat()):
+                        rename_exclusive(target, item.path)
+                raise
+            for item, target, before, sha in prepared:
+                after = target.stat()
+                if not os.path.samestat(before, after) or (after.st_size, after.st_mtime_ns) != (item.size, item.stamp):
+                    raise IOError(f"Moved file changed. Scan again: {target}")
+                cache.remember_verified(target, after, sha)
+                cache.forget_path(item.path)
+                location = target.relative_to(brick)
+                db.execute("INSERT OR REPLACE INTO seen (sha,size,path) VALUES (?,?,?)", (sha,item.size,str(location)))
+                db.execute("DELETE FROM move_family WHERE source=?", (str(item.path),))
+                db.commit()
+                verified(item,sha,location,True)
+                count += 1
+            progress(f"Moved {count:,} of {len(targets):,} files", count, len(targets))
+    return count, 0
+
+
+def ingest(brick,items,groups,progress,partial=False,layout=DEFAULT_LAYOUT,check=lambda:None,verified=None, patterned=False):
     brick = brick.resolve()
-    stage = inside(brick,layout.staging)
-    plan = [(folder_name(name), group) for name,group in groups]
+    stage = brick if patterned else inside(brick,layout.staging)
+    plan = [(output_path(name), group) for name,group in groups]
     needed = sum(item.size for _,group in plan for item in group)
     if needed and needed > available(brick,layout) and not partial:
         raise IOError("There isn’t enough space for every file. Free up space or choose “Import what fits”.")
     with import_lock(brick):
-        return import_plan(brick,stage,plan,items,needed,partial,progress,layout,check,verified)
+        return import_plan(brick,stage,plan,items,needed,partial,progress,layout,check,verified,record_matches=not patterned)
 
 
-def import_plan(brick,stage,plan,items,needed,partial,progress,layout,check=lambda:None,verified=None):
+def import_plan(brick,stage,plan,items,needed,partial,progress,layout,check=lambda:None,verified=None,record_matches=True):
     stage.mkdir(parents=True,exist_ok=True)
     count = 0
     skipped = 0
@@ -645,13 +822,11 @@ def import_plan(brick,stage,plan,items,needed,partial,progress,layout,check=lamb
             db.execute("insert or ignore into seen values (?,?,?)",(sha,item.size,str(location)))
         for item in items:
             check()
-            if item.match:
+            if record_matches and item.match:
                 remember(item.sha,item,item.match)
         db.commit()
         for name,group in plan:
-            folder = stage/name
-            if folder.resolve().parent!=stage.resolve() or stage.is_symlink():
-                raise ValueError("Destination points outside the staging folder.")
+            folder = inside(stage,name)
             for unit in families(group,layout):
                 unit_size=sum(item.size for item in unit)
                 if unit_size > available(brick,layout):
@@ -661,7 +836,7 @@ def import_plan(brick,stage,plan,items,needed,partial,progress,layout,check=lamb
                     needed-=unit_size
                     progress(f"Copying and verifying · {skipped:,} deferred for space",processed,2*needed)
                     continue
-                folder.mkdir(exist_ok=True)
+                folder.mkdir(parents=True,exist_ok=True)
                 dest=family_folder(folder,companions.get(unit[0].path,unit),check)
                 for item in unit:
                     def advance(n):

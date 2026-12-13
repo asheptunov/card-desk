@@ -23,6 +23,8 @@ def windows_target(path):
     if not re.fullmatch(r"[A-Za-z]:\\", volume.value):
         raise EjectError("Choose a folder on a USB drive with its own drive letter.")
     letter = volume.value[0]
+    if volume.value.casefold() == Path(os.environ["SystemRoot"]).anchor.casefold():
+        raise EjectError("Windows uses this drive.")
     # Only the validated drive letter enters the command. Never walk up to a hub.
     script = r"""
 $ErrorActionPreference = 'Stop'
@@ -46,7 +48,10 @@ $id
         raise EjectError("Choose a folder on an external USB drive.")
     if result.returncode:
         raise EjectError("Use Safely Remove Hardware in Windows for this device.")
-    return result.stdout.decode("ascii").strip()
+    instance = result.stdout.decode("ascii").strip()
+    if not instance.upper().startswith("USB\\VID_"):
+        raise EjectError("Use Safely Remove Hardware in Windows for this device.")
+    return instance
 
 
 def windows_eject(path):
@@ -69,7 +74,7 @@ def windows_eject(path):
     raise EjectError(BUSY)
 
 
-def mac_eject(path):
+def mac_target(path):
     mount = path
     while not mount.is_mount():
         mount = mount.parent
@@ -80,6 +85,27 @@ def mac_eject(path):
     disk = plistlib.loads(info.stdout)
     if mount == Path("/") or disk.get("Internal") is not False or disk.get("MountPoint") != str(mount):
         raise EjectError("Choose a folder on an external drive.")
+    return mount
+
+
+def eject_available(folder):
+    if not folder:
+        return False
+    try:
+        path = Path(folder).resolve(strict=True)
+        if sys.platform == "win32":
+            windows_target(path)
+        elif sys.platform == "darwin":
+            mac_target(path)
+        else:
+            return False
+        return True
+    except (EjectError, OSError, ValueError, subprocess.SubprocessError, plistlib.InvalidFileException):
+        return False
+
+
+def mac_eject(path):
+    mount = mac_target(path)
     result = subprocess.run(["/usr/sbin/diskutil", "eject", str(mount)], capture_output=True)
     if result.returncode:
         raise EjectError(f"macOS could not eject the drive. {BUSY}")

@@ -1,6 +1,7 @@
 """Chart geometry and selection membership for the GPU review windows."""
 from collections import Counter, defaultdict
 from datetime import timedelta
+from intake_settings import display_path
 
 from file_browser import IMAGE_TYPES, RAW_TYPES
 from folder_map import FOUND_COLOR, folder_bands, section_identity
@@ -118,7 +119,7 @@ class WebReview:
                     self.extra_paths[self.keys["source",source]].append(path)
                     self.extra_paths[self.keys[source,None,"unsupported"]].append(path)
         for n, source in enumerate(model.sources):
-            folders["source"][n]["caption"] = (f"{sum(model.flows.get(source, {}).values()):,} to copy · "
+            folders["source"][n]["caption"] = (f"{sum(model.flows.get(source, {}).values()):,} to {'move' if model.staging == '.' else 'copy'} · "
                 f"{model.found[source]:,} already found · {model.unsupported[source]:,} unsupported"
                 if source not in model.excluded else "Outside scan")
         for n, dest in enumerate(model.destinations):
@@ -130,7 +131,7 @@ class WebReview:
                             f" · {sum(item.size for item in incoming)/2**30:.2f} GiB planned")
             folders["destination"][n]["caption"] = caption
         self.scene = dict(folders=folders, routes=[r for _, r in routes], ends=ends, shoots=shoots, staging=model.staging,
-                          paths=previous.scene["paths"] if previous else [str(item.path.relative_to(model.root)) for item in self.items],
+                          paths=previous.scene["paths"] if previous else [str(display_path(item.path,model.root)) for item in self.items],
                           matches=previous.scene["matches"] if previous else [str(item.match or "") for item in self.items],
                           metadata=previous.scene["metadata"] if previous else [item.labels or {} for item in self.items],
                           start=first.isoformat() + "Z" if first else None,

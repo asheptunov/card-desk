@@ -4,6 +4,7 @@ import os
 import re
 import tempfile
 from dataclasses import asdict, dataclass, field
+from datetime import date
 from pathlib import Path
 
 from updates import state_dir
@@ -56,6 +57,60 @@ def inside(root, relative):
     return path
 
 
+def display_path(path, root):
+    return path.relative_to(root) if path.is_relative_to(root) else path
+
+
+def output_path(value):
+    value = value.replace("\\", "/")
+    for part in value.split("/"):
+        if (not part or len(part)>160 or part.startswith(".") or part.endswith((" ", "."))
+                or re.search(r'[<>:"|?*\x00-\x1f]', part)
+                or re.match(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)", part, re.I)):
+            raise ValueError("Use folder names separated by / inside the destination.")
+    return value
+
+
+def expand_pattern(pattern, day):
+    tokens = {"{date}":day.isoformat(), "{year}":f"{day.year:04}", "{month}":f"{day.month:02}", "{day}":f"{day.day:02}"}
+    for token, value in tokens.items():
+        pattern = pattern.replace(token, value)
+    if "{" in pattern or "}" in pattern:
+        raise ValueError("Choose a date token from the list.")
+    return output_path(pattern)
+
+
+@dataclass(frozen=True)
+class FolderSearch:
+    sources: tuple = ()
+    destinations: tuple = ()
+    source_recursive: bool = True
+    destination_recursive: bool = True
+    pattern: str = "{date}"
+    output_base: str = ""
+    output_device: str = ""
+    source_options: dict = field(default_factory=dict)
+    destination_options: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        for key in ("sources","destinations"):
+            paths = getattr(self,key)
+            if not isinstance(paths,(list,tuple)) or any(not isinstance(p,str) or not Path(p).is_absolute() for p in paths):
+                raise ValueError("Choose a folder on a connected drive.")
+            object.__setattr__(self,key,tuple(paths))
+        if type(self.source_recursive) is not bool or type(self.destination_recursive) is not bool:
+            raise ValueError("Choose whether to include subfolders.")
+        for side in ("source","destination"):
+            options = getattr(self,side+"_options")
+            flags = {p:options.get(p,getattr(self,side+"_recursive")) for p in getattr(self,side+"s")}
+            if any(type(deep) is not bool for deep in flags.values()):
+                raise ValueError("Choose whether to include subfolders.")
+            object.__setattr__(self,side+"_options",flags)
+        if self.output_base and not Path(self.output_base).is_absolute():
+            raise ValueError("Choose an output folder.")
+        expand_pattern(self.pattern,date.today())
+
+
 @dataclass
 class Preferences:
     source: str = ""
@@ -66,6 +121,7 @@ class Preferences:
     smooth_scrolling: bool = True
     scan_statistics: bool = False
     hover_timing: bool = False
+    search: FolderSearch = field(default_factory=FolderSearch)
 
     def __post_init__(self):
         if type(self.import_what_fits) is not bool:
@@ -95,7 +151,17 @@ class Preferences:
             if not isinstance(data, dict):
                 return cls()
             data.pop("shoot_thumbnails", None)  # Older preference files.
-            return cls(**{**data, "layout": Layout(**data["layout"])})
+            layout = Layout(**data["layout"])
+            search = data.pop("search", None)
+            if search is None:
+                search = {}
+                base = data.get("source")
+                if base and layout.source_dirs != Layout().source_dirs and "." not in layout.source_dirs:
+                    folders = [str(Path(base)/name) for name in layout.source_dirs]
+                    data["source"], search["sources"] = folders[0], folders[1:]
+                if layout.staging != Layout().staging:
+                    search["pattern"] = layout.staging + "/{date}"
+            return cls(**{**data, "layout":layout, "search":FolderSearch(**search)})
         except (OSError, ValueError, TypeError, KeyError):
             return cls()
 

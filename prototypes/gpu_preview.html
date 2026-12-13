@@ -114,17 +114,30 @@ function sampleScene() {
 
 const blankCharts = byId("charts").cloneNode(true);
 const snapshot = byId("snapshot");
-let chart = blankCharts.hidden ? null : mountChart(snapshot ? JSON.parse(snapshot.textContent) : null);
+function emptyReview(charts) {
+  charts.querySelector("#summary").textContent="0 captures · 0 shoots";
+  charts.querySelector("#status").textContent="Scan folders to preview your files.";
+  for(const id of ["measure","keys","scene"]) charts.querySelector("#"+id).hidden=true;
+  charts.querySelector("#layerControls").hidden=false;
+  charts.querySelector("#timelineDay").add(new Option("All dates"));
+  charts.querySelector("#timelineLayer").add(new Option("All shoots"));
+  for(const button of charts.querySelectorAll("button,select")) button.disabled=true;
+  for(const region of charts.querySelectorAll("[tabindex]")) region.tabIndex=-1;
+}
+let chart=null;
+if(blankCharts.hasAttribute("data-workspace")) emptyReview(byId("charts"));
+else if(!blankCharts.hidden) chart=mountChart(snapshot ? JSON.parse(snapshot.textContent) : null);
 function rebuild(scene,selection,visible) {
   chart?.dispose();
   byId("hoverControls")?.replaceChildren();
   const charts=blankCharts.cloneNode(true);
   byId("charts").replaceWith(charts);
-  charts.hidden=!visible;
+  charts.hidden=!visible && !charts.hasAttribute("data-workspace");
+  if(!visible && !charts.hidden) emptyReview(charts);
   chart=visible?mountChart(scene,selection):null;
 }
 document.addEventListener("carddesk-scene", ({detail}) => {
-  if (detail.edit && chart?.update) {
+  if (detail.scene && detail.edit && chart?.update) {
     chart.update(detail.scene,detail.selection);
     return;
   }
@@ -674,7 +687,7 @@ function run(gl, scene, initialSelection) {
   function buildLabels() {
     folderButtons.length=0;
     byId("folders").replaceChildren();
-    byId("destColumn").textContent=scene?.staging?"Destination · "+scene.staging:"Destination folders";
+    byId("destColumn").textContent=scene?.staging && scene.staging!=="."?"Destination · "+scene.staging:"Destination folders";
     for (const [side,list] of Object.entries(folders)) {
       let sum=0;
       list.forEach((f,i)=>{
@@ -1117,12 +1130,12 @@ function run(gl, scene, initialSelection) {
     if (kind==="pair") {
       const dst=Number(key.split("-")[2]);
       return folders.source[n].name+" → "+folders.destination[dst].name+" · "+
-        routes.filter(r=>r.src===n && r.dst===dst).map(r=>r.files+(r.kind==="copy"?" to copy":" already found")).join(" · ");
+        routes.filter(r=>r.src===n && r.dst===dst).map(r=>r.files+(r.kind==="copy"?(scene?.staging==="."?" to move":" to copy"):" already found")).join(" · ");
     }
     if (kind==="route") {
       const r=routes[n];
       return folders.source[r.src].name+" → "+folders.destination[r.dst].name+" · "+r.files+
-        (r.kind==="copy"?" to copy":" already found");
+        (r.kind==="copy"?(scene?.staging==="."?" to move":" to copy"):" already found");
     }
     if (kind==="shoot") return shoots[n].name+" · "+plural(shoots[n].times.length,"file");
     if (kind==="end") return ends[n].label;

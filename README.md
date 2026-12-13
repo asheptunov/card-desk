@@ -9,18 +9,32 @@ Download the [latest release](https://github.com/asheptunov/card-desk/releases/l
 ## Import
 
 1. Open **Import…** and choose **Source** (the card or folder to read) and **Destination** (the library folder to import into). Card Desk remembers both on this computer. If a location is unavailable, reconnect it or choose a replacement.
-2. Choose **Scan folders**, then **Review files**. Name each date group, reuse a staged folder, or split a day into shoots.
-3. Reopen **Import…** and choose **Import files**. New files go under `Photos to cull`. Preview subsequent cards against the same library.
+2. Choose **Scan folders**. A successful scan opens the review automatically. Name each date group, reuse a staged folder, or split a day into shoots.
+3. Reopen **Import…** and choose **Import files**. New files go into date-named folders under the primary destination. Preview subsequent cards against the same library.
 
 Use **Cancel scan** or **Cancel import** to stop the current operation. Scan the folders again after cancelling an import.
 
-Card Desk keeps the originals on the card. Its SQLite history on the library drive remembers confirmed imports, including files later culled. A history match means a file was imported previously. It does not verify the current health or existence of a backup. An interrupted import can be resumed by previewing again. A sudden shutdown may leave a hidden partial file in the staging folder.
+Each folder row has an **Eject** button for the drive containing that folder. Card Desk enables it for supported external drives while idle. Eject stays disabled for internal disks, including the Windows system drive.
 
-In **Settings**, choose which source subfolders to scan (or enter `.` for the whole source), the staging and optional archive folders relative to the destination, recognized media and sidecar extensions, and the free-space reserve. Browse to add source or archive folders one at a time, or choose a single import folder. You can also type relative paths directly, with one source or archive folder per line. The defaults use common camera folders, `Photos to cull` for staging, `Photos` for the archive, and a 1 GiB reserve. An empty destination works too. Enable partial import to take captures that fit and defer the rest. Recognized companion files are planned together. Filename collisions preserve different contents, and date grouping uses file modification time when capture metadata is unavailable.
+Copy mode keeps the originals on the card. Its SQLite history on the library drive remembers confirmed imports, including files later culled. A history match means a file was imported previously. It does not verify the current health or existence of a backup. An interrupted import can be resumed by previewing again. A sudden shutdown may leave a hidden partial file in the staging folder.
+
+### Organize photos on the same drive
+
+In **Import…**, select **Move** in the **Copy / Move** control. For example, select `E:\Pictures\Unsorted` as **Source** and `E:\Pictures` as **Destination**. Choose **Scan folders**, review the date groups and any shoot edits, then reopen **Import…** and choose **Move N files**. A shoot named `Beach` lands in `E:\Pictures\Beach`. Card Desk opens in Copy mode each time.
+
+Move searches the selected source folders for your configured media and companion types. It checks files currently present elsewhere in the destination tree for duplicates. Files marked **Already found** and unsupported files stay in the source. If a companion set is partly new, the set moves together. A filename conflict places the incoming files in a numbered subfolder of the shoot. Moves rename files on the same volume and store their checksums under their new paths. After cancelling, scan again to review the remaining files.
+
+### Search folders and output patterns
+
+Use **+** in **Source** or **Destination** to add a folder. Each row has its own **Include subfolders** checkbox. Destination search folders are checked for existing files.
+
+**Output** shows the full output path. **Choose…** opens the native folder picker and saves the selected starting folder immediately. Click the underlined part of the path to edit the pattern. In the pattern editor, **Use first destination folder** restores the default starting folder when you choose **Apply**. Type folder names, use / for nested folders and insert capture-date tokens with the Date, Year, Month and Day buttons. The default `{date}` produces a folder such as `2026-10-04`. For example, `Photos to cull/{year}/{date}` produces `Photos to cull/2026/2026-10-04`. Review the resulting folders before starting the transfer. When capture metadata is unavailable, Card Desk uses file modification time.
+
+The settings cog contains recognized media and companion extensions, the free-space reserve and partial import options.
 
 ### Search progress during preview
 
-Card Desk searches the source and destination at the same time. Each search estimates time left from the space used on that drive and the recent rate of finding file bytes. The source counts files in the configured camera folders. The destination counts media and sidecar bytes across the archive and staging folders. One countdown below the progress bar shows the longer remaining search time. When one search finishes, it follows the remaining drive. Unrelated files on a drive can make its estimate too long, especially when you select a folder on a larger disk. If drive usage is unavailable, the file count still updates.
+Card Desk searches the source and destination at the same time. Each search estimates time left from the space used on that drive and the recent rate of finding file bytes. The source counts files in the selected source folders. The destination counts media and companion bytes in the selected comparison folders. One countdown below the progress bar shows the longer remaining search time. When one search finishes, it follows the remaining drive. Unrelated files on a drive can make its estimate too long, especially when you select a folder on a larger disk. If drive usage is unavailable, the file count still updates.
 
 ## Review shoots
 
@@ -66,6 +80,6 @@ Run `python run_card_desk.py --check` to exercise the embedded charts, scan a te
 
 For a standalone test build, install `PyInstaller==6.22.3` and `certifi` in the same interpreter, then run `python run_card_desk.py --build`. The launcher builds in a fresh directory under `dist/`, smoke-tests the executable and prints its path.
 
-To measure chart performance with a scan open, enable **Import… → Folder layout and settings… → Show hover timing** and choose **Measure hover**. The [standalone chart](prototypes/gpu_preview.html) also includes a sample dataset.
+To measure chart performance with a scan open, enable **Import… → Settings ⚙ → Show hover timing** and choose **Measure hover**. The [standalone chart](prototypes/gpu_preview.html) also includes a sample dataset.
 
 Set `VERSION` in `updates.py`, commit, tag the commit `vX.Y.Z`, and push the tag. The release workflow builds Windows x64, macOS arm64, and macOS x64, installs each package, smoke-tests the installed app, and publishes all three assets. Creating a new tag from the release page also triggers the tag push. To rebuild a previously tagged version with a newer packaging recipe, use Run workflow and enter its existing version tag. Leave the tag empty in Run workflow to build and test the installed app from the selected branch. This run only uploads test artifacts. Branch pushes and pull requests do not run release CI.

@@ -9,17 +9,17 @@ from dataclasses import asdict, replace
 from functools import lru_cache
 from pathlib import Path
 
-from card_desk import PhaseETA, SearchTimes, folder_name, import_capacity, ingest, roots, scan, shoot_groups
+from card_desk import PhaseETA, SearchTimes, import_capacity, ingest, move_groups, move_targets, scan, shoot_groups
 from scan_stats import ScanStats
 from comparison_cache import clear_cache
 from diagnostics import open_local, record_error, report_folder
 from file_browser import IMAGE_TYPES, RAW_TYPES, directory_files, thumbnail
 from folder_map import FolderMap
-from intake_settings import Layout, Preferences, device, inside
-from safe_eject import eject_drive
+from intake_settings import Preferences, device, display_path, inside, output_path
+from safe_eject import eject_available, eject_drive
 from updates import UpdateSession
 from prototypes.web_review import WebReview
-from review import PlanHistory, combine_shoots, split_name, folder_list, merge_groups, outside_scan
+from review import PlanHistory, combine_shoots, split_name, merge_groups
 
 
 def _jpeg(path, size, stamp, bounds=(256,160)):
@@ -42,6 +42,8 @@ class ReviewAPI:
         self._locations = {k: preferences.available_path(k) for k in ("source", "destination")}
         self._updates = updates
         self._restart_requested = False
+        self._move = False
+        self._moved_paths = {}
         self._layout = preferences.layout
         self._lock = threading.RLock()
         self._decoders = threading.BoundedSemaphore(2)
@@ -75,6 +77,7 @@ class ReviewAPI:
         self._import_complete = False
         self._needs_rescan = False
         self._verified.clear()
+        self._moved_paths.clear()
         self._stats = None
         self._version += 1
         self._review = None
@@ -84,16 +87,40 @@ class ReviewAPI:
         self._history = PlanHistory()
         self._groups = []
 
-    def choose(self, side):
+    def set_move(self, enabled):
+        with self._lock:
+            if self._busy or type(enabled) is not bool or enabled == self._move:
+                return
+            self._move = enabled
+            self._reset()
+            self._message = "Scan folders to review the move." if enabled else "Ready to scan."
+
+    def choose(self, side, previous=None):
         import webview
         with self._lock:
             if side not in self._locations or self._busy:
                 return
-            directory = self._locations[side]
+            search = self._preferences.search
+            if previous is not None and previous not in getattr(search,side+"s"):
+                raise ValueError("Choose a current folder row.")
+            directory = previous or self._locations[side]
         choice = self._window.create_file_dialog(webview.FileDialog.FOLDER, directory=directory)
         if choice:
             with self._lock:
                 if not self._busy:
+                    paths = list(getattr(search,side+"s"))
+                    path = Path(choice[0])
+                    if any(Path(p)==path for p in paths if p!=previous) or (previous and Path(self._locations[side])==path):
+                        raise ValueError("This folder is already selected.")
+                    if previous:
+                        if self._preferences.search != search:
+                            raise ValueError("The folders changed. Try again.")
+                        flags = dict(getattr(search,side+"_options"))
+                        flags[str(path)] = flags.pop(previous)
+                        paths[paths.index(previous)] = str(path)
+                        updated = replace(search,**{side+"s":paths,side+"_options":flags})
+                        self._save_search(updated)
+                        return
                     changes = {side: choice[0]}
                     if side == "destination":
                         changes["destination_device"] = device(choice[0])
@@ -112,9 +139,9 @@ class ReviewAPI:
             if self._verified and now >= self._next_import_refresh:
                 self._show_verified()
                 self._next_import_refresh = time.monotonic() + 0.5
-            result = dict(locations=self._locations.copy(), busy=self._busy, cancelling=self._cancel.is_set(), message=self._message,
+            result = dict(locations=self._locations.copy(), output=self._output_path(), scanned=bool(self._review and not self._busy), search=asdict(self._preferences.search), busy=self._busy, cancelling=self._cancel.is_set(), message=self._message,
                           importing=self._importing, import_complete=self._import_complete, needs_rescan=self._needs_rescan,
-                          capacity="", can_import=False,
+                          capacity="", can_import=False, move=self._move, planned=sum(len(g) for _,g in self._groups),
                           smooth_scrolling=self._preferences.smooth_scrolling, hover_timing=self._preferences.hover_timing,
                           scan_statistics=self._stats.text() if self._stats and self._preferences.scan_statistics and not self._importing else "",
                           updates_enabled=self._updates is not None,
@@ -125,18 +152,36 @@ class ReviewAPI:
                           can_scan=bool(self._preferences.source and self._preferences.destination))
             if not self._busy and not self._needs_rescan and not self._import_complete and self._review and self._review.items:
                 result["capacity"], result["can_import"] = import_capacity(
-                    self._locations["destination"], self._groups, self._preferences)
+                    self._output_path(), self._groups, self._preferences, self._move)
             if seen != self._version:
                 result.update(scene=dict(self._review.scene,version=self._version) if self._review else None, remap=self._remap)
             return result
 
-    def eject(self, side):
+    def _row_path(self, side, extra):
+        if extra is None:
+            path = self._preferences.available_path(side)
+            return path if path == self._locations[side] else ""
+        if extra not in getattr(self._preferences.search,side+"s"):
+            raise ValueError("Choose a current folder row.")
+        return extra if Path(extra).is_dir() else ""
+
+    def can_eject(self, side, extra=None):
+        with self._lock:
+            if side not in self._locations:
+                return False
+            folder = self._row_path(side,extra)
+            if not folder:
+                return False
+        return eject_available(folder)
+
+    def eject(self, side, extra=None):
         with self._lock:
             if self._busy or side not in self._locations:
                 raise ValueError("Wait for the current operation to finish.")
-            folder=self._locations[side]
-            if not folder or self._preferences.available_path(side)!=folder:
-                self._locations[side]=""
+            folder=self._row_path(side,extra)
+            if not folder:
+                if extra is None:
+                    self._locations[side]=""
                 self._reset()
                 self._message=f"Reconnect or choose the {side} drive."
                 return
@@ -148,7 +193,7 @@ class ReviewAPI:
             message=f"Couldn’t eject {side}. {error}"
         else:
             with self._lock:
-                self._locations={key:self._preferences.available_path(key) if key!=side else "" for key in self._locations}
+                self._locations={key:self._preferences.available_path(key) if extra is not None or key!=side else "" for key in self._locations}
                 self._reset()
             message=f"{side.capitalize()} drive ejected. Safe to unplug."
         finally:
@@ -206,35 +251,92 @@ class ReviewAPI:
             if self._busy or self._review is None or version != self._version:
                 raise ValueError("Scan folders to see the details.")
             model = self._review.model
-            lines = [f"{item.when}  {item.clock}  {item.path.relative_to(model.root)}  ·  {item.match or 'New'}"
+            lines = [f"{item.when}  {item.clock}  {display_path(item.path,model.root)}  ·  {item.match or 'New'}"
                      for item in model.items]
-            lines.extend(f"Unhandled · {p.relative_to(model.root)}" for rows in model.rows.values()
+            lines.extend(f"Unhandled · {display_path(p,model.root)}" for rows in model.rows.values()
                          for p, status in rows if status == "Unsupported file type")
             return "\n".join(lines) or "No files found."
 
-    def browse_setting(self, key):
+    def _save_search(self, search):
+        candidate = replace(self._preferences,search=search)
+        if search.output_base and not candidate.destination:
+            candidate = replace(candidate,destination=search.output_base,destination_device=search.output_device)
+        candidate.save()
+        self._preferences = candidate
+        self._locations["destination"] = candidate.available_path("destination")
+        self._reset()
+        self._message = "Ready to scan."
+
+    def choose_output(self):
         import webview
-        if key not in ("source_dirs", "staging", "archive"):
-            raise ValueError("Choose a folder setting.")
-        side = "source" if key == "source_dirs" else "destination"
-        root = self._preferences.available_path(side)
-        if not root:
-            raise ValueError(f"Choose or reconnect the {side} folder before browsing.")
-        choice = self._window.create_file_dialog(webview.FileDialog.FOLDER, directory=root)
+        with self._lock:
+            if self._busy:
+                return
+            folder = self._output_path()
+            search = self._preferences.search
+        choice = self._window.create_file_dialog(webview.FileDialog.FOLDER,directory=folder)
         if not choice:
-            return None
-        path, base = Path(choice[0]).resolve(), Path(root).resolve()
-        if not path.is_relative_to(base) or (path == base and key != "source_dirs"):
-            raise ValueError(f"Choose a folder inside the {side} folder.")
-        relative = path.relative_to(base).as_posix()
-        replace(self._layout, **{key: relative if key == "staging" else (relative,)})
-        return relative
+            return
+        with self._lock:
+            if self._busy or self._preferences.search != search or self._output_path()!=folder:
+                raise ValueError("The folder choices changed. Try again.")
+            base = Path(choice[0])
+            pattern = search.pattern
+            parts = pattern.replace("\\","/").split("/")
+            token = next((i for i,part in enumerate(parts) if "{" in part),0)
+            if folder and token and base == Path(folder).joinpath(*parts[:token]):
+                pattern = "/".join(parts[token:])
+            if folder and base == Path(folder) and pattern == search.pattern:
+                return
+            self.change_search("output",dict(base=str(base),pattern=pattern))
+
+    def _output_path(self):
+        return self._preferences.search.output_base or self._locations["destination"]
+
+    def change_search(self, field, value=None):
+        with self._lock:
+            if self._busy or field not in ("sources","destinations","source_recursive","destination_recursive","source_options","destination_options","output","pattern"):
+                raise ValueError("Finish the current operation first.")
+            search = self._preferences.search
+        if field in ("sources","destinations"):
+            paths = list(getattr(search,field))
+            if value is None:
+                import webview
+                side = field[:-1]
+                choice = self._window.create_file_dialog(webview.FileDialog.FOLDER, directory=self._locations[side])
+                if not choice:
+                    return
+                path = Path(choice[0]).resolve()
+                if path == Path(self._locations[side]).resolve() or path in map(Path,paths):
+                    raise ValueError("This folder is already selected.")
+                paths.append(str(path))
+            else:
+                paths.remove(value)
+            value = paths
+        with self._lock:
+            if self._busy or self._preferences.search != search:
+                raise ValueError("The folder choices changed. Try again.")
+            if field=="output":
+                base = value["base"]
+                if base and (not Path(base).is_absolute() or not Path(base).is_dir()):
+                    raise ValueError("Choose an available output folder.")
+                updated = replace(search,output_base=base,pattern=value["pattern"],output_device=device(base) if base else "")
+            elif field.endswith("_options"):
+                path,deep = value
+                options = dict(getattr(search,field))
+                if path not in options:
+                    raise ValueError("Choose a current folder row.")
+                options[path] = deep
+                updated = replace(search,**{field:options})
+            else:
+                updated = replace(search,**{field:value})
+            self._save_search(updated)
 
     def save_settings(self, values, partial, smooth, scan_statistics=None, hover_timing=None):
         with self._lock:
             if self._busy:
                 raise ValueError("Wait for the current operation to finish.")
-            layout = Layout(**values)
+            layout = replace(self._layout, **values)
             prefs = replace(self._preferences, layout=layout, import_what_fits=partial,
                             scan_statistics=self._preferences.scan_statistics if scan_statistics is None else scan_statistics,
                             hover_timing=self._preferences.hover_timing if hover_timing is None else hover_timing,
@@ -249,6 +351,9 @@ class ReviewAPI:
     def _locations_ready(self):
         self._locations = {key: self._preferences.available_path(key) for key in self._locations}
         missing = [key for key, path in self._locations.items() if not path]
+        base = self._preferences.search.output_base
+        if base and (not Path(base).is_dir() or (self._preferences.search.output_device and device(base)!=self._preferences.search.output_device)):
+            missing.append("output")
         if missing:
             self._reset()
             self._message = "Reconnect or choose the " + " and ".join(missing) + " folder."
@@ -265,6 +370,7 @@ class ReviewAPI:
             self._percent = None
             self._message = "Finding files…"
             source, destination = (Path(self._locations[k]) for k in ("source", "destination"))
+            destination = Path(self._output_path())
             self._reset()
             self._stats = ScanStats(source, destination) if self._preferences.scan_statistics else None
             self._thumbnails = lru_cache(maxsize=128)(_jpeg)
@@ -283,8 +389,9 @@ class ReviewAPI:
                 raise ValueError("Scan the folders again before importing.")
             if not self._locations_ready():
                 return
-            destination = Path(self._locations["destination"])
-            capacity, enabled = import_capacity(destination, self._groups, self._preferences)
+            destination = Path(self._output_path())
+            self._check_outputs(destination,self._groups)
+            capacity, enabled = import_capacity(destination, self._groups, self._preferences, self._move)
             if not enabled:
                 self._message = capacity
                 return
@@ -320,8 +427,10 @@ class ReviewAPI:
         model = previous.model
         existing = model.existing.copy()
         for item, sha, location, created in self._verified:
+            if self._move:
+                self._moved_paths[item.path] = Path(self._output_path())/location
             item.sha, item.match = sha, str(location)
-            name = location.relative_to(model.staging).parts[0]
+            name = model.target[item.path]
             existing[name] = max(1, existing.get(name, 0) + int(created))
         self._verified.clear()
         groups = []
@@ -341,9 +450,13 @@ class ReviewAPI:
     def _import(self, destination, items, groups, prefs):
         complete = False
         try:
-            count, skipped = ingest(destination, items, groups, self._progress, prefs.import_what_fits,
-                                    prefs.layout, self._check_cancel, self._file_verified)
-            message = f"{count:,} {'file' if count == 1 else 'files'} verified."
+            if self._move:
+                count, skipped = move_groups(Path(self._locations["source"]), destination, groups,
+                    self._progress, prefs.layout, self._check_cancel, self._file_verified, prefs.search.sources)
+            else:
+                count, skipped = ingest(destination, items, groups, self._progress, prefs.import_what_fits,
+                                    prefs.layout, self._check_cancel, self._file_verified, patterned=True)
+            message = f"{count:,} {'file' if count == 1 else 'files'} {'moved' if self._move else 'verified'}."
             complete = not skipped
             if skipped:
                 message += f" {skipped:,} skipped for lack of space. Free space and scan again."
@@ -368,7 +481,7 @@ class ReviewAPI:
             worker = self._import_worker
         confirm=confirm or self._window.create_confirmation_dialog
         if not confirm("Stop import and close?",
-                "Completed copies stay on the destination. Scan the card again to resume. Stop and close?"):
+                "Completed files stay in the destination. Scan the source again to resume. Stop and close?"):
             return False
         self._cancel.set()
         self._closed.set()
@@ -384,9 +497,12 @@ class ReviewAPI:
         def publish(items, ignored, excluded, names):
             check()
             existing = {name: counts.get(name, 0) for name in names}
-            groups = shoot_groups(items, existing)
+            groups = shoot_groups(items, existing, self._layout if self._move else None, self._preferences.search.pattern)
+            sources = [source, *(Path(p).resolve() for p in self._preferences.search.sources)]
+            groups = [(name+"-shoot" if any(s == destination/name for s in sources) else name, group)
+                      for name, group in groups]
             model = FolderMap(source, items, groups, ignored, excluded,
-                              existing, self._layout.staging)
+                              existing, "." if self._move else "")
             review = WebReview(model)
             with self._lock:
                 check()
@@ -401,12 +517,10 @@ class ReviewAPI:
             # The scanner inventories the destination before delivering its first captures.
             def first(items):
                 publish(items, [], [], counts)
-            items, ignored = scan(source, destination, progress, self._layout, counts, first, check=check, search_times=self._search_times, stats=self._stats)
-            excluded = outside_scan(source, roots(source, self._layout))
-            names = folder_list(inside(destination, self._layout.staging))
-            publish(items, ignored, excluded, names)
+            items, ignored = scan(source, destination, progress, self._layout, counts, first, check=check, search_times=self._search_times, stats=self._stats, move=self._move, search=self._preferences.search, comparison_root=Path(self._locations["destination"]).resolve())
+            publish(items, ignored, [], counts)
             found = sum(bool(i.match) for i in items)
-            message = (f"Scan complete · {len(items)-found:,} to copy · {found:,} already found"
+            message = (f"Scan complete · {len(items)-found:,} to {'move' if self._move else 'copy'} · {found:,} already found"
                        if items else "No supported captures found in the configured source folders.")
             if ignored:
                 message += f" · {len(ignored):,} unsupported"
@@ -471,7 +585,7 @@ class ReviewAPI:
             review,members,current,source,dest,group,editable = self._target(version,key,capture)
             first = review.items[0].when if members else None
             times = [(review.items[i].when-first).total_seconds() for i in (members[0],members[-1])] if members else []
-            node = ("destination",dest) if dest else ("source",current.path.parent.relative_to(review.model.root)) if current else None
+            node = ("destination",dest) if dest else ("source",display_path(current.path.parent,review.model.root)) if current else None
             return dict(source=bool(members or review.extra_paths.get(key)),destination=dest in review.model.existing,
                         rename=editable,split=editable and len(group)>1, merge=editable and len(self._groups)>1,
                         shoot=review.shoot_by_path[group[0].path] if editable else None,
@@ -488,7 +602,7 @@ class ReviewAPI:
             self._dialog_rows = []
             folder = None
             if action == "destination" and dest in review.model.existing:
-                folder = inside(inside(Path(self._locations["destination"]),self._layout.staging),dest)
+                folder = inside(inside(Path(self._output_path()),review.model.staging),dest)
                 title = dest
             elif action == "source":
                 title = "Source files"
@@ -509,13 +623,14 @@ class ReviewAPI:
                 raise ValueError("The preview changed. Select the files again.")
             self._dialog_rows = rows
         return dict(token=token,title=title,name=dest,choices=choices,selected=selected,
-                    rows=[dict(name=str(p.relative_to(folder or review.model.root)),status=status) for p,status in rows])
+                    rows=[dict(name=str(display_path(p,folder or review.model.root)),status=status) for p,status in rows])
 
     def dialog_photo(self,version,token,index):
         with self._lock:
             if version!=self._version or token!=self._dialog_id or type(index) is not int or not 0<=index<len(self._dialog_rows):
                 return None
             path = self._dialog_rows[index][0]
+            path = self._moved_paths.get(path, path)
         with self._decoders:
             try:
                 stat = path.stat()
@@ -529,6 +644,7 @@ class ReviewAPI:
                     or type(index) is not int or not 0 <= index < len(self._dialog_rows)):
                 raise ValueError("Select a file again.")
             path = self._dialog_rows[index][0]
+            path = self._moved_paths.get(path, path)
             if not path.is_file():
                 raise ValueError("The selected file is no longer available.")
             open_local(path)
@@ -540,7 +656,7 @@ class ReviewAPI:
                 raise ValueError("Choose a shoot with incoming files.")
             if action=="split" and name is None:
                 name = split_name(dest,review.model.destinations)
-            name = folder_name(name)
+            name = output_path(name)
             if action=="split":
                 if type(boundary) is not int or not 0<boundary<len(group) or name==dest:
                     raise ValueError("Choose a file after the first and a different folder name.")
@@ -565,7 +681,20 @@ class ReviewAPI:
             merge_groups(groups,i+bool(keep),name)
             return self._apply(groups,name,dest)
 
+    def _check_outputs(self, destination, groups):
+        destination = destination.resolve()
+        protected = [Path(self._locations["source"]).resolve(), *(Path(p).resolve() for p in self._preferences.search.sources)]
+        protected.extend(p for p in map(Path,self._preferences.search.destinations) if not destination.is_relative_to(p))
+        for name,_ in groups:
+            target = inside(destination, output_path(name))
+            if any(target.is_relative_to(p) or p.is_relative_to(target) for p in protected):
+                raise ValueError(f"Choose a shoot outside the search folders: {name}")
+
     def _apply(self,groups,name,previous,record=True):
+        if self._locations["destination"]:
+            self._check_outputs(Path(self._output_path()),groups)
+        if self._move:
+            move_targets(self._review.model.root, Path(self._output_path()).resolve(), groups, self._layout, self._preferences.search.sources)
         model = self._review.model.with_groups(groups)
         updated = WebReview(model,previous=self._review)
         if record:
@@ -630,10 +759,11 @@ class ReviewAPI:
                         or not 0 <= index < len(self._review.items)):
                     return None
                 item = self._review.items[index]
+                path = self._moved_paths.get(item.path, item.path)
                 decode = self._thumbnails
             if large:
-                return decode(item.path, item.size, item.stamp, (1280, 800))
-            return decode(item.path, item.size, item.stamp)
+                return decode(path, item.size, item.stamp, (1280, 800))
+            return decode(path, item.size, item.stamp)
 
 
 def desktop_page():
@@ -641,7 +771,7 @@ def desktop_page():
     chart = (folder / "gpu_preview.html").read_text(encoding="utf-8")
     shell = (folder / "web_desktop.html").read_text(encoding="utf-8")
     controls, gallery = shell.split("<!-- gallery -->")
-    chart = chart.replace('<section id="charts">', '<section id="charts" hidden>')
+    chart = chart.replace('<section id="charts">', '<section id="charts" data-workspace>')
     chart = chart.replace("<h1>Import preview</h1>", "")
     chart = chart.replace('<span class="help">Shift + wheel to pan</span>', '')
     chart = chart.replace('Ctrl + 0 to fit</p>', 'Ctrl + 0 to fit · Shift + wheel to pan · F to open filmstrip · S to split</p>')
@@ -656,9 +786,9 @@ def create_window(api):
     window = webview.create_window("Card Desk", html=desktop_page(),
                                    width=1280, height=880, min_size=(640, 480),
                                    background_color="#f6f8f8", text_select=True)
-    window.expose(api.settings, api.save_settings, api.browse_setting, api.start_import, api.eject, api.update_state,
+    window.expose(api.settings, api.save_settings, api.change_search, api.start_import, api.can_eject, api.eject, api.update_state,
                   api.clear_checksums, api.open_reports, api.scan_details, api.open_dialog_file,
-                  api.choose, api.state, api.start_scan, api.cancel_scan, api.files, api.photo,
+                  api.choose, api.choose_output, api.set_move, api.state, api.start_scan, api.cancel_scan, api.files, api.photo,
                   api.actions, api.dialog, api.dialog_photo, api.apply_edit)
     api._window = window
     def finish_restart(event, key, value):

@@ -59,8 +59,44 @@
   #importDialog { width:min(36rem,92vw); max-height:88vh; overflow:auto; border:1px solid #9aa9ab; border-radius:8px; padding:20px; color:inherit }
   dialog::backdrop { background:#172e3545 }
   #locations { display:grid; gap:8px; margin:16px 0 }
-  .location { display:grid; grid-template-columns:8rem minmax(0,1fr) auto; align-items:center; gap:8px }
-  .location button:first-child { text-align:left }
+  .importTools { display:flex; align-items:center; gap:8px }
+  #settingsButton { margin-right:auto; width:30px; height:30px; padding:0; box-sizing:border-box; display:grid; place-items:center; font-size:19px; line-height:1 }
+  #importDialog footer { align-items:center }
+  button.cross { box-sizing:border-box; width:25px; height:25px; padding:0; display:inline-grid; place-items:center }
+  button.cross::before,button.cross::after { content:""; grid-area:1/1; width:12px; border-top:1.6px solid currentColor; transform:rotate(45deg) }
+  button.cross::after { transform:rotate(-45deg) }
+  .sectionInfo { display:inline-grid; place-items:center; vertical-align:middle; width:19px; height:19px; margin:0 2px; padding:0; border-radius:50%; color:#294c4a; font:bold 13px/1 Georgia,serif }
+  .sectionTip { margin:2px 0 8px; color:#41565a; font-size:13px }
+  #modeInfo { position:relative }
+  #modeInfo summary { display:grid; place-items:center; width:22px; height:22px; border:1px solid #899b9a; border-radius:50%; color:#294c4a; font:bold 15px Georgia,serif; cursor:pointer; list-style:none }
+  #modeInfo summary::-webkit-details-marker { display:none }
+  #modeInfo p { position:absolute; z-index:3; left:-7rem; top:100%; width:min(22rem,75vw); padding:10px; margin:5px 0; background:white; border:1px solid #9eaeac; border-radius:7px; box-shadow:0 3px 12px #0002 }
+  #locations fieldset { min-width:0; margin:0; border:1px solid #b7c4c2; border-radius:7px; padding:7px 10px 9px }
+  #locations legend { font-weight:650; padding:0 4px }
+  #patternButton { padding:0 2px; border:0; background:transparent; color:#155e56; font:inherit; text-decoration:underline; text-underline-offset:3px; overflow-wrap:anywhere }
+  #outputChoose { flex:none }
+  #patternDialog input { width:100%; box-sizing:border-box; margin:6px 0 }
+  #patternDialog output { display:block; margin:8px 0; overflow-wrap:anywhere }
+  #transfer { display:inline-flex; margin:0; padding:3px; gap:2px; border:1px solid #88999a; border-radius:999px; background:#eef2f1 }
+  #transfer label { position:relative; cursor:pointer }
+  #transfer input { position:absolute; opacity:0; inset:0; width:100%; height:100%; margin:0; cursor:inherit }
+  #transfer span { display:block; border-radius:999px; padding:5px 19px; font-weight:600 }
+  #transfer input:checked + span { background:#176b60; color:white }
+  #transfer input:focus-visible + span { outline:2px solid #164f9a; outline-offset:2px }
+  #transfer:disabled { opacity:.55 }
+  @media (forced-colors:active) { #transfer input:checked + span { outline:2px solid Highlight; outline-offset:-2px } }
+  .dialogTitle,.outputRow {display:flex; align-items:center; justify-content:space-between; gap:8px}
+  .dialogTitle h2 {margin:0}
+  .addRow {min-width:26px; padding:2px 6px; line-height:1; font-size:18px}
+  .addRow {margin-left:4px}
+  .importTools {margin-top:6px}
+  .rowPath {min-width:0; display:grid; gap:2px}
+  .rowPath label {font-size:12px; color:#41565a}
+  .location + .location,#locations fieldset > div + div > .location:first-child {border-top:1px solid #d8dfde; padding-top:5px; margin-top:5px}
+  #capacity:empty {display:none}
+  #scanMessage:empty {position:absolute; width:1px; height:1px; margin:0; overflow:hidden; clip-path:inset(50%)}
+  #patternBase,#outputPath {white-space:normal; overflow-wrap:anywhere}
+  .location { display:grid; grid-template-columns:minmax(0,1fr) auto auto 25px; align-items:center; gap:8px }
   #capacity:not(:empty) { display:block; margin-top:12px }
   button.cancel, button.cancel:hover:enabled { border-color:#ac3838 }
   #workspaceStatus:empty { display:none }
@@ -160,31 +196,54 @@
 </style>
 <div id="ribbon" role="group" aria-label="Workspace actions">
   <button id="openImport" aria-haspopup="dialog" aria-keyshortcuts="Alt+I" title="Alt + I to open import" disabled>Import…</button>
+  <button id="detailsButton" disabled title="Alt + L to show scan details">Scan details</button>
   <div role="group" aria-label="Shoot edit history">
     <button id="undo" aria-label="Undo shoot edit" title="Ctrl / ⌘ + Z to undo" disabled>↶</button>
     <button id="redo" aria-label="Redo shoot edit" title="Ctrl / ⌘ + Shift + Z to redo" disabled>↷</button>
   </div>
 </div>
-<p id="workspaceStatus" role="status">Open Import to scan a card.</p>
+<p id="workspaceStatus" role="status"></p>
 <dialog id="importDialog" aria-labelledby="importTitle">
-  <h2 id="importTitle">Import files</h2>
-  <div id="locations">
-    <div class="location"><button id="source" disabled title="Alt + S to choose the source" aria-describedby="sourcePath">Source…</button><span class="path" id="sourcePath">Choose a folder</span><button id="sourceEject" disabled>Eject source</button></div>
-    <div class="location"><button id="destination" disabled title="Alt + D to choose the destination" aria-describedby="destinationPath">Destination…</button><span class="path" id="destinationPath">Choose a folder</span><button id="destinationEject" disabled>Eject destination</button></div>
+  <div class="dialogTitle"><h2 id="importTitle">Import files</h2><button id="closeImport" class="cross" aria-label="Close import dialog" title="Close"></button></div>
+  <div class="importTools"><fieldset id="transfer" disabled aria-label="File action" aria-keyshortcuts="Alt+M" title="Alt + M to choose copy or move">
+    <label><input id="copyMode" type="radio" name="transferMode" checked><span>Copy</span></label>
+    <label><input id="moveMode" type="radio" name="transferMode"><span>Move</span></label>
+  </fieldset>
+  <details id="modeInfo"><summary aria-label="About the selected file action" title="About the selected file action">i</summary><p id="modeHelp"></p></details>
   </div>
-  <button id="settingsButton" disabled title="Ctrl + , to open settings">Folder layout and settings…</button>
-  <button id="detailsButton" disabled title="Alt + L to show scan details">Scan details…</button>
+  <div id="locations">
+    <fieldset><legend>Source <button class="sectionInfo" title="About Source" aria-label="About Source" aria-expanded="false" aria-controls="sourceTip">i</button> <button id="sourceAdd" class="addRow" aria-label="Add source folder" title="Alt + Shift + S to add a source folder">+</button></legend><p class="sectionTip" id="sourceTip" hidden>Files in these folders are considered for copying or moving. Enable Include subfolders on a row to search inside it.</p>
+      <div class="location"><div class="rowPath"><span class="path" id="sourcePath">Choose a folder</span><label><input type="checkbox" id="sourceRecursive" checked> Include subfolders</label></div><button id="source" autofocus disabled aria-label="Choose primary source" aria-describedby="sourcePath">Choose…</button><button id="sourceEject" aria-label="Eject source drive" disabled>Eject</button><span></span></div>
+      <div id="sourceExtras"></div>
+    </fieldset>
+    <fieldset><legend>Destination <button class="sectionInfo" title="About Destination" aria-label="About Destination" aria-expanded="false" aria-controls="destinationTip">i</button> <button id="destinationAdd" class="addRow" aria-label="Add comparison folder" title="Alt + Shift + D to add a comparison folder">+</button></legend><p class="sectionTip" id="destinationTip" hidden>Card Desk searches these folders for files you already have. The first folder is also the default output location.</p>
+      <div class="location"><div class="rowPath"><span class="path" id="destinationPath">Choose a folder</span><label><input type="checkbox" id="destinationRecursive" checked> Include subfolders</label></div><button id="destination"  disabled aria-label="Choose primary destination" aria-describedby="destinationPath">Choose…</button><button id="destinationEject" aria-label="Eject destination drive" disabled>Eject</button><span></span></div>
+      <div id="destinationExtras"></div>
+    </fieldset>
+    <fieldset><legend>Output <button class="sectionInfo" title="About Output" aria-label="About Output" aria-expanded="false" aria-controls="outputTip">i</button></legend><p class="sectionTip" id="outputTip" hidden>Reviewed files go here. Choose sets the starting folder. Select the underlined pattern to change how shoot folders are named.</p><div class="outputRow"><span class="path" id="outputPath"><span id="outputBasePath"></span><button id="patternButton" aria-label="Edit folder pattern" aria-haspopup="dialog" title="Alt + P to edit the folder pattern">{date}</button></span><button id="outputChoose" title="Choose a starting folder">Choose…</button></div></fieldset>
+  </div>
   <span id="capacity"></span>
-  <p id="scanMessage" role="status">Connecting…</p>
+  <p id="scanMessage" role="status" aria-label="Scan status" aria-live="polite">Connecting…</p>
   <progress id="scanMeter" max="100" aria-label="Progress" aria-describedby="scanMessage" hidden></progress>
   <p id="scanEta" role="status" hidden></p>
   <footer>
-    <button id="closeImport" title="Esc to return to the workspace">Close</button>
+
+    <button id="settingsButton" disabled aria-label="Settings" title="Ctrl + , to open settings">⚙</button>
     <button id="scan" disabled title="Ctrl + Enter to scan both folders">Scan folders</button>
     <button class="cancel" id="cancelScan" hidden aria-keyshortcuts="Escape" title="Esc to cancel scan">Cancel scan</button>
     <button id="importButton" disabled title="Alt + I to import the reviewed files" aria-describedby="capacity">Import files</button>
   </footer>
 </dialog>
+<dialog id="patternDialog" aria-labelledby="patternTitle"><form id="patternForm">
+  <h2 id="patternTitle">Folder pattern</h2>
+  <span>Starting folder</span><div class="path" id="patternBase"></div>
+  <button type="button" id="followDestination">Use first destination folder</button>
+  <label>Folder pattern<input id="folderPattern" required autocomplete="off" aria-describedby="patternHint patternExample"></label>
+  <div id="patternTokens" role="group" aria-label="Insert date token"><button type="button" value="{date}">Date</button> <button type="button" value="{year}">Year</button> <button type="button" value="{month}">Month</button> <button type="button" value="{day}">Day</button></div>
+  <p id="patternHint">Use / for subfolders. Tokens use the capture date.</p><output id="patternExample"></output>
+  <p id="patternError" role="alert"></p>
+  <footer><button id="patternCancel" class="cancel" type="button">Cancel</button><button>Apply</button></footer>
+</form></dialog>
 <dialog id="detailsDialog" aria-labelledby="detailsTitle">
   <h2 id="detailsTitle">Scan details</h2>
   <pre id="detailsText" tabindex="0"></pre>
@@ -193,12 +252,6 @@
 <dialog id="settingsDialog" aria-labelledby="settingsTitle">
   <form id="settingsForm">
     <h2 id="settingsTitle">Settings</h2>
-    <label>Source subfolders (one per line, . for the entire source)<textarea name="source_dirs" required></textarea></label>
-    <button type="button" data-browse="source_dirs">Add source subfolder…</button>
-    <label>Import folder<input name="staging" required></label>
-    <button type="button" data-browse="staging">Choose import folder…</button>
-    <label>Archive folders (one per line)<textarea name="archive"></textarea></label>
-    <button type="button" data-browse="archive">Add archive folder…</button>
     <label>Media file types (space-separated)<input name="media" required></label>
     <label>Companion file types (space-separated)<input name="sidecars"></label>
     <label>Keep free (GiB)<input type="number" name="reserve_gib" min="0" max="100000" required></label>
@@ -265,7 +318,7 @@
   <footer><span id="stripCount" role="status"></span><span id="stripHint">← / → to browse</span>
   </footer>
 </dialog>
-<details hidden id="gallery">
+<details id="gallery">
   <summary id="galleryTitle">Source files</summary>
   <div class="section-title">
     <div id="paging" hidden>
@@ -480,6 +533,7 @@ el("settingsButton").onclick=async ()=>{
   try {
     const {layout,...options}=await api.settings();
     for (const [key,value] of Object.entries(layout)) {
+      if (!form.elements[key]) continue;
       form.elements[key].value=Array.isArray(value)?value.join(["media","sidecars"].includes(key)?" ":"\n"):value;
     }
     for (const [key,value] of Object.entries(options)) form.elements[key].checked=value;
@@ -488,19 +542,6 @@ el("settingsButton").onclick=async ()=>{
   } catch(error) {el("scanMessage").textContent=error.message;}
 };
 el("settingsCancel").onclick=()=>settingsDialog.close();
-for (const button of form.querySelectorAll("[data-browse]")) {
-  const key=button.dataset.browse, field=form.elements[key];
-  button.onclick=async ()=>{
-    try {
-      const path=await api.browse_setting(key);
-      if (path && key==="staging") field.value=path;
-      else if (path && !field.value.split("\n").includes(path)) field.value=[field.value.trimEnd(),path].filter(Boolean).join("\n");
-    } catch(error) {el("settingsError").textContent=error.message;}
-    field.focus();
-  };
-  field.onkeydown=e=>{if((e.ctrlKey||e.metaKey) && e.key==="o"){e.preventDefault();button.click();}};
-  button.title="Ctrl / Cmd + O to browse from the folder field";
-}
 form.addEventListener("keydown", e=>{
   const toggle={g:"scan_statistics",h:"hover_timing"}[e.key.toLowerCase()];
   if(e.altKey && toggle) {
@@ -509,8 +550,7 @@ form.addEventListener("keydown", e=>{
 });
 form.onsubmit=async e=>{
   e.preventDefault();
-  const f=form.elements, values={reserve_gib:f.reserve_gib.valueAsNumber, staging:f.staging.value.trim().replaceAll("\\","/")};
-  for (const key of ["source_dirs","archive"]) values[key]=f[key].value.split("\n").map(v=>v.trim().replaceAll("\\","/")).filter(Boolean);
+  const f=form.elements, values={reserve_gib:f.reserve_gib.valueAsNumber};
   for (const key of ["media","sidecars"]) values[key]=f[key].value.toLowerCase().split(/\s+/).filter(Boolean).map(v=>v.replace(/^\./,""));
   try {
     await api.save_settings(values,f.import_what_fits.checked,f.smooth_scrolling.checked,f.scan_statistics.checked,f.hover_timing.checked);
@@ -520,8 +560,26 @@ form.onsubmit=async e=>{
 };
 let api, version = -1, busy = false, choosing = false, selected = null, page = 0;
 const importDialog=el("importDialog");
-let awaitingImport=false;
-el("openImport").onclick=()=>importDialog.showModal();
+let awaitingImport=false, awaitingScan=false;
+const ejectChecks = new Map();
+const sectionInfo=Array.from(importDialog.querySelectorAll(".sectionInfo"));
+function showSectionTip(active=null){
+  for(const button of sectionInfo){
+    const open=button===active;
+    button.setAttribute("aria-expanded",String(open));
+    el(button.getAttribute("aria-controls")).hidden=!open;
+  }
+}
+for(const button of sectionInfo){
+  button.onclick=()=>showSectionTip(button.getAttribute("aria-expanded")==="false" ? button : null);
+}
+importDialog.addEventListener("close",()=>showSectionTip());
+el("openImport").onclick=()=>{
+  ejectChecks.clear();
+  for (const side of sides) el(side+"Eject").disabled=true;
+  importDialog.showModal();
+  refresh();
+};
 el("closeImport").onclick=()=>importDialog.close();
 importDialog.oncancel=e=>{
   if (busy || awaitingImport) {
@@ -764,7 +822,7 @@ async function showFiles(key, label, newPage = 0) {
   const pagingFocus = [el("previous"), el("next")].includes(document.activeElement);
   pendingPhotos = [];
   selected = key ? {key, label} : null;
-  el("gallery").hidden = !key;
+  el("gallery").hidden = false;
   page = newPage;
   el("files").replaceChildren();
   el("paging").hidden = true;
@@ -825,32 +883,52 @@ function render(state,preferred=null) {
     if(statsBody.textContent!==body) statsBody.textContent=body;
   }
   el("settingsButton").disabled=state.busy || choosing;
+  el("transfer").disabled=state.busy || choosing;
+  el(state.move?"moveMode":"copyMode").checked=true;
+  el("modeHelp").textContent=state.move ? "Move originals into shoot folders on this drive. Files marked Already found stay in the source." : "Copy files into shoot folders and verify each copy. Originals stay in the source.";
+  savedBase=state.search.output_base;
+  const output=joinedPath(state.output,state.search.pattern);
+  el("outputPath").title=output;
+  el("outputBasePath").textContent=state.output ? joinedPath(state.output,"") : "";
+  el("patternButton").textContent=state.output ? output.slice(el("outputBasePath").textContent.length) : state.search.pattern;
+  el("patternButton").dataset.pattern=state.search.pattern;
+  el("outputChoose").disabled=state.busy || choosing;
+  el("patternButton").disabled=state.busy || choosing;
+  el("importButton").textContent=state.move ? (state.planned ? "Move "+state.planned.toLocaleString()+" "+(state.planned===1?"file":"files") : "Move files") : "Import files";
+  el("importButton").title=state.move?"Alt + I to move the reviewed files":"Alt + I to import the reviewed files";
   if (state.version!==version) el("detailsButton").dataset.available=state.scene?"yes":"no";
   el("detailsButton").disabled=state.busy || el("detailsButton").dataset.available!=="yes";
   el("importButton").disabled=!state.can_import || choosing;
   el("capacity").textContent=state.capacity;
-  el("cancelScan").textContent=state.importing?"Cancel import":"Cancel scan";
-  el("cancelScan").title=state.importing?"Esc to cancel import":"Esc to cancel scan";
+  el("cancelScan").textContent=state.importing?(state.move?"Cancel move":"Cancel import"):"Cancel scan";
+  el("cancelScan").title="Esc to "+el("cancelScan").textContent.toLowerCase();
   for (const key of ["undo","redo"]) el(key).disabled=state.busy || !state[key];
   const started = !busy && state.busy;
   const returnToScan = busy && !state.busy && (document.activeElement === el("cancelScan") || state.message === "Scan cancelled.");
   busy = state.busy;
   if (strip.open && version===state.version) drawStrip();
   el("openImport").disabled=false;
-  el("closeImport").hidden=busy && !state.importing;
-  el("closeImport").title=state.importing ? "Watch the files as they copy" : "Esc to return to the workspace";
-  el("closeImport").textContent=el("detailsButton").dataset.available==="yes" ? "Review files" : "Close";
+  if(awaitingScan && !busy){
+    awaitingScan=false;
+    if(state.scanned && importDialog.open){
+      importDialog.close();
+      requestAnimationFrame(()=>el("map").focus({preventScroll:true}));
+    }
+  }
+
   el("importButton").hidden=busy;
   if (awaitingImport && !busy) {
     awaitingImport=false;
     if (state.import_complete && importDialog.open) importDialog.close();
   }
-  el("workspaceStatus").textContent=state.import_complete || state.importing || state.needs_rescan ? state.message :
-    (el("detailsButton").dataset.available==="yes" ? "" : "Open Import to scan a card.");
+  el("workspaceStatus").textContent=state.import_complete || state.busy || state.scanned || state.needs_rescan ? state.message :
+    "";
   for (const side of sides) {
     el(side).disabled = busy || choosing;
-    el(side+"Eject").disabled=busy || choosing || !state.locations[side];
+    renderSearch(side,state);
+    updateEject(side,state.locations[side]);
     const path = el(side+"Path");
+    path.dataset.path=state.locations[side] || "";
     path.title = path.textContent = state.locations[side] || "Choose a folder";
   }
   el("scan").disabled = busy || choosing || !state.can_scan;
@@ -859,7 +937,8 @@ function render(state,preferred=null) {
   el("cancelScan").disabled = state.cancelling;
   if (started && importDialog.open) el("cancelScan").focus();
   if (returnToScan && importDialog.open) el("scan").focus();
-  if (el("scanMessage").textContent !== state.message) el("scanMessage").textContent = state.message;
+  const message=/^(Ready to scan|Scan folders to review)/.test(state.message)?"":state.message;
+  if(el("scanMessage").textContent!==message)el("scanMessage").textContent=message;
   const eta = el("scanEta");
   eta.hidden = !busy;
   if (eta.textContent !== state.eta) eta.textContent = state.eta;
@@ -900,20 +979,128 @@ async function refresh() {
     el("scanMessage").textContent = "The scan connection was interrupted. Reopen Card Desk to reconnect.";
   }
 }
-for (const side of sides) el(side).onclick = async () => {
+async function chooseRow(side,path=null) {
   if (choosing || busy) return;
-  choosing = true;
-  for (const id of [...sides, "scan"]) el(id).disabled = true;
-  let failed = false;
-  try { await api.choose(side); } catch { failed = true; }
-  choosing = false;
-  await refresh();
-  if (failed) el("scanMessage").textContent = "The folder picker could not open. Try again.";
-  el(side).focus();
+  choosing=true;
+  let message="";
+  try {
+    await refresh();
+    if(side==="output")await api.choose_output();
+    else await api.choose(side,path);
+  }
+  catch(error) { message=error.message; }
+  finally { choosing=false; await refresh(); if(message)el("scanMessage").textContent=message; }
+}
+for(const side of sides)el(side).onclick=async()=>{await chooseRow(side);el(side).focus();};
+async function changeSearch(field,value=null) {
+  if (choosing || busy) return false;
+  choosing=true;
+  let message="";
+  try {
+    await refresh();
+    await api.change_search(field,value);
+    return true;
+  } catch(error) {
+    message=error.message;
+    return false;
+  } finally {
+    choosing=false;
+    await refresh();
+    if(message)el(el("patternDialog").open ? "patternError" : "scanMessage").textContent=message;
+  }
+}
+function renderSearch(side,state) {
+  const disabled=state.busy || choosing;
+  el(side+"Recursive").disabled=disabled;
+  el(side+"Recursive").checked=state.search[side+"_recursive"];
+  el(side+"Add").disabled=disabled || !state.locations[side];
+  const list=el(side+"Extras"), paths=state.search[side+"s"];
+  if(list.dataset.paths!==JSON.stringify(paths)){
+    list.replaceChildren();
+    for(const path of paths){
+      const row=document.createElement("div");
+      row.className="location";
+      row.innerHTML='<div class="rowPath"><span class="path"></span><label><input type="checkbox"> Include subfolders</label></div><button>Choose…</button><button>Eject</button><button class="cross"></button>';
+      const label=row.querySelector(".path"), deep=row.querySelector("input");
+      const [choose,eject,remove]=row.querySelectorAll("button");
+      label.title=label.textContent=path;
+      deep.setAttribute("aria-label","Include subfolders in "+path);
+      choose.setAttribute("aria-label","Choose replacement for "+path);
+      choose.onclick=async()=>{await chooseRow(side,path);el(side+"Add").focus();};
+      deep.onchange=async()=>{await changeSearch(side+"_options",[path,deep.checked]);deep.focus();};
+      remove.setAttribute("aria-label","Remove "+path);remove.title="Remove folder";
+      remove.onclick=async()=>{await changeSearch(side+"s",path);el(side+"Add").focus();};
+      eject.setAttribute("aria-label","Eject drive containing "+path);
+      bindEject(side,eject,path,choose);
+      list.append(row);
+    }
+    list.dataset.paths=JSON.stringify(paths);
+  }
+  for(const [i,row] of Array.from(list.children).entries()){
+    const path=paths[i], deep=row.querySelector("input"), [choose,eject,remove]=row.querySelectorAll("button");
+    deep.checked=state.search[side+"_options"][path];
+    deep.disabled=choose.disabled=remove.disabled=disabled;
+    updateEject(side,path,eject,path);
+  }
+}
+for(const side of sides){
+  el(side+"Add").onclick=async()=>{await changeSearch(side+"s");el(side+"Add").focus();};
+  el(side+"Recursive").onchange=async e=>{await changeSearch(side+"_recursive",e.target.checked);el(side+"Recursive").focus();};
+}
+let savedBase="", draftBase="";
+const patternField=el("folderPattern");
+function joinedPath(base,pattern){
+  if(!base)return "";
+  const separator=base.includes("\\")?"\\":"/";
+  return base.replace(/[\\/]$/,"")+separator+pattern.replace(/[\\/]/g,separator);
+}
+function previewPattern(){
+  const tokens={date:"2026-10-04",year:"2026",month:"10",day:"04"};
+  const path=patternField.value.replace(/\{(date|year|month|day)\}/g,(_,key)=>tokens[key]);
+  const first=el("destinationPath").dataset.path;
+  const base=draftBase || first;
+  el("patternBase").textContent=el("patternBase").title=base || "Choose a starting folder";
+  el("followDestination").hidden=!draftBase || !first;
+  el("patternExample").textContent="Example · "+(joinedPath(base,path) || path);
+}
+el("patternButton").onclick=()=>{
+  draftBase=savedBase;
+  patternField.value=el("patternButton").dataset.pattern;el("patternError").textContent="";
+  previewPattern();el("patternDialog").showModal();patternField.focus();
 };
-for (const side of sides) {
-  const eject=el(side+"Eject");
-  eject.title=(/Mac/.test(navigator.platform)?"Cmd":"Ctrl")+" + E to eject the entire "+side+" drive";
+el("outputChoose").onclick=async()=>{await chooseRow("output");el("outputChoose").focus();};
+el("followDestination").onclick=()=>{draftBase="";previewPattern();};
+patternField.oninput=previewPattern;
+el("patternTokens").onclick=e=>{
+  if(!e.target.value)return;
+  patternField.setRangeText(e.target.value,patternField.selectionStart,patternField.selectionEnd,"end");
+  patternField.focus();previewPattern();
+};
+el("patternCancel").onclick=()=>el("patternDialog").close();
+el("patternForm").onsubmit=async e=>{
+  e.preventDefault();
+  if(await changeSearch("output",{base:draftBase,pattern:patternField.value}))el("patternDialog").close();
+};
+function updateEject(side,path,button=el(side+"Eject"),extra=null) {
+  const key=JSON.stringify([side,extra]);
+  let check=ejectChecks.get(key);
+  if (importDialog.open && path && check?.path!==path) {
+    check={path,available:false};
+    ejectChecks.set(key,check);
+    api.can_eject(side,extra).then(available=>{
+      if(ejectChecks.get(key)!==check) return;
+      check.available=available;
+      updateEject(side,path,button,extra);
+    }).catch(()=>{});
+  } else if (!path) {
+    ejectChecks.delete(key);
+  }
+  const available=Boolean(path && check?.path===path && check.available);
+  button.disabled=busy || choosing || !available;
+  button.title=available ? (/Mac/.test(navigator.platform)?"Cmd":"Ctrl")+" + E to eject the entire "+side+" drive" :
+    "Eject is available for supported external drives.";
+}
+function bindEject(side,eject,extra,focus) {
   eject.parentElement.onkeydown=e=>{
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==="e") {e.preventDefault();eject.click();}
   };
@@ -922,21 +1109,28 @@ for (const side of sides) {
     choosing=true;
     for(const id of [...sides,"sourceEject","destinationEject","scan","importButton","settingsButton"]) el(id).disabled=true;
     el("scanMessage").textContent="Ejecting "+side+" drive…";
-    try {await api.eject(side);}
+    try {await api.eject(side,extra);}
     catch(error) {el("scanMessage").textContent=error.message;}
-    finally {choosing=false;await refresh();el(side).focus();}
+    finally {ejectChecks.clear();choosing=false;await refresh();focus.focus();}
   };
 }
+for(const side of sides)bindEject(side,el(side+"Eject"),null,el(side));
+el("transfer").onchange = async event => {
+  const move = event.target.id==="moveMode";
+  for (const id of ["transfer","scan","importButton"]) el(id).disabled=true;
+  try { await api.set_move(move); }
+  finally { await refresh(); el("transfer").querySelector(":checked").focus(); }
+};
 el("scan").onclick = async () => {
   focusResults = true;
   el("scan").disabled = true;
   for (const side of sides) el(side).disabled = true;
-  try { await api.start_scan(); await refresh(); }
+  try { await api.start_scan(); awaitingScan=true; await refresh(); }
   catch { await refresh(); el("scanMessage").textContent = "The scan could not start. Try again."; }
 };
 el("importButton").onclick = async () => {
   el("importButton").disabled=true;
-  el("closeImport").hidden=true;
+
   awaitingImport=true;
   try {await api.start_import(version); await refresh();}
   catch (error) {awaitingImport=false; await refresh(); el("scanMessage").textContent=error.message;}
@@ -954,7 +1148,7 @@ el("cancelScan").onkeydown = e => {
 };
 document.addEventListener("keydown", e => {
   if (document.querySelector("dialog[open]:not(#importDialog)")) return;
-  if (!importDialog.open && ((e.altKey && ["s","d","i","l","u"].includes(e.key)) ||
+  if (!importDialog.open && ((e.altKey && ["s","d","i","u"].includes(e.key)) ||
       ((e.ctrlKey || e.metaKey) && [",","Enter"].includes(e.key)))) {
     el("openImport").click();
     if (e.altKey && e.key==="i") {e.preventDefault();return;}
@@ -967,6 +1161,15 @@ document.addEventListener("keydown", e => {
   }
   if ((e.ctrlKey || e.metaKey) && e.key===",") {e.preventDefault();el("settingsButton").click();return;}
   const alt = e.altKey && !e.ctrlKey && !e.metaKey;
+  if (importDialog.open && alt && e.key==="m") {
+    e.preventDefault(); el("transfer").querySelector(":checked").focus(); return;
+  }
+  if (importDialog.open && alt && e.shiftKey && ["s","d"].includes(e.key.toLowerCase())) {
+    e.preventDefault();el(e.key.toLowerCase()==="s"?"sourceAdd":"destinationAdd").click();return;
+  }
+  if(importDialog.open && alt && e.key==="p"){
+    e.preventDefault();el("patternButton").click();return;
+  }
   const id = alt ? ({s:"source", d:"destination", i:"importButton", l:"detailsButton", ArrowLeft:"previous", ArrowRight:"next"})[e.key] :
     e.ctrlKey && e.key === "Enter" ? "scan" : null;
   if (id && !el(id).disabled && el(id).getClientRects().length) {

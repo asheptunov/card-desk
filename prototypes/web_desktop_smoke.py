@@ -59,7 +59,7 @@ def check_installed(api_type, create_window, engine):
                 raise AssertionError(f"{expression} timed out: {details}")
             try:
                 shoot=".shoot" if engine=="edgechromium" else ".shoot,.fallback-shoot"
-                until("document.querySelector('#scan')?.disabled===false && document.querySelector('#charts').hidden")
+                until("document.querySelector('#scan')?.disabled===false && !document.querySelector('#charts').hidden")
                 assert not window.evaluate_js("!!document.querySelector('.shoot,.fallback-shoot')")
                 window.evaluate_js("document.querySelector('#openImport').click();document.querySelector('#settingsButton').click()")
                 until("document.querySelector('#settingsDialog').open")
@@ -97,7 +97,7 @@ def check_installed(api_type, create_window, engine):
                     until("!document.querySelector('#filmstrip').open && document.activeElement.matches('.shoot')")
                 window.evaluate_js("document.querySelector('#gallery').open=true")
                 until("document.querySelector('#files img')?.naturalWidth>0")
-                def wait_for_cancel(*_):
+                def wait_for_cancel(*_, **kwargs):
                     api._progress("Copying files…", 1, 2)
                     if not api._cancel.wait(10):
                         raise TimeoutError("Cancel import did not reach the worker")
@@ -180,7 +180,7 @@ def run_smoke(api_type, create_window, engine):
             if 300 <= n < 400:
                 stamp += 7200
             os.utime(path, (stamp, stamp))
-        staged = dest / "Photos to cull" / "Earlier shoot"
+        staged = dest / "Earlier shoot"
         staged.mkdir(parents=True)
         shutil.copyfile(path, staged / path.name)
         (staged / "library-only.txt").write_text("Existing file")
@@ -188,7 +188,7 @@ def run_smoke(api_type, create_window, engine):
         api = api_type(Preferences(source=str(source), destination=str(dest)))
         # Exercise the standalone benchmark fixture inside the embedded renderer.
         module = sys.modules[api_type.__module__]
-        benchmark_page = module.desktop_page().replace('<section id="charts" hidden>', '<section id="charts">')
+        benchmark_page = module.desktop_page().replace('<section id="charts" data-workspace>', '<section id="charts">')
         with patch.object(module, "desktop_page", return_value=benchmark_page):
             window = create_window(api)
 
@@ -888,11 +888,13 @@ def run_smoke(api_type, create_window, engine):
                 action("Fit")
                 # On a warm cache the rescan can finish between two bridge calls.
                 # Keep the early plan visible until the UI sends its cancellation.
-                def wait_for_cancel(*_):
+                real_scan = module.scan
+                def wait_for_cancel(*args, **kwargs):
+                    result = real_scan(*args, **kwargs)
                     if not api._cancel.wait(15):
                         raise TimeoutError("Cancel shortcut did not reach the scanner")
-                    return []
-                with patch.object(sys.modules[api_type.__module__],"outside_scan",wait_for_cancel):
+                    return result
+                with patch.object(module,"scan",wait_for_cancel):
                     js("document.querySelector('#openImport').click();document.querySelector('#scan').click()")
                     until("!document.querySelector('#cancelScan').hidden && !!document.querySelector('.shoot')")
                     js("""const cancel=document.querySelector('#cancelScan'); cancel.focus();
@@ -900,37 +902,32 @@ def run_smoke(api_type, create_window, engine):
                     until("document.querySelector('#scanMessage').textContent === 'Scan cancelled.'")
                 assert js("document.activeElement.id === 'scan' && !document.querySelector('.shoot') && !document.querySelector('#files img')")
                 print("Cancelled a WebGL re-scan after early results and restored scan focus.", flush=True)
-                (source / "DCIM").rename(source / "held")
-                js("document.querySelector('#scan').click()")
-                until("document.querySelector('#scanMessage').textContent.startsWith('Scan stopped')")
+                (source / "DCIM").rename(root / "held")
                 (source / "DCIM").mkdir()
                 js("document.querySelector('#scan').click()")
                 until("document.querySelector('#scanMessage').textContent.startsWith('No supported captures')")
-                assert js("!document.querySelector('#charts').hidden && !!document.querySelector('.destination') && !document.querySelector('.shoot')")
-                js("document.dispatchEvent(new KeyboardEvent('keydown',{key:',',ctrlKey:true,bubbles:true}))")
-                until("document.querySelector('#settingsDialog').open")
-                js("document.querySelector('[name=staging]').value='Discard';document.querySelector('#settingsCancel').click()")
+                until("!document.querySelector('#importDialog').open")
+                js("document.querySelector('#openImport').click();document.querySelector('#patternButton').click();document.querySelector('#folderPattern').value='Discard';document.querySelector('#patternCancel').click()")
                 assert Preferences.load() == saved_preferences
-                js("document.querySelector('#settingsButton').click()")
-                until("document.querySelector('#settingsDialog').open")
-                js("document.querySelector('[name=staging]').value='../outside';document.querySelector('#settingsForm').requestSubmit()")
-                until("document.querySelector('#settingsError').textContent.length>0")
-                js("document.querySelector('[name=staging]').value='New inbox';document.querySelector('#settingsForm').requestSubmit()")
-                until("!document.querySelector('#settingsDialog').open && !document.querySelector('.destination')")
-                assert Preferences.load().layout.staging == "New inbox"
+                js("document.querySelector('#patternButton').click();document.querySelector('#folderPattern').value='../outside';document.querySelector('#patternForm').requestSubmit()")
+                until("document.querySelector('#patternError').textContent.length>0")
+                js("document.querySelector('#folderPattern').value='New inbox/{date}';document.querySelector('#patternForm').requestSubmit()")
+                until("!document.querySelector('#patternDialog').open")
+                assert Preferences.load().search.pattern == "New inbox/{date}"
                 original = source/"DCIM"/"photo.jpg"
                 original.write_bytes(jpeg)
                 def scan_for_import():
                     js("if(!document.querySelector('#importDialog').open) document.querySelector('#openImport').click();document.querySelector('#scan').click()")
                     until("!document.querySelector('#importButton').disabled")
                 def begin_import():
+                    js("if(!document.querySelector('#importDialog').open) document.querySelector('#openImport').click()")
                     js("document.dispatchEvent(new KeyboardEvent('keydown',{key:'i',altKey:true,bubbles:true}))")
                 scan_for_import()
                 original.write_bytes(jpeg+b"changed")
                 begin_import()
                 until("document.querySelector('#scanMessage').textContent.includes('Source changed')")
                 scan_for_import()
-                folder = dest/"New inbox"/api._groups[0][0]
+                folder = dest/api._groups[0][0]
                 folder.mkdir(parents=True,exist_ok=True)
                 collision = folder/original.name
                 collision.write_bytes(b"existing")
@@ -947,10 +944,10 @@ def run_smoke(api_type, create_window, engine):
                 assert js("document.querySelector('#map').offsetHeight")==before-24
                 js("document.querySelector('#paneDivider').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',altKey:true,bubbles:true}))")
                 assert js("document.querySelector('#map').offsetHeight")==before
-                js("document.querySelector('.source').click();document.querySelector('.destination').click()")
+                js("window.importedShoot=[...document.querySelectorAll('.destination')].find(b=>b.textContent.startsWith('New inbox/'));document.querySelector('.source').click();importedShoot.click()")
                 until("document.querySelectorAll('.folder[aria-pressed=true]').length===2")
                 js("document.querySelector('.source').click()")
-                assert js("document.querySelector('.destination').getAttribute('aria-pressed')==='true' && document.querySelector('.source').getAttribute('aria-pressed')==='false'")
+                assert js("importedShoot.getAttribute('aria-pressed')==='true' && document.querySelector('.source').getAttribute('aria-pressed')==='false'")
                 js("""window.oldCanvas=document.querySelector('#scene');
                     document.querySelector('#map').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
                     document.querySelector('.source').click();
@@ -977,12 +974,44 @@ def run_smoke(api_type, create_window, engine):
                 js("document.querySelector('#scan').click()")
                 until("document.querySelector('#scanMessage').textContent.startsWith('No supported captures')")
                 assert js("!document.querySelector('.shoot') && document.querySelector('#importButton').disabled")
+                until("!document.querySelector('#importDialog').open")
+                js("document.querySelector('#openImport').click()")
+                output = root/"Chosen output"
+                output.mkdir()
+                js("document.querySelector('[aria-controls=destinationTip]').focus();document.activeElement.click()")
+                assert js("!document.querySelector('#destinationTip').hidden && document.activeElement.ariaExpanded==='true'")
+                js("document.activeElement.click()")
+                assert js("document.querySelector('#destinationTip').hidden")
+                assert js("document.querySelector('#settingsButton').offsetWidth===document.querySelector('#settingsButton').offsetHeight")
+                js("window.patternOpened=false;new MutationObserver(m=>{if(m.length)window.patternOpened=true}).observe(document.querySelector('#patternDialog'),{attributes:true,attributeFilter:['open']})")
+                with patch.object(window,"create_file_dialog",return_value=[str(output)]):
+                    js("document.querySelector('#outputChoose').click()")
+                    until(f"document.querySelector('#outputPath').textContent.startsWith({json.dumps(str(output))})")
+                assert js("!window.patternOpened && !document.querySelector('#patternDialog').open")
+                assert Preferences.load().search.output_base==str(output)
                 (empty_card/"DCIM"/"notes.txt").write_text("Notes")
                 js("document.querySelector('#scan').click()")
                 until("document.querySelector('#scanMessage').textContent.includes('1 unsupported')")
                 assert js("!!document.querySelector('.source') && !document.querySelector('.shoot')")
-                with patch.object(sys.modules[api_type.__module__],"eject_drive",side_effect=[OSError("Drive is in use"),None,None]) as eject:
+                if engine=="edgechromium":
+                    js("if(!document.querySelector('#importDialog').open)document.querySelector('#openImport').click()")
+                    js("document.dispatchEvent(new KeyboardEvent('keydown',{key:'m',altKey:true}))")
+                    until("document.activeElement.id==='copyMode'")
+                    for key, code, mode in (("ArrowRight",39,"moveMode"),("ArrowLeft",37,"copyMode")):
+                        for event in ("keyDown","keyUp"):
+                            protocol("Input.dispatchKeyEvent",type=event,key=key,windowsVirtualKeyCode=code)
+                        until(f"document.activeElement.id==='{mode}' && document.activeElement.checked && !document.querySelector('#transfer').disabled")
+                with patch.object(sys.modules[api_type.__module__],"eject_available",return_value=False), \
+                     patch.object(sys.modules[api_type.__module__],"eject_drive") as eject:
+                    js("document.querySelector('#closeImport').click();document.querySelector('#openImport').click()")
+                    until("document.querySelector('#sourceEject').disabled && document.querySelector('#destinationEject').disabled")
+                    js("document.querySelector('#source').dispatchEvent(new KeyboardEvent('keydown',{key:'e',ctrlKey:true,bubbles:true}))")
+                    eject.assert_not_called()
+                with patch.object(sys.modules[api_type.__module__],"eject_available",return_value=True), \
+                     patch.object(sys.modules[api_type.__module__],"eject_drive",side_effect=[OSError("Drive is in use"),None,None]) as eject:
+                    js("document.querySelector('#closeImport').click();document.querySelector('#openImport').click()")
                     for side,expected in (("source","Drive is in use"),("source","Safe to unplug"),("destination","Destination drive ejected")):
+                        until(f"!document.getElementById('{side}Eject').disabled")
                         js(f"document.getElementById('{side}').dispatchEvent(new KeyboardEvent('keydown',{{key:'e',ctrlKey:true,bubbles:true}}))")
                         until(f"document.querySelector('#scanMessage').textContent.includes('{expected}')")
                         assert js(f"document.activeElement.id==='{side}'")

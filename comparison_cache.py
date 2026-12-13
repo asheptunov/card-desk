@@ -140,6 +140,14 @@ class ComparisonCache:
                 self.stats.add(side, "hit" if hit else "fresh")
             return sha
 
+    def forget_path(self, path):
+        with self.lock:
+            if self.db is not None:
+                try:
+                    self.db.execute("DELETE FROM checksums WHERE path=?", (os.path.normcase(str(path)),))
+                except sqlite3.Error:
+                    pass
+
 
 def clear_cache(path=None):
     path = path if path is not None else cache_file()

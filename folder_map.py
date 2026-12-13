@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 from copy import copy
 from pathlib import Path
+from intake_settings import display_path
 
 
 COLORS=("#177568","#426bb2","#b25b24","#8a599c","#726624","#356e86")
@@ -35,7 +36,7 @@ class FolderMap:
         for item in items:
             parent = item.path.parent
             if parent not in relative:
-                relative[parent] = parent.relative_to(root)
+                relative[parent] = display_path(parent,root)
             folder = relative[parent]
             self.item_sources.append(folder)
             target=self.target.get(item.path)
@@ -43,20 +44,18 @@ class FolderMap:
                 self.found[folder]+=1
                 status=f"Already found · {item.match}"
                 path = Path(item.match)
-                if staging and path.is_relative_to(staging):
-                    parts = path.relative_to(staging).parts
-                    if len(parts) > 1 and parts[0] in existing:
-                        name = parts[0]
+                if staging is not None and not path.is_absolute() and path.is_relative_to(staging):
+                    name = next((p.as_posix() for p in path.relative_to(staging).parents if p.as_posix() in existing), None)
+                    if name:
                         self.matched_target[item.path] = name
                         self.matched_flows[folder][name] += 1
-                        matches[path][folder] += 1
+                        matches[name,path][folder] += 1
             else:
                 self.flows[folder][target]+=1
                 status=f"To {target}"
             self.rows[folder].append((item.path,status))
         # Multiple card files may match a single existing file.
-        for path, sources in matches.items():
-            name = path.relative_to(staging).parts[0]
+        for (name,path), sources in matches.items():
             self.linked_existing[name] += 1
             copies = sum(sources.values())
             for folder, count in sources.items():
@@ -101,12 +100,13 @@ class FolderMap:
             raise ValueError("That folder already exists. Choose another name.")
 
     def summary(self, side, key):
+        label = "To move" if self.staging == "." else COPY_LABEL
         if side == "destination":
             incoming = self.incoming[key]
-            return f"{COPY_LABEL} · {incoming:,}" if incoming else f"Existing · {self.existing.get(key, 0):,}"
+            return f"{label} · {incoming:,}" if incoming else f"Existing · {self.existing.get(key, 0):,}"
         total = len(self.rows.get(key, ()))
         if self.flows.get(key):
-            return f"{COPY_LABEL} · {sum(self.flows[key].values()):,}"
+            return f"{label} · {sum(self.flows[key].values()):,}"
         if self.found[key] and self.found[key] == total:
             return f"{FOUND_LABEL} · {total:,}"
         if key in self.excluded:

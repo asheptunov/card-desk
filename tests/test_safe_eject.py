@@ -8,6 +8,21 @@ import safe_eject
 
 
 class SafeEjectTests(unittest.TestCase):
+    @unittest.skipUnless(safe_eject.sys.platform == "win32", "Windows system volume")
+    def test_system_folder_never_runs_device_query_or_eject(self):
+        with patch.object(safe_eject.subprocess, "run") as run:
+            self.assertFalse(safe_eject.eject_available(safe_eject.os.environ["SystemRoot"]))
+            run.assert_not_called()
+
+    def test_eligibility_queries_device_without_requesting_removal(self):
+        for platform, lookup in (("darwin", "mac_target"), ("win32", "windows_target")):
+            with self.subTest(platform=platform), patch.object(safe_eject.sys, "platform", platform), \
+                 patch.object(safe_eject, lookup) as target, patch.object(safe_eject, "eject_drive") as eject:
+                self.assertTrue(safe_eject.eject_available(__file__))
+                target.side_effect = safe_eject.EjectError("unsupported")
+                self.assertFalse(safe_eject.eject_available(__file__))
+                eject.assert_not_called()
+
     def windows_request(self, results):
         cfg = Mock()
         cfg.CM_Locate_DevNodeW.return_value = 0
