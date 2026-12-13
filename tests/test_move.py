@@ -16,7 +16,7 @@ class MoveTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.library = Path(temp.name)/"Pictures"
+        self.library = Path(temp.name).resolve()/"Pictures"
         self.source = self.library/"Unsorted"
         self.source.mkdir(parents=True)
         self.cache = Path(temp.name)/"cache.db"
