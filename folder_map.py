@@ -13,9 +13,10 @@ UNSUPPORTED_COLOR = "#c9bdad"
 
 
 class FolderMap:
-    def __init__(self,root,items,groups,ignored,excluded,existing,staging=None):
+    def __init__(self,root,items,groups,ignored,excluded,existing,staging=None,current_folders=None):
         self.root=root
         self.staging=staging
+        self.current_folders=current_folders
         self.existing=existing
         self.excluded=set(excluded)
         self.ignored=tuple(ignored)
@@ -94,12 +95,10 @@ class FolderMap:
         updated._set_destinations()
         return updated
 
-    def check_rename(self,current,name):
-        if name!=current and any(other.casefold()==name.casefold() and (other!=current or other in self.existing)
-                                 for other in self.destinations):
-            raise ValueError("That folder already exists. Choose another name.")
-
     def summary(self, side, key):
+        if self.current_folders is not None:
+            count = self.incoming[key] if side=="destination" else len(self.rows.get(key, ()))
+            return f"{count:,} {'file' if count == 1 else 'files'}"
         label = "To move" if self.staging == "." else COPY_LABEL
         if side == "destination":
             incoming = self.incoming[key]
@@ -112,6 +111,15 @@ class FolderMap:
         if key in self.excluded:
             return "Outside scan"
         return "1 file" if total == 1 else f"{total:,} files"
+
+    def status(self, item):
+        if item.match:
+            return item.match
+        if self.current_folders is None:
+            return "To move" if self.staging == "." else "To import"
+        name = self.target[item.path]
+        status = "In place" if self.current_folders.get(name) == item.path.parent else f"Move to {name}"
+        return f"{status} · Also found at {item.comparison}" if item.comparison else status
 
 
 def section_identity(side, key, color):

@@ -203,11 +203,10 @@ class Item:
     resume_folder: Path = None
     resume_shoot: str = ""
     move_signature: str = ""
+    comparison: str = ""
 
 
 def validate_move_roots(card, brick):
-    if card == brick or card in brick.parents:
-        raise ValueError("Choose a destination outside the source folder.")
     if card.stat().st_dev != brick.stat().st_dev:
         raise ValueError("Choose a destination on the same drive to move files.")
 
@@ -229,7 +228,7 @@ def scan(card, brick, progress, layout=DEFAULT_LAYOUT, existing_counts=None, fir
         for source in (card, *(Path(p).resolve() for p in search.sources)):
             if move:
                 validate_move_roots(source, brick)
-            if brick.is_relative_to(source):
+            elif brick.is_relative_to(source):
                 raise ValueError("Choose a primary destination outside every source folder.")
     elif move:
         validate_move_roots(card, brick)
@@ -424,11 +423,14 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
         pending = pending_moves.get(p)
         if pending and pending[:2] == (item.size, item.stamp):
             folder = Path(pending[3])
-            if (not folder.anchor and folder.parts
-                    and all(folder_name(part) == part for part in folder.parts)
-                    and cache.digest(p) == pending[2]):
+            shoot = pending[4] or (folder.parts[0] if folder.parts else ".")
+            in_place = any(brick.is_relative_to(root) for root in sources)
+            target = brick/folder
+            valid_folder = target.is_relative_to(brick) or (in_place and any(target.is_relative_to(root) for root in sources))
+            if (valid_folder and target.resolve() == target and
+                    (target == brick/shoot or target.parent == brick/shoot) and cache.digest(p) == pending[2]):
                 item.sha, item.resume_folder = pending[2], folder
-                item.resume_shoot = output_path(pending[4] or folder.parts[0])
+                item.resume_shoot = shoot if in_place else output_path(shoot)
         if item.size in history or named.get((item.size,p.name.casefold())):
             item.sha = cache.digest(p)
         return item
@@ -731,12 +733,17 @@ def rename_exclusive(source, target):
         raise OSError(code, os.strerror(code), str(target))
 
 
-def move_targets(source, brick, groups, layout, extras=()):
+def move_targets(source, brick, groups, layout, extras=(), current_folders=None):
     sources = [source, *(Path(p).resolve() for p in extras)]
     targets = {}
     for name, group in groups:
-        folder = inside(brick, output_path(name))
-        if any(s.is_relative_to(folder) or folder.is_relative_to(s) for s in sources):
+        if current_folders is not None and name in current_folders:
+            folder = current_folders[name]
+            if folder.resolve() != folder or not any(folder.is_relative_to(s) for s in sources):
+                raise ValueError(f"Source folder changed. Scan again: {folder}")
+        else:
+            folder = inside(brick, output_path(name))
+        if current_folders is None and any(s.is_relative_to(folder) or folder.is_relative_to(s) for s in sources):
             raise ValueError(f"Choose a shoot folder outside the source: {name}")
         for item in group:
             targets[item.path] = folder
@@ -747,13 +754,13 @@ def move_targets(source, brick, groups, layout, extras=()):
     return targets, units
 
 
-def move_groups(source, brick, groups, progress, layout, check, verified, extras=(), activity=None):
+def move_groups(source, brick, groups, progress, layout, check, verified, extras=(), activity=None, current_folders=None):
     source, brick = source.resolve(), brick.resolve()
     sources = [source, *(Path(p).resolve() for p in extras)]
     for root in sources:
         validate_move_roots(root, brick)
     volume = brick.stat().st_dev
-    targets, units = move_targets(source, brick, groups, layout, extras)
+    targets, units = move_targets(source, brick, groups, layout, extras, current_folders)
     count = 0
     with import_lock(brick), ComparisonCache(check=check,stats=activity) as cache, closing(sqlite3.connect(brick/DB)) as db:
         db.execute("pragma synchronous=FULL")
@@ -765,8 +772,8 @@ def move_groups(source, brick, groups, progress, layout, check, verified, extras
             db.execute("alter table move_family add column shoot text")
         for unit in units:
             check()
-            shoot = targets[unit[0].path].relative_to(brick).as_posix()
-            folder = inside(brick, shoot)
+            folder = targets[unit[0].path]
+            shoot = display_path(folder, brick).as_posix()
             folder.mkdir(parents=True,exist_ok=True)
             dest = folder
             resume = next((i.resume_folder for i in unit if i.resume_folder and i.resume_shoot == shoot), None)
@@ -796,7 +803,7 @@ def move_groups(source, brick, groups, progress, layout, check, verified, extras
             check()
             if len(unit) > 1:
                 db.executemany("insert or replace into move_family values (?,?,?,?,?,?)",
-                               [(str(i.path), i.size, i.stamp, sha, str(dest.relative_to(brick)), shoot) for i,_,_,sha in prepared])
+                               [(str(i.path), i.size, i.stamp, sha, str(display_path(dest,brick)), shoot) for i,_,_,sha in prepared])
                 db.commit()
             moved = []
             try:
@@ -821,7 +828,7 @@ def move_groups(source, brick, groups, progress, layout, check, verified, extras
                     raise IOError(f"Moved file changed. Scan again: {target}")
                 cache.remember_verified(target, after, sha)
                 cache.forget_path(item.path)
-                location = target.relative_to(brick)
+                location = display_path(target,brick)
                 db.execute("INSERT OR REPLACE INTO seen (sha,size,path) VALUES (?,?,?)", (sha,item.size,str(location)))
                 db.execute("DELETE FROM move_family WHERE source=?", (str(item.path),))
                 db.commit()

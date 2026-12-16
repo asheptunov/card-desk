@@ -205,15 +205,17 @@ class WebReviewTests(unittest.TestCase):
         api._groups = groups
         api._review = WebReview(FolderMap(root,items,groups,[],[],existing,"stage"))
         ribbon = api._review.keys[Path("A"),"morning","copy"]
-        for name in ("night","../Morning"):
-            with self.assertRaises(ValueError):
-                api.edit(0,ribbon,0,"shoot_name",name,0)
-        key = api.edit(0,ribbon,0,"shoot_name","Morning",0)
+        with self.assertRaises(ValueError):
+            api.edit(0,ribbon,0,"shoot_name","../Morning",0)
+        api.edit(0,ribbon,0,"shoot_name","night",0)
+        self.assertEqual(set(dict(api._groups)),{"Night"})
+        api.restore(1,False)
+        key = api.edit(2,ribbon,0,"shoot_name","Morning",0)
         self.assertEqual(api._review.members[key],[0,1])
         self.assertEqual(dict(api._groups)["Night"],items[2:])
-        api.restore(1,False)
+        api.restore(3,False)
         self.assertEqual(api._groups,groups)
-        api.edit(2,ribbon,0,"shoot_name","Evening",0)
+        api.edit(4,ribbon,0,"shoot_name","Evening",0)
         self.assertEqual(dict(api._groups)["Evening"],items[:2])
 
     def test_only_incoming_shoot_can_join_an_already_copied_shoot(self):

@@ -63,6 +63,8 @@ class WebReview:
                 src=indices["source"][source], dst=indices["destination"][dest], kind=kind,
                 files=counts[source][dest], color=model.colors[dest] if kind == "copy" else FOUND_COLOR,
                 left=offsets[left], right=offsets[right], lh=lh, rh=rh)))
+            if model.current_folders is not None and model.current_folders.get(dest) == model.root/source:
+                routes[-1][1].update(color=FOUND_COLOR, stationary=True)
             offsets[left] += lh
             offsets[right] += rh
         routes.sort(key=lambda pair: max(pair[1]["lh"], pair[1]["rh"]), reverse=True)
@@ -88,7 +90,9 @@ class WebReview:
             shoots.append(dict(name=name, dst=indices["destination"].get(dest),
                                sources=sorted({indices["source"][s] for s, _, _ in linked}),
                                routes=sorted(route_ids[r] for r in linked if r in route_ids),
-                               found=all(r[2] == "found" for r in linked),
+                               found=all(kind == "found" or (model.current_folders is not None and
+                                         model.current_folders.get(dest) == model.root/source)
+                                         for source,dest,kind in linked),
                                files=cluster,
                                names=[self.names[j] for j in cluster],
                                photos=[k for k,j in enumerate(cluster) if self.photo[j]],
@@ -131,6 +135,10 @@ class WebReview:
                 caption += (f" · {incoming[0].when} – {incoming[-1].when}"
                             f" · {sum(item.size for item in incoming)/2**30:.2f} GiB planned")
             folders["destination"][n]["caption"] = caption
+        if model.current_folders is not None:
+            for side in folders.values():
+                for node in side:
+                    node["caption"] = node["summary"]
         self.scene = dict(folders=folders, routes=[r for _, r in routes], ends=ends, shoots=shoots, staging=model.staging,
                           paths=previous.scene["paths"] if previous else [str(display_path(item.path,model.root)) for item in self.items],
                           matches=previous.scene["matches"] if previous else [str(item.match or "") for item in self.items],

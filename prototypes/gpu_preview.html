@@ -1220,7 +1220,7 @@ function run(gl, scene, initialSelection) {
       kind==="source" ? item.src===n || !!item.parents?.has(n) : item.dst===n;
   }
   function routeCount(r) {
-    return r.files.toLocaleString()+(r.kind==="copy"?(scene?.staging==="."?" to move":" to copy"):" already found");
+    return r.files.toLocaleString()+(r.stationary?" in place":r.kind==="copy"?(scene?.staging==="."?" to move":" to copy"):" already found");
   }
   function description(key) {
     if (!key) return "Select a folder, ribbon or shoot.";
@@ -1719,7 +1719,7 @@ function run(gl, scene, initialSelection) {
     const s=asShoot(key);
     if (s?.incoming?.length && !mode && picked.size<=1)
       document.dispatchEvent(new CustomEvent("carddesk-rename",{detail:{name:s.name,key:s.key,
-        existing:scene?.staging==="."?[]:folders.destination.filter(f=>f.existing).map(f=>f.name)}}));
+        existing:folders.destination.map(f=>f.name)}}));
   }
   function paintSelection() {
     pickedDestinations=new Set([...picked].map(k=>shootFor(k).dst));

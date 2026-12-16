@@ -290,7 +290,8 @@
 <dialog id="renameDialog" aria-labelledby="renameTitle">
   <form id="renameForm">
     <h2 id="renameTitle">Rename shoot</h2>
-    <label>Shoot name <input id="shootName" maxlength="160" required></label>
+    <label>Shoot name <input id="shootName" list="shootNames" required></label>
+    <datalist id="shootNames"></datalist>
     <p id="renameError" role="alert"></p>
     <footer><button class="cancel" id="cancelRename" type="button">Cancel</button> <button id="applyRename">Rename</button></footer>
   </form>
@@ -683,11 +684,12 @@ const renameDialog=el("renameDialog"), nameField=el("shootName");
 let renameTarget=null;
 nameField.oninput=()=>{
   const name=nameField.value.replaceAll("\\","/");
-  el("applyRename").textContent=name!==renameTarget.name && renameTarget.existing.includes(name)?"Merge":"Rename";
+  el("applyRename").textContent=name!==renameTarget.name && renameTarget.existing.some(target=>target!==renameTarget.name && target.toLowerCase()===name.toLowerCase())?"Merge":"Rename";
 };
 document.addEventListener("carddesk-rename",({detail})=>{
   if (!api || busy || version<=0 || renameDialog.open) return;
   renameTarget={...detail,version};
+  el("shootNames").replaceChildren(...detail.existing.filter(name=>name!==detail.name).map(name=>new Option(name,name)));
   nameField.value=detail.name;
   nameField.oninput();
   el("renameError").textContent="";
@@ -747,6 +749,11 @@ async function openDialog(revision,d,action) {
     el("editScope").hidden=el("folderField").hidden=el("dialogApply").hidden=!editing;
     el("dialogOpen").hidden=editing;
     el("dialogOpen").disabled=!data.rows.length;
+    el("folderName").oninput=()=>{
+      const name=el("folderName").value.replaceAll("\\","/").toLowerCase();
+      el("dialogApply").textContent=data.choices.some(n=>n!==data.name && n.toLowerCase()===name)
+        ?"Merge selected files":"Apply to selected files";
+    };
     el("dialogApply").textContent="Apply to selected files";
     el("dialogCancel").classList.toggle("cancel",editing);
     el("dialogCancel").textContent=editing?"Cancel":"Close";

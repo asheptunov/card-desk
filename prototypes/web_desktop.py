@@ -4,6 +4,7 @@ import io
 import sys
 import threading
 import time
+from collections import defaultdict
 from concurrent.futures import CancelledError
 from dataclasses import asdict, replace
 from functools import lru_cache
@@ -55,6 +56,8 @@ class ReviewAPI:
         self._last_folder = None
         self._history = PlanHistory()
         self._groups = []
+        self._current_folders = None
+        self._planned = []
         self._dialog_rows = []
         self._dialog_id = 0
         self._thumbnails = lru_cache(maxsize=128)(_jpeg)
@@ -88,6 +91,22 @@ class ReviewAPI:
         self._last_folder = None
         self._history = PlanHistory()
         self._groups = []
+        self._current_folders = None
+        self._planned = []
+
+    def _transfers(self):
+        return self._groups if self._current_folders is None else self._planned
+
+    def _changes(self, groups, destination):
+        if self._current_folders is None:
+            return groups
+        changes = []
+        for name, items in groups:
+            folder = self._current_folders.get(name) or inside(destination, output_path(name))
+            moved = [item for item in items if item.path.parent != folder]
+            if moved:
+                changes.append((name, moved))
+        return changes
 
     def set_move(self, enabled):
         with self._lock:
@@ -143,7 +162,7 @@ class ReviewAPI:
                 self._next_import_refresh = time.monotonic() + 0.5
             result = dict(locations=self._locations.copy(), output=self._output_path(), scanned=bool(self._review and not self._busy), search=asdict(self._preferences.search), busy=self._busy, cancelling=self._cancel.is_set(), message=self._message,
                           importing=self._importing, import_complete=self._import_complete, needs_rescan=self._needs_rescan,
-                          capacity="", can_import=False, move=self._move, planned=sum(len(g) for _,g in self._groups),
+                          capacity="", can_import=False, move=self._move, planned=sum(len(g) for _,g in self._transfers()),
                           smooth_scrolling=self._preferences.smooth_scrolling, hover_timing=self._preferences.hover_timing,
                           scan_statistics=self._stats.text() if self._stats and self._preferences.scan_statistics and not self._importing else "",
                           updates_enabled=self._updates is not None,
@@ -155,7 +174,7 @@ class ReviewAPI:
                           can_scan=bool(self._preferences.source and self._preferences.destination))
             if not self._busy and not self._needs_rescan and not self._import_complete and self._review and self._review.items:
                 result["capacity"], result["can_import"] = import_capacity(
-                    self._output_path(), self._groups, self._preferences, self._move)
+                    self._output_path(), self._transfers(), self._preferences, self._move)
             if seen != self._version:
                 result.update(scene=dict(self._review.scene,version=self._version) if self._review else None, remap=self._remap)
             return result
@@ -254,7 +273,7 @@ class ReviewAPI:
             if self._busy or self._review is None or version != self._version:
                 raise ValueError("Scan folders to see the details.")
             model = self._review.model
-            lines = [f"{item.when}  {item.clock}  {display_path(item.path,model.root)}  ·  {item.match or 'New'}"
+            lines = [f"{item.when}  {item.clock}  {display_path(item.path,model.root)}  ·  {model.status(item)}"
                      for item in model.items]
             lines.extend(f"Unhandled · {display_path(p,model.root)}" for rows in model.rows.values()
                          for p, status in rows if status == "Unsupported file type")
@@ -394,8 +413,9 @@ class ReviewAPI:
             if not self._locations_ready():
                 return
             destination = Path(self._output_path())
-            self._check_outputs(destination,self._groups)
-            capacity, enabled = import_capacity(destination, self._groups, self._preferences, self._move)
+            transfers = self._transfers()
+            self._check_outputs(destination,transfers)
+            capacity, enabled = import_capacity(destination, transfers, self._preferences, self._move)
             if not enabled:
                 self._message = capacity
                 return
@@ -408,7 +428,7 @@ class ReviewAPI:
             self._eta = PhaseETA()
             self._percent = None
             self._import_worker = threading.Thread(target=self._import,
-                args=(destination, self._review.items, self._groups, self._preferences))
+                args=(destination, self._review.items, transfers, self._preferences))
             self._import_worker.start()
 
     def _check_cancel(self):
@@ -444,11 +464,12 @@ class ReviewAPI:
             remaining = [item for item in group if not item.match]
             if remaining:
                 groups.append((name, remaining))
-        updated = FolderMap(model.root, model.items, groups, model.ignored, model.excluded, existing, model.staging)
+        updated = FolderMap(model.root, model.items, groups, model.ignored, model.excluded, existing, model.staging, model.current_folders)
         # Keep each shoot's color stable as earlier shoots finish.
         updated.colors.update(model.colors)
         review = WebReview(updated)
         self._review, self._groups = review, groups
+        self._planned = self._changes(groups, Path(self._output_path()))
         self._remap = review.remap(previous)
         self._version += 1
         self._history = PlanHistory()
@@ -458,7 +479,8 @@ class ReviewAPI:
         try:
             if self._move:
                 count, skipped = move_groups(Path(self._locations["source"]), destination, groups,
-                    self._progress, prefs.layout, self._check_cancel, self._file_verified, prefs.search.sources,activity=self._activity)
+                    self._progress, prefs.layout, self._check_cancel, self._file_verified, prefs.search.sources,activity=self._activity,
+                    current_folders=self._current_folders)
             else:
                 count, skipped = ingest(destination, items, groups, self._progress, prefs.import_what_fits,
                                     prefs.layout, self._check_cancel, self._file_verified, patterned=True,activity=self._activity)
@@ -503,18 +525,32 @@ class ReviewAPI:
         def publish(items, ignored, excluded, names):
             check()
             existing = {name: counts.get(name, 0) for name in names}
-            groups = shoot_groups(items, existing, self._layout if self._move else None, self._preferences.search.pattern)
             sources = [source, *(Path(p).resolve() for p in self._preferences.search.sources)]
-            groups = [(name+"-shoot" if any(s == destination/name for s in sources) else name, group)
-                      for name, group in groups]
+            current_folders = None
+            if self._move and any(destination.is_relative_to(s) for s in sources):
+                current_folders = {}
+                by_folder = defaultdict(list)
+                items = [replace(item, match="", comparison=item.match) for item in items]
+                for item in items:
+                    parent = item.path.parent
+                    name = display_path(parent, destination).as_posix()
+                    current_folders[name] = parent
+                    by_folder[name].append(item)
+                groups = list(by_folder.items())
+            else:
+                groups = shoot_groups(items, existing, self._layout if self._move else None, self._preferences.search.pattern)
+                groups = [(name+"-shoot" if any(s == destination/name for s in sources) else name, group)
+                          for name, group in groups]
             model = FolderMap(source, items, groups, ignored, excluded,
-                              existing, "." if self._move else "")
+                              existing, "." if self._move else "", current_folders=current_folders)
             review = WebReview(model)
             with self._lock:
                 check()
                 self._remap = review.remap(self._review) if self._review else {}
                 self._review = review
                 self._groups = groups
+                self._current_folders = current_folders
+                self._planned = self._changes(groups, destination)
                 self._version += 1
 
         message = "Scan stopped."
@@ -530,6 +566,8 @@ class ReviewAPI:
                        if items else "No supported captures found in the configured source folders.")
             if ignored:
                 message += f" · {len(ignored):,} unsupported"
+            if self._current_folders is not None and items:
+                message = "Scan complete · Edit a folder to plan a move."
         except CancelledError:
             message = "Scan cancelled."
         except Exception as error:
@@ -598,7 +636,12 @@ class ReviewAPI:
                             (not self._move and any(n != dest for n in review.model.linked_existing))),
                         shoot=review.shoot_by_path[group[0].path] if editable else None,
                         plan=review.keys.get(node) if current else None,times=times,
-                        splitName=split_name(dest,review.model.destinations) if editable and len(group)>1 else None)
+                        splitName=self._split_name(dest) if editable and len(group)>1 else None)
+
+    def _split_name(self, dest):
+        if self._current_folders is not None:
+            dest = Path(dest).name or "Shoot"
+        return split_name(dest,self._review.model.destinations)
 
     def dialog(self,version,key,capture,action):
         with self._lock:
@@ -614,7 +657,7 @@ class ReviewAPI:
                 title = dest
             elif action == "source":
                 title = "Source files"
-                rows = [(review.items[i].path,review.items[i].match or "To import") for i in members]
+                rows = [(review.items[i].path,review.model.status(review.items[i])) for i in members]
                 rows.extend((p,"Unsupported file type") for p in review.extra_paths.get(key,()))
                 if current:
                     selected = next(n for n,i in enumerate(members) if review.items[i] is current)
@@ -663,8 +706,13 @@ class ReviewAPI:
             if not editable:
                 raise ValueError("Choose a shoot with incoming files.")
             if action=="split" and name is None:
-                name = split_name(dest,review.model.destinations)
-            name = output_path(name)
+                name = self._split_name(dest)
+            if action in ("rename","shoot_name"):
+                name = name.replace("\\","/")
+                if name not in review.model.destinations:
+                    name = next((d for d in review.model.destinations if d != dest and d.lower() == name.lower()),name)
+            if self._current_folders is None or name not in self._current_folders:
+                name = output_path(name)
             if action=="split":
                 if type(boundary) is not int or not 0<boundary<len(group) or name==dest:
                     raise ValueError("Choose a file after the first and a different folder name.")
@@ -676,8 +724,6 @@ class ReviewAPI:
                 if name==dest:
                     return review.keys["destination",dest]
                 if action=="shoot_name":
-                    if self._move or name not in review.model.existing:
-                        review.model.check_rename(dest,name)
                     source = None
                 moved = [i for i in group if source is None or i.path.parent==review.model.root/source]
                 paths = {i.path for i in moved}
@@ -693,17 +739,20 @@ class ReviewAPI:
     def _check_outputs(self, destination, groups):
         destination = destination.resolve()
         protected = [Path(self._locations["source"]).resolve(), *(Path(p).resolve() for p in self._preferences.search.sources)]
+        if self._current_folders is not None:
+            protected = []
         protected.extend(p for p in map(Path,self._preferences.search.destinations) if not destination.is_relative_to(p))
         for name,_ in groups:
-            target = inside(destination, output_path(name))
+            target = (self._current_folders or {}).get(name) or inside(destination, output_path(name))
             if any(target.is_relative_to(p) or p.is_relative_to(target) for p in protected):
                 raise ValueError(f"Choose a shoot outside the search folders: {name}")
 
     def _apply(self,groups,name,previous,record=True):
+        changes = self._changes(groups, Path(self._output_path()))
         if self._locations["destination"]:
-            self._check_outputs(Path(self._output_path()),groups)
+            self._check_outputs(Path(self._output_path()),changes)
         if self._move:
-            move_targets(self._review.model.root, Path(self._output_path()).resolve(), groups, self._layout, self._preferences.search.sources)
+            move_targets(self._review.model.root, Path(self._output_path()).resolve(), groups, self._layout, self._preferences.search.sources,self._current_folders)
         model = self._review.model.with_groups(groups)
         updated = WebReview(model,previous=self._review)
         if record:
@@ -711,6 +760,10 @@ class ReviewAPI:
         self._remap = updated.remap(self._review)
         self._last_folder = name
         self._groups,self._review = groups,updated
+        self._planned = changes
+        if self._current_folders is not None:
+            count = sum(len(items) for _,items in changes)
+            self._message = f"{count:,} to move"
         self._version += 1
         return updated.keys.get(("destination",name))
 

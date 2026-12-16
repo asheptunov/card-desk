@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from card_desk import DB, rename_exclusive
 from comparison_cache import ComparisonCache
-from intake_settings import Preferences
+from intake_settings import FolderSearch, Preferences
 from prototypes.web_desktop import ReviewAPI
 
 
@@ -139,8 +139,47 @@ class MoveTests(unittest.TestCase):
         self.scan()
         self.assertEqual(self.api.state(-1)["planned"], 1)
 
-    def test_source_or_descendant_destination_rejected(self):
-        from card_desk import validate_move_roots
-        for dest in (self.source, self.source/"inside"):
-            with self.assertRaisesRegex(ValueError, "outside the source"):
-                validate_move_roots(self.source, dest)
+    def test_organize_in_place_from_current_folders(self):
+        for nested in (False, True):
+            with self.subTest(nested=nested):
+                root = self.library/str(nested)
+                output = root/"Organized" if nested else root
+                mixed = root/"DCIM"/"100"
+                kept = root/"Beach"
+                for folder in (mixed, kept, output):
+                    folder.mkdir(parents=True, exist_ok=True)
+                for name in ("a.jpg", "b.jpg", "c.jpg"):
+                    (mixed/name).write_bytes(name.encode())
+                (kept/"other.jpg").write_bytes(b"other")
+                archive = self.library/("Archive "+str(nested))
+                archive.mkdir()
+                duplicate = archive/"archived.jpg"
+                duplicate.write_bytes(b"a.jpg")
+                search = FolderSearch(destinations=(str(archive),))
+                self.api = ReviewAPI(Preferences(str(root),str(output),search=search))
+                self.api.set_move(True)
+                self.scan()
+                state = self.api.state(-1)
+                self.assertEqual(state["planned"],0)
+                self.assertFalse(state["can_import"])
+                self.assertIn(str(duplicate), self.api.scan_details(self.api._version))
+                self.assertTrue(all(r["stationary"] for r in state["scene"]["routes"]))
+                def shoot(path):
+                    return self.api._review.shoot_by_path[path]
+                self.api.edit(self.api._version,shoot(mixed/"a.jpg"),0,"split","New shoot",1)
+                self.assertEqual(self.api.state(-1)["planned"],2)
+                self.api.restore(self.api._version,False)
+                self.assertEqual(self.api.state(-1)["planned"],0)
+                self.api.restore(self.api._version,True)
+                existing_name=self.api._review.model.target[kept/"other.jpg"]
+                self.api.edit(self.api._version,shoot(mixed/"b.jpg"),0,"shoot_name",existing_name,0)
+                self.assertEqual(self.api.state(-1)["planned"],2)
+                self.api.restore(self.api._version,False)
+                self.api.merge(self.api._version,[shoot(mixed/"b.jpg"),shoot(kept/"other.jpg")],shoot(kept/"other.jpg"))
+                self.api.edit(self.api._version,shoot(mixed/"a.jpg"),0,"shoot_name","Renamed",0)
+                self.assertEqual(self.move()["message"],"3 files moved.")
+                self.assertTrue((output/"Renamed/a.jpg").is_file())
+                self.assertEqual(duplicate.read_bytes(), b"a.jpg")
+                self.assertEqual({p.name for p in kept.iterdir()},{"other.jpg","b.jpg","c.jpg"})
+                self.scan()
+                self.assertEqual(self.api.state(-1)["planned"],0)
