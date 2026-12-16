@@ -2460,7 +2460,7 @@ function run(gl, scene, initialSelection) {
     }
     setZoom(view,factor,anchor);
   }
-  let wheelFrame=0,wheelKind="",wheelRemainder=0;
+  let wheelFrame=0,wheelKind="",wheelRemainder=0,wheelApply;
   function stopWheel() {
     cancelAnimationFrame(wheelFrame); wheelFrame=0; wheelKind=""; wheelRemainder=0;
     delete stage.dataset.scrolling;
@@ -2471,14 +2471,14 @@ function run(gl, scene, initialSelection) {
       stopWheel(); apply(delta); return;
     }
     if (kind!==wheelKind || Math.sign(delta)!==Math.sign(wheelRemainder)) stopWheel();
-    cancelAnimationFrame(wheelFrame);
-    wheelKind=kind;wheelRemainder+=delta;
+    wheelKind=kind;wheelRemainder+=delta;wheelApply=apply;
+    if (wheelFrame) return;
     stage.dataset.scrolling=kind;
-    let last=performance.now();
+    let last=performance.now()-16;
     function frame(now) {
       const fraction=1-Math.exp(-Math.max(1,now-last)/38);
       const step=Math.abs(wheelRemainder)<.4?wheelRemainder:wheelRemainder*fraction;
-      wheelRemainder-=step;last=now;apply(step);
+      wheelRemainder-=step;last=now;wheelApply(step);
       if (wheelRemainder) wheelFrame=requestAnimationFrame(frame);
       else stopWheel();
     }
