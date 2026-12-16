@@ -34,29 +34,39 @@ class MoveTests(unittest.TestCase):
         self.api._import_worker.join(5)
         return self.api.state(-1)
 
-    def test_rename_with_new_file_id_verifies_content(self):
-        (self.source/"a.jpg").write_bytes(b"original")
+    def test_move_skips_content_reads_even_when_file_ids_change(self):
+        for name in ("a.jpg", "a.xmp", "b.jpg"):
+            (self.source/name).write_bytes(b"original")
         self.scan()
-        from card_desk import digest
-        with patch("card_desk.os.path.samestat", return_value=False), patch("card_desk.digest", wraps=digest) as read:
-            self.assertEqual(self.move()["message"], "1 file moved.")
-        read.assert_called_once()
-        self.assertEqual(read.call_args.args[0].read_bytes(), b"original")
-
-    def test_changed_content_with_new_file_id_is_not_recorded(self):
-        (self.source/"a.jpg").write_bytes(b"original")
-        self.scan()
-
-        def replace(source, target):
-            rename_exclusive(source, target)
-            target.write_bytes(b"modified")
-
-        with patch("card_desk.os.path.samestat", return_value=False), patch("card_desk.rename_exclusive", replace):
-            self.assertIn("Moved file changed", self.move()["message"])
+        with (patch("card_desk.os.path.samestat", return_value=False),
+              patch.object(ComparisonCache, "digest", side_effect=AssertionError("source hash")),
+              patch.object(ComparisonCache, "remember_verified", side_effect=AssertionError("probe")),
+              patch("card_desk.digest", side_effect=AssertionError("target hash"))):
+            self.assertEqual(self.move()["message"], "3 files moved.")
         with closing(sqlite3.connect(self.library/DB)) as db:
-            self.assertEqual(db.execute("select count(*) from seen").fetchone()[0], 0)
+            self.assertEqual(db.execute("select count(*) from move_family").fetchone()[0], 0)
 
-    def test_parent_move_cache_matches_and_mode_reset(self):
+    def test_changed_size_after_rename_is_rejected(self):
+        (self.source/"a.jpg").write_bytes(b"original")
+        self.scan()
+
+        def truncate(source, target):
+            rename_exclusive(source, target)
+            target.write_bytes(b"short")
+
+        with patch("card_desk.rename_exclusive", truncate):
+            self.assertIn("Moved file changed", self.move()["message"])
+
+    def test_batch_reserves_duplicate_names(self):
+        for folder in ("one", "two"):
+            (self.source/folder).mkdir()
+            (self.source/folder/"a.jpg").write_bytes(folder.encode())
+        self.scan()
+        self.api._groups = [("Together", self.api._review.items)]
+        self.assertEqual(self.move()["message"], "2 files moved.")
+        self.assertEqual({p.read_bytes() for p in (self.library/"Together").rglob("a.jpg")}, {b"one", b"two"})
+
+    def test_parent_move_matches_and_mode_reset(self):
         (self.source/"a.jpg").write_bytes(b"new photo")
         (self.source/"keep.jpg").write_bytes(b"existing")
         (self.library/"Archived").mkdir()
@@ -71,9 +81,7 @@ class MoveTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b"new photo")
         self.assertEqual({p.name for p in self.source.iterdir()}, {"keep.jpg", "notes.txt"})
         with closing(sqlite3.connect(self.library/DB)) as db:
-            self.assertEqual(db.execute("select path from seen").fetchone()[0], str(target.relative_to(self.library)))
-        with ComparisonCache() as cache, patch("comparison_cache.full_digest", side_effect=AssertionError("uncached")):
-            cache.digest(target)
+            self.assertIsNone(db.execute("select 1 from sqlite_master where name='seen'").fetchone())
         self.api.set_move(False)
         self.assertFalse(self.api.state(-1)["can_import"])
         self.assertIsNone(self.api._review)
@@ -104,24 +112,25 @@ class MoveTests(unittest.TestCase):
         self.assertEqual({p.name for p in (shoot/"a-set-2").iterdir()}, {"a.jpg","a.xmp"})
 
     def test_cancel_after_completed_family_and_resume(self):
-        for name in ("a.jpg","a.xmp","b.jpg"):
+        for name in ("a.jpg","a.xmp","b.jpg","b.xmp"):
             (self.source/name).write_bytes(name.encode())
         self.scan()
         progress = self.api._progress
         def cancel(message, done, total):
             if message.startswith("Moving ") and done:
-                self.assertEqual(message,"Moving 66% (2 of 3 files)")
+                self.assertEqual(message,"Moving 50% (2 of 4 files)")
                 read,written = self.api.state(-1)["rates"]
-                self.assertGreater(read,0)
+                self.assertEqual(read,0)
                 self.assertEqual(written,0)
                 raise CancelledError()
             progress(message, done, total)
         with patch.object(self.api, "_progress", cancel):
             self.assertTrue(self.move()["needs_rescan"])
         self.assertIsNone(self.api.state(-1)["rates"])
-        self.assertEqual([p.name for p in self.source.iterdir()], ["b.jpg"])
+        self.assertEqual({p.name for p in self.source.iterdir()}, {"b.jpg","b.xmp"})
         self.scan()
-        self.assertEqual(self.move()["message"], "1 file moved.")
+        self.assertFalse(any(i.resume_folder for i in self.api._review.items))
+        self.assertEqual(self.move()["message"], "2 files moved.")
 
     def test_changed_file_stays_in_source_and_history_alone_does_not_skip_it(self):
         path = self.source/"a.jpg"

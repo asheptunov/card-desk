@@ -7,6 +7,7 @@ import queue
 import re
 import shutil
 import sqlite3
+import stat
 import struct
 import sys
 import threading
@@ -428,8 +429,8 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
             target = brick/folder
             valid_folder = target.is_relative_to(brick) or (in_place and any(target.is_relative_to(root) for root in sources))
             if (valid_folder and target.resolve() == target and
-                    (target == brick/shoot or target.parent == brick/shoot) and cache.digest(p) == pending[2]):
-                item.sha, item.resume_folder = pending[2], folder
+                    (target == brick/shoot or target.parent == brick/shoot) and pending_move_matches(item, pending[2], cache)):
+                item.resume_folder = folder
                 item.resume_shoot = shoot if in_place else output_path(shoot)
         if item.size in history or named.get((item.size,p.name.casefold())):
             item.sha = cache.digest(p)
@@ -754,6 +755,63 @@ def move_targets(source, brick, groups, layout, extras=(), current_folders=None)
     return targets, units
 
 
+def pending_move_matches(item, token, cache):
+    # Older recovery records used a SHA-256 instead of the scan signature.
+    if token and token.startswith("stat:"):
+        # An interrupted batch may include sets we never started. Resume
+        # only when the first file of this set has actually left the source.
+        prefix = "stat:" + item.move_signature + "|"
+        return token.startswith(prefix) and not os.path.lexists(token[len(prefix):])
+    item.sha = cache.digest(item.path)
+    return item.sha == token
+
+
+def move_batches(units, targets, brick, volume, db, check):
+    # Persist companion destinations before the first rename. Reserve names
+    # within a batch because the preceding targets don't exist on disk yet.
+    ready = set()
+    for start in range(0, len(units), 64):
+        batch = units[start:start+64]
+        reserved = set()
+        plans = []
+        records = []
+        for unit in batch:
+            check()
+            folder = targets[unit[0].path]
+            shoot = display_path(folder,brick).as_posix()
+            dest = folder
+            resume = next((i.resume_folder for i in unit if i.resume_folder and i.resume_shoot == shoot), None)
+            if resume:
+                dest = inside(brick, resume)
+            number = 1
+            while (dest.exists() and not dest.is_dir()) or any(
+                    dest/i.path.name in reserved or os.path.lexists(dest/i.path.name) for i in unit):
+                check()
+                number += 1
+                dest = inside(folder, folder_name(f"{unit[0].path.stem}-set-{number}"))
+            if dest not in ready:
+                if dest.resolve() != dest:
+                    raise ValueError(f"Destination changed. Scan again: {dest}")
+                dest.mkdir(parents=True, exist_ok=True)
+                ready.add(dest)
+            if dest.stat().st_dev != volume:
+                raise ValueError(f"Choose a shoot folder on the source drive: {dest}")
+            reserved.update(dest/i.path.name for i in unit)
+            plans.append((unit, dest))
+            if len(unit) > 1:
+                records.extend((str(i.path), i.size, i.stamp,
+                                f"stat:{i.move_signature}|{unit[0].path}",
+                                str(display_path(dest,brick)), shoot) for i in unit[1:])
+        if records:
+            db.executemany("insert or replace into move_family values (?,?,?,?,?,?)", records)
+            db.commit()
+        yield from plans
+        if records or any(i.resume_folder for unit in batch for i in unit):
+            db.executemany("delete from move_family where source=?",
+                           [(str(i.path),) for unit in batch for i in unit])
+            db.commit()
+
+
 def move_groups(source, brick, groups, progress, layout, check, verified, extras=(), activity=None, current_folders=None):
     source, brick = source.resolve(), brick.resolve()
     sources = [source, *(Path(p).resolve() for p in extras)]
@@ -764,29 +822,11 @@ def move_groups(source, brick, groups, progress, layout, check, verified, extras
     count = 0
     with import_lock(brick), ComparisonCache(check=check,stats=activity) as cache, closing(sqlite3.connect(brick/DB)) as db:
         db.execute("pragma synchronous=FULL")
-        db.execute("create table if not exists seen (sha text primary key,size integer,path text)")
-        if "path" not in {r[1] for r in db.execute("pragma table_info(seen)")}:
-            db.execute("alter table seen add column path text")
         db.execute("create table if not exists move_family (source text primary key,size integer,stamp integer,sha text,folder text)")
         if "shoot" not in {r[1] for r in db.execute("pragma table_info(move_family)")}:
             db.execute("alter table move_family add column shoot text")
-        for unit in units:
+        for unit, dest in move_batches(units, targets, brick, volume, db, check):
             check()
-            folder = targets[unit[0].path]
-            shoot = display_path(folder, brick).as_posix()
-            folder.mkdir(parents=True,exist_ok=True)
-            dest = folder
-            resume = next((i.resume_folder for i in unit if i.resume_folder and i.resume_shoot == shoot), None)
-            if resume:
-                dest = inside(brick, resume)
-            number = 1
-            while (dest.exists() and not dest.is_dir()) or any(os.path.lexists(dest/i.path.name) for i in unit):
-                check()
-                number += 1
-                dest = inside(folder, folder_name(f"{unit[0].path.stem}-set-{number}"))
-            dest.mkdir(exist_ok=True)
-            if dest.stat().st_dev != volume:
-                raise ValueError(f"Choose a shoot folder on the source drive: {dest}")
             prepared = []
             for item in unit:
                 path = item.path
@@ -796,43 +836,30 @@ def move_groups(source, brick, groups, progress, layout, check, verified, extras
                 before = path.stat()
                 if before.st_dev != volume or signature(before) != item.move_signature:
                     raise ValueError(f"Source changed or is on another drive. Scan again: {path}")
-                sha = cache.digest(path)
-                if signature(path.stat()) != signature(before) or (item.sha and item.sha != sha):
-                    raise ValueError(f"Source changed. Scan again: {path}")
-                prepared.append((item, dest/path.name, before, sha))
+                prepared.append((item, dest/path.name, before))
             check()
-            if len(unit) > 1:
-                db.executemany("insert or replace into move_family values (?,?,?,?,?,?)",
-                               [(str(i.path), i.size, i.stamp, sha, str(display_path(dest,brick)), shoot) for i,_,_,sha in prepared])
-                db.commit()
             moved = []
             try:
-                for item, target, before, sha in prepared:
+                for item, target, before in prepared:
                     if signature(item.path.stat()) != signature(before) or target.parent.resolve() != dest:
                         raise ValueError("A file or folder changed. Scan again.")
                     rename_exclusive(item.path, target)
                     moved.append((item, target, before))
+                    # exFAT can change the file ID on rename. Check metadata
+                    # without reading the payload or claiming a verified copy.
+                    after = target.lstat()
+                    if (not stat.S_ISREG(after.st_mode) or after.st_dev != volume
+                            or after.st_size != item.size or after.st_mtime_ns != item.stamp):
+                        raise IOError(f"Moved file changed. Scan again: {target}")
             except Exception:
                 for item, target, before in reversed(moved):
-                    if os.path.samestat(before, target.stat()):
+                    if os.path.samestat(before, target.lstat()):
                         rename_exclusive(target, item.path)
                 raise
-            for item, target, before, sha in prepared:
-                after = target.stat()
-                # exFAT can assign a new file ID on rename. Verify the bytes
-                # without consulting the destination cache if metadata differs.
-                unchanged = os.path.samestat(before, after) and after.st_mtime_ns == item.stamp
-                if (after.st_dev != volume or after.st_size != item.size or target.is_symlink()
-                        or (not unchanged and (digest(target, checked_read(check, activity)) != sha
-                                               or signature(target.stat()) != signature(after)))):
-                    raise IOError(f"Moved file changed. Scan again: {target}")
-                cache.remember_verified(target, after, sha)
+            for item, target, before in prepared:
                 cache.forget_path(item.path)
-                location = display_path(target,brick)
-                db.execute("INSERT OR REPLACE INTO seen (sha,size,path) VALUES (?,?,?)", (sha,item.size,str(location)))
-                db.execute("DELETE FROM move_family WHERE source=?", (str(item.path),))
-                db.commit()
-                verified(item,sha,location,True)
+                cache.forget_path(target)
+                verified(item, "", display_path(target,brick), True)
                 count += 1
             progress(file_progress("Moving",count,len(targets)), count, len(targets))
     return count, 0

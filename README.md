@@ -23,7 +23,7 @@ Copy mode keeps the originals on the card. Its SQLite history on the library dri
 
 In **Import…**, select **Move** in the **Copy / Move** control. For example, select `E:\Pictures\Unsorted` as **Source** and `E:\Pictures` as **Destination**. Choose **Scan folders**, review the date groups and any shoot edits, then reopen **Import…** and choose **Move N files**. A shoot named `Beach` lands in `E:\Pictures\Beach`. Card Desk opens in Copy mode each time.
 
-Move searches the selected source folders for your configured media and companion types. It checks files currently present elsewhere in the destination tree for duplicates. Files marked **Already found** and unsupported files stay in the source. If a companion set is partly new, the set moves together. A filename conflict places the incoming files in a numbered subfolder of the shoot. Moves rename files on the same volume and store their checksums under their new paths. After cancelling, scan again to review the remaining files.
+Move searches the selected source folders for your configured media and companion types. It checks files currently present elsewhere in the destination tree for duplicates. Files marked **Already found** and unsupported files stay in the source. If a companion set is partly new, the set moves together. A filename conflict places the incoming files in a numbered subfolder of the shoot. Move renames files on the same volume, checks source metadata against the scan, and checks size and modification time after each rename. Move skips content verification and leaves verified copy history unchanged. Scans can still read files to compare potential duplicates. After cancelling, scan again to review the remaining files.
 
 ### Search folders and output patterns
 
