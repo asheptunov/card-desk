@@ -1435,8 +1435,8 @@ function run(gl, scene, initialSelection) {
   function paintBubble(surface,bubble,box,shoot) {
     const [,shape,density,rim]=surface.children, {rise,flat,shoulder}=bubble;
     const l=bubble.center-box.left-flat/2,r=l+flat,a=l-shoulder,b=r+shoulder,k=shoulder/3;
-    const h=box.height,w=box.width;
-    let path=`M0 0 H${a} C${a+k} 0 ${l-k} ${-rise} ${l} ${-rise} H${r} C${r+k} ${-rise} ${b-k} 0 ${b} 0 H${w} V${h} H${b} C${b-k} ${h} ${r+k} ${h+rise} ${r} ${h+rise} H${l} C${l-k} ${h+rise} ${a+k} ${h} ${a} ${h} H0 Z`;
+    const h=box.height,w=box.width,drop=bubble.drop??rise;
+    let path=`M0 0 H${a} C${a+k} 0 ${l-k} ${-rise} ${l} ${-rise} H${r} C${r+k} ${-rise} ${b-k} 0 ${b} 0 H${w} V${h} H${b} C${b-k} ${h} ${r+k} ${h+drop} ${r} ${h+drop} H${l} C${l-k} ${h+drop} ${a+k} ${h} ${a} ${h} H0 Z`;
     if (bubble.side===0) path=`M0 0 H${a} C${a+k} 0 ${l-k} ${-rise} ${l} ${-rise} H${w} V${h+rise} H${l} C${l-k} ${h+rise} ${a+k} ${h} ${a} ${h} H0 Z`;
     if (bubble.side===1) path=`M0 ${-rise} H${r} C${r+k} ${-rise} ${b-k} 0 ${b} 0 H${w} V${h} H${b} C${b-k} ${h} ${r+k} ${h+rise} ${r} ${h+rise} H0 Z`;
     shape.setAttribute("d",path);rim.setAttribute("d",path);
@@ -1454,7 +1454,7 @@ function run(gl, scene, initialSelection) {
       if(end>i) {
         const pos=timeFraction(markTime((shoot.times[i]+shoot.times[end-1])/2,shoot))*width-x0;
         const thick=1.75+Math.min(6,.9*Math.log2(end-i));
-        marks.push(`M${pos-thick/2} -58h${thick}v${h+116}h${-thick}Z`);i=end;
+        marks.push(`M${pos-thick/2} -${h+114}h${thick}v${3*h+228}h${-thick}Z`);i=end;
       }
     }
     density.setAttribute("d",marks.join(""));
@@ -1549,11 +1549,15 @@ function run(gl, scene, initialSelection) {
     const x=timeFraction(shoot.times[index])*timeline.clientWidth-button.offsetLeft;
     const layout=lensLayout(left,right,clientX??(box.left+x),Math.min(350,220*ratio));
     const {center,w,flat}=layout;
-    const bubble=bubbleGeometry(layout,box,view,amount);
+    // Center the enlarged preview where it fits, including partially visible rows.
+    const roomTop=view.top+21, roomBottom=view.bottom-2;
+    const height=Math.max(0,Math.min(box.height+112,roomBottom-roomTop));
+    const topEdge=Math.max(roomTop,Math.min(roomBottom-height,box.top+(box.height-height)/2));
+    const bubble={...layout,rise:(box.top-topEdge)*amount,drop:(topEdge+height-box.bottom)*amount};
     lens.bubble=bubble;
     const headingTop=box.top-bubble.rise-20;
     const imageTop=Math.max(view.top+1,box.top-bubble.rise+2);
-    const imageBottom=Math.min(view.bottom-1,box.bottom+bubble.rise-2);
+    const imageBottom=Math.min(view.bottom-1,box.bottom+bubble.drop-2);
     const h=Math.max(0,Math.min(w/ratio,imageBottom-imageTop));
     paintBubble(svg,bubble,box,shoot);
     const mainWidth=Math.min(w,h*ratio), top=imageTop+(imageBottom-imageTop-h)/2;
@@ -1597,10 +1601,6 @@ function run(gl, scene, initialSelection) {
   }
   function magnifyCapture(shoot,index,clientX=null) {
     if (!byId("filmstrip") || !shoot?.files?.length || layerRows.length) {clearBrowseLens();return;}
-    if (timeline.classList.contains("compact")) {
-      showCaptureTimes([shoot.times[index]],shootButtons[shoots.indexOf(shoot)]);
-      return;
-    }
     const entering=browseLens?.shoot!==shoot;
     if (entering) {
       leaveBrowseLens();
@@ -3069,12 +3069,18 @@ function run(gl, scene, initialSelection) {
     if (before) {layoutPhotos();settleEdit(before,beforePhotos,wasPreview);}
   }
   updateScene(scene,initialSelection);
-  document.addEventListener("scroll",clearBrowseLens,true);
+  function scrollBrowseLens(event) {
+    if (!browseLens || !(event.target===timeline || event.target.contains?.(timeline))) return;
+    const hit=lastPointer && document.elementFromPoint(lastPointer.clientX,lastPointer.clientY);
+    if (browseLens.clientX!=null && !browseLens.button.contains(hit)) clearBrowseLens();
+    else positionBrowseLens();
+  }
+  document.addEventListener("scroll",scrollBrowseLens,true);
   const observer = new ResizeObserver(resize);
   observer.observe(stage);
   observer.observe(map);observer.observe(timeline);
   return {update:updateScene, dispose() {
-    clearBrowseLens(); document.removeEventListener("scroll",clearBrowseLens,true);
+    clearBrowseLens(); document.removeEventListener("scroll",scrollBrowseLens,true);
     stopWheel();
     finishEditMotion();
     document.removeEventListener("click",dismissOutside,true);

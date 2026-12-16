@@ -601,6 +601,18 @@ def run_smoke(api_type, create_window, engine):
                 until("document.querySelector('.film-photo img')?.naturalWidth")
                 js("document.querySelector('#timeline').dispatchEvent(new KeyboardEvent('keydown',{key:'0',ctrlKey:true,bubbles:true}))")
                 until("document.querySelector('#times').innerText===window.originalTimes && document.querySelector('#timeScroll').getAttribute('aria-disabled')==='true'")
+                if engine=="edgechromium":
+                    found=next(i for i,s in enumerate(api._review.scene["shoots"]) if s["found"])
+                    x,y=js(f"""window.foundButton=document.querySelector('.shoot[data-key="shoot-{found}"]');
+                        foundButton.scrollIntoView({{block:'nearest'}});
+                        const r=foundButton.getBoundingClientRect(); [r.left+r.width/2,r.top+r.height/2]""")
+                    web_input("dispatchMouseEvent",type="mouseMoved",x=x,y=y)
+                    until("""foundButton.classList.contains('hover-lens') &&
+                        document.querySelector('.browse-photo[data-primary] img')?.naturalWidth &&
+                        document.querySelector('.browse-photo[data-primary]').getBoundingClientRect().height>foundButton.clientHeight""")
+                    web_input("dispatchMouseEvent",type="mouseMoved",x=4,y=4)
+                    until("!document.querySelector('.hover-lens')")
+                    js("document.querySelector('#timeline').scrollTop=0")
                 widths=js("[...document.querySelectorAll('.shoot:not([hidden])')].map(b=>b.clientWidth)")
                 assert min(widths)>=123,widths
                 assert js("""[...document.querySelectorAll('.shoot-content .film-photo')].every(t=>{
