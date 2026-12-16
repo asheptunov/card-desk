@@ -960,6 +960,12 @@ def run_smoke(api_type, create_window, engine):
                 details=js("document.querySelector('#detailsText').textContent")
                 assert "notes.txt" in details and "Earlier shoot" in details and "Unhandled" in details
                 js("document.querySelector('#detailsDialog button').click()")
+                menu(".source")
+                action("Show in timeline")
+                until("document.activeElement.matches('#timeline .shoot')")
+                js("""const b=document.querySelector('.folder.source'); b.focus();
+                    b.dispatchEvent(new KeyboardEvent('keydown',{key:'t',altKey:true,bubbles:true,cancelable:true}))""")
+                until("document.activeElement.matches('#timeline .shoot') && document.querySelector('#reviewMenu').hidden")
                 menu(".source",keyboard=True)
                 action("Zoom to selection")
                 js("""const b=document.querySelector('#existingTest'); b.focus();

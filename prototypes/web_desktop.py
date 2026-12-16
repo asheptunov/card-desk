@@ -636,6 +636,7 @@ class ReviewAPI:
                             (not self._move and any(n != dest for n in review.model.linked_existing))),
                         shoot=review.shoot_by_path[group[0].path] if editable else None,
                         plan=review.keys.get(node) if current else None,times=times,
+                        timelineFile=members[0] if members else None,
                         splitName=self._split_name(dest) if editable and len(group)>1 else None)
 
     def _split_name(self, dest):

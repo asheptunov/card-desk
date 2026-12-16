@@ -656,6 +656,10 @@ document.addEventListener("carddesk-menu",async ({detail:d})=>{
   } catch { return; }
   if (request!==menuRequest || revision!==version) return;
   if (d.shortcut) {
+    if (d.shortcut==="timeline") {
+      if (a.timelineFile!=null) d.revealTimeline(a.timelineFile,a.times);
+      return;
+    }
     if (a[d.shortcut] && !(d.multiple && d.shortcut==="split")) d.beginEdit(d.shortcut,a.shoot,d.key===a.shoot?d.capture:null,a.splitName);
     return;
   }
@@ -676,6 +680,11 @@ document.addEventListener("carddesk-menu",async ({detail:d})=>{
       menu.lastChild.title=id==="split"?"Alt + S to split":"Alt + M to merge";
     }
     if (d.view==="timeline") add("Show in plan",a.plan,()=>d.reveal(a.plan));
+    if (d.view==="map") {
+      add("Show in timeline",a.timelineFile!=null,()=>d.revealTimeline(a.timelineFile,a.times));
+      menu.lastChild.title="Alt + T to show in timeline";
+      menu.lastChild.setAttribute("aria-keyshortcuts","Alt+T");
+    }
   }
   add("Zoom to selection",d.view==="map"?d.key:a.times?.length,()=>d.fit(a.times));
   for (const [label,factor] of [["Zoom in",2],["Zoom out",.5],[d.view==="map"?"Reset zoom":"Fit",0]])

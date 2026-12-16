@@ -2431,7 +2431,22 @@ function run(gl, scene, initialSelection) {
       rename,beginEdit,shortcut,multiple:picked.size>1,view:view.id,key:chosen,actions:Boolean(target)||dropdown,capture:activeCapture,trigger,
       x:keyboard?box.left:event.clientX,y:keyboard?box.bottom:event.clientY,
       zoom:factor=>setZoom(view,factor), fit:times=>fitSelection(view,times),
-      reveal:key=>{const b=folderButtons.find(b=>b.dataset.key===key); b?.focus(); b?.scrollIntoView({block:"nearest"});}
+      reveal:key=>{const b=folderButtons.find(b=>b.dataset.key===key); b?.focus(); b?.scrollIntoView({block:"nearest"});},
+      revealTimeline:(file,times)=>{
+        const entry=orderedFiles[file];
+        if (!entry) return;
+        const {shoot,index}=entry;
+        dayPicker.value="All dates"; layerPicker.value="All shoots"; updateLayers(false);
+        clearBrowseLens();
+        const duration=times[1]-times[0];
+        span=Math.min(seconds,Math.max(60,duration*1.12));
+        offset=Math.max(0,Math.min(seconds-span,(times[0]+times[1]-span)/2));
+        activeCapture=index;
+        change(shoot.key,shoot.key);
+        buildTimeline(); timelineLabels(); paintSelection(); schedule();
+        const button=shootButtons[shoots.indexOf(shoot)];
+        button.focus({preventScroll:true}); button.scrollIntoView({block:"nearest"});
+      }
     }}));
   }
   function keyboardZoom(view,factor) {
@@ -2499,7 +2514,7 @@ function run(gl, scene, initialSelection) {
     return routes.some(r=>r.src===src && r.dst===dst)?"pair-"+src+"-"+dst:key;
   }
   if (actionsButton) {
-    actionsButton.onclick=e=>openActions(timeline,e,true,true);
+    actionsButton.onclick=e=>openActions(chosen && !chosen.startsWith("shoot-")?map:timeline,e,true,true);
     actionsButton.onkeydown=e=>{if (e.key==="ArrowDown") {e.preventDefault();actionsButton.click();}};
   }
   let scrub=null, scrubClick=null;
@@ -2616,6 +2631,9 @@ function run(gl, scene, initialSelection) {
     view.addEventListener("keydown",e=>{
       tip.hidden=true;
       if(e.defaultPrevented)return;
+      if(view===map && actionsButton && !mode && e.altKey && e.key.toLowerCase()==="t") {
+        e.preventDefault();openActions(map,e,true,false,"timeline");return;
+      }
       if (view===timeline && byId("filmstrip") && !mode && !e.ctrlKey && !e.metaKey && !e.altKey && ["f","s"].includes(e.key.toLowerCase())) {
         const shoot=shootFor(e.target.closest(".shoot")?.dataset.key || chosen);
         if (shoot) {e.preventDefault();openFilmstrip(shoot,shoot.key===chosen?activeCapture:0,e.key.toLowerCase()==="s");return;}
