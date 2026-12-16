@@ -618,6 +618,15 @@ def run_smoke(api_type, create_window, engine):
                 assert js("""[...document.querySelectorAll('.shoot-content .film-photo')].every(t=>{
                     const p=t.parentElement.getBoundingClientRect(),r=t.getBoundingClientRect();
                     return Math.abs((r.top-p.top)-(p.bottom-r.bottom))<2;})""")
+                js("document.querySelector('#expandMap').click()")
+                until("!document.querySelector('#timeline').offsetHeight && document.querySelector('#map').clientHeight>innerHeight/2")
+                js("""const m=document.querySelector('#map'); m.focus();
+                    m.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))""")
+                until("document.activeElement.id==='expandMap' && document.querySelector('#timeline').offsetHeight")
+                js("""const t=document.querySelector('#timeline'); t.focus();
+                    t.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',shiftKey:true,bubbles:true}))""")
+                until("!document.querySelector('#map').offsetHeight && document.querySelector('#expandTimeline').textContent==='Restore'")
+                js("document.querySelector('#expandTimeline').click()")
                 # Frame an actual RAW capture. Overview representatives depend on the window width.
                 shoot = api._review.scene["shoots"][0]
                 raw_time = next(t for name,t in zip(shoot["names"],shoot["times"]) if name.endswith(".arw"))

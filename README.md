@@ -43,6 +43,8 @@ Card Desk searches the source and destination at the same time. Each search esti
 
 ## Review shoots
 
+Choose **Expand** next to **Folder connections** or **Capture timeline** to fill the Card Desk window with that pane. **Restore** or **Esc** brings back the split view. With focus inside either pane, **Shift + Enter** toggles its expanded view.
+
 In the folder map, right-click a source or destination folder and choose **Show in timeline**, or focus the folder and press **Alt + T**. The timeline frames the folder’s capture range and focuses the shoot containing its first capture.
 
 After a preview, the **Timeline** shows capture density and the proposed shoot windows. Pick a date, select a capture and zoom in to inspect a crowded stretch. Use Alt + ← / → to browse files. The timeline shows representative photos automatically. Zoom in to reveal more photos, then inspect individual captures before splitting. Darker intervals contain more captures. The **Show** menu includes source folder and file type, plus camera, lens and approximate coordinates when available in the photo header. Locations are rounded to two decimal places and processed locally.
@@ -58,6 +60,8 @@ Use **↶** and **↷** to undo and redo splits, merges and folder assignments i
 Double-click a shoot, or focus it and press F, to open its filmstrip. Use the wheel or arrow keys to move one capture at a time. Drag across the miniature filmstrip to jump through the shoot. Press S to compare the two files on either side of a cut, then Enter to split or Esc to return to browsing.
 
 Click a shoot on the timeline or select its destination heading and press **F2** (**Return** on macOS) to open **Rename shoot**. Type the new name and press Enter, or Esc to cancel. **Change folder** lets you choose another destination, including an existing shoot or a folder for just the files on one ribbon. **Browse source files** shows the files on the card in the current selection. When the destination folder already exists, **Browse destination folder** shows the files on the library drive, including earlier imports.
+
+Choose **Expand** next to **Folder connections** or **Capture timeline** to fill the Card Desk window with that pane. **Restore** or **Esc** brings back the split view. With focus inside either pane, **Shift + Enter** toggles its expanded view.
 
 In the folder map, right-click a heading, a ribbon, or a section inside a folder to act on those files. Choose **Zoom to selection** or use Ctrl + 9 (⌘ + 9 on macOS) to fit that part of the map vertically. Right-click the background in either pane for its zoom controls. Use Shift + F10 to open a menu from the keyboard. On a focused folder heading, use ↑ or ↓ to target a band first.
 

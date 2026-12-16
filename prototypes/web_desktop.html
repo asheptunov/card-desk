@@ -5,7 +5,7 @@
   #stage > :not(#map,#timeline,canvas), #charts > :not(#stage) { flex-shrink:0 }
   #map { min-height:54px }
   #timeline { min-height:54px; max-height:max(96px,calc(100dvh - 18rem)); flex-shrink:0 }
-  main:has(#gallery[open]), main:has(#gallery[open]) :is(#stage,#charts) { display:block; height:auto }
+  main:has(#gallery[open]):not(:has(#charts[data-pane])), main:has(#gallery[open]):not(:has(#charts[data-pane])) :is(#stage,#charts) { display:block; height:auto }
   main:has(#gallery[open]) { min-height:100dvh }
   html:has(#gallery[open]) { scrollbar-gutter:stable }
   #gallery summary { cursor:pointer; font-weight:600 }

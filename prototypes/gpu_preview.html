@@ -58,6 +58,14 @@
   #timeScroll > div { height:1px }
   #timeScroll:focus-visible { outline:1px solid #206586 }
   #report { font-variant-numeric: tabular-nums; white-space: pre-wrap; margin: 6px 0 }
+  #charts[data-pane] { position:fixed; inset:0; display:flex; flex-direction:column; padding:8px 16px;
+    background:#f6f8f8; height:100dvh; }
+  #charts[data-pane] #stage { display:flex; flex-direction:column; flex:1; min-height:0 }
+  #charts[data-pane] :is(#map,#timeline) { flex:1; max-height:none; min-height:0; height:auto !important }
+  #charts[data-pane] :is(#paneDivider,#summary,header,#report:empty),
+  #charts[data-pane=map] :is(.timeline-title,#timeline,#times,#timeScroll,#tickFoot,#layerControls),
+  #charts[data-pane=timeline] :is(.map-title,.map-columns,#map),
+  main:has(#charts[data-pane]) > :is(#ribbon,#workspaceProgress,#gallery) { display:none }
   [hidden] { display: none !important }
 </style>
 <main>
@@ -67,16 +75,17 @@
   <p id="summary">6,000 sample captures · 12 source folders · 12 shoots</p>
   <div id="stage">
     <canvas id="scene" aria-hidden="true"></canvas>
-    <div class="section-title"><h2 id="mapTitle">Folder connections</h2><div aria-label="Folder map zoom">
+    <div class="section-title map-title"><h2 id="mapTitle">Folder connections</h2><div aria-label="Folder map controls">
       <button id="mapMinus" aria-label="Zoom out on the folder map" title="Ctrl + − to zoom out">−</button>
       <button id="mapPlus" aria-label="Zoom in on the folder map" title="Ctrl + + to zoom in">+</button>
       <button id="mapReset" title="Ctrl + 0 to reset map zoom">Reset</button>
+      <button id="expandMap" aria-controls="map" aria-label="Expand folder connections" title="Shift + Enter to expand folder connections">Expand</button>
     </div></div>
     <div class="map-columns"><span>Source folders</span><span id="destColumn">Destination folders</span></div>
     <div id="map" tabindex="0" role="group" aria-labelledby="mapTitle" aria-describedby="keys"><div id="folders"></div></div>
     <div id="paneDivider" role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="map timeline"
       aria-label="Resize folder map and timeline" title="Drag or use Alt + Up / Down to resize panes"></div>
-    <div class="section-title"><h2 id="timelineTitle">Capture timeline</h2><span class="help">Shift + wheel to pan</span></div>
+    <div class="section-title timeline-title"><h2 id="timelineTitle">Capture timeline</h2><span class="help">Shift + wheel to pan</span><button id="expandTimeline" aria-controls="timeline" aria-label="Expand timeline" title="Shift + Enter to expand timeline">Expand</button></div>
     <div id="times" aria-label="Time ruler"></div>
     <div id="timeline" role="group" tabindex="0" aria-labelledby="timelineTitle" aria-describedby="keys"></div>
     <svg id="tickFoot" aria-hidden="true"><path fill="none" stroke="currentColor"/></svg>
@@ -214,8 +223,38 @@ function run(gl, scene, initialSelection) {
   const status = byId("status"), report = byId("report"), measure = byId("measure");
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const divider=byId("paneDivider");
+  const charts=byId("charts");
+  const expandControls=[[map,byId("expandMap"),"folder connections"],[timeline,byId("expandTimeline"),"timeline"]];
+  function setPane(pane) {
+    stopWheel(); clearBrowseLens();
+    if (pane) charts.dataset.pane=pane;
+    else delete charts.dataset.pane;
+    for (const [view,button,label] of expandControls) {
+      const expanded=pane===view.id;
+      button.textContent=expanded?"Restore":"Expand";
+      button.setAttribute("aria-label",expanded?"Restore split view":"Expand "+label);
+      button.setAttribute("aria-keyshortcuts",expanded?"Escape":"Shift+Enter");
+      button.title=expanded?"Esc to restore split view":"Shift + Enter to expand "+label;
+    }
+    resize();
+  }
+  for (const [view,button] of expandControls) {
+    button.setAttribute("aria-keyshortcuts","Shift+Enter");
+    button.onclick=()=>setPane(charts.dataset.pane===view.id?null:view.id);
+  }
+  charts.addEventListener("keydown",e=>{
+    if (mode || committing || e.defaultPrevented) return;
+    if (e.key==="Escape" && charts.dataset.pane) {
+      const button=expandControls.find(([view])=>view.id===charts.dataset.pane)[1];
+      e.preventDefault(); e.stopPropagation(); setPane(null); button.focus({preventScroll:true});
+    } else if (e.shiftKey && e.key==="Enter" && e.target.closest("#map,#timeline")) {
+      e.preventDefault(); e.stopPropagation();
+      setPane(charts.dataset.pane?null:e.target.closest("#map,#timeline").id);
+    }
+  },true);
   let dragY=null;
   function sizePanes(delta) {
+    if (charts.dataset.pane) return;
     const total=map.offsetHeight+timeline.offsetHeight;
     const height=Math.max(80,Math.min(total-64,map.offsetHeight+delta));
     map.style.height=height+"px"; timeline.style.height=(total-height)+"px";
@@ -2359,6 +2398,7 @@ function run(gl, scene, initialSelection) {
     hint();
   }
   function beginEdit(action,key,capture,nextName) {
+    if (charts.dataset.pane==="map") setPane("timeline");
     clearBrowseLens();
     finishEditMotion(); removeSplit();
     splitName=nextName;
@@ -2431,10 +2471,14 @@ function run(gl, scene, initialSelection) {
       rename,beginEdit,shortcut,multiple:picked.size>1,view:view.id,key:chosen,actions:Boolean(target)||dropdown,capture:activeCapture,trigger,
       x:keyboard?box.left:event.clientX,y:keyboard?box.bottom:event.clientY,
       zoom:factor=>setZoom(view,factor), fit:times=>fitSelection(view,times),
-      reveal:key=>{const b=folderButtons.find(b=>b.dataset.key===key); b?.focus(); b?.scrollIntoView({block:"nearest"});},
+      reveal:key=>{
+        if (charts.dataset.pane==="timeline") setPane("map");
+        const b=folderButtons.find(b=>b.dataset.key===key); b?.focus(); b?.scrollIntoView({block:"nearest"});
+      },
       revealTimeline:(file,times)=>{
         const entry=orderedFiles[file];
         if (!entry) return;
+        if (charts.dataset.pane==="map") setPane("timeline");
         const {shoot,index}=entry;
         dayPicker.value="All dates"; layerPicker.value="All shoots"; updateLayers(false);
         clearBrowseLens();
@@ -2757,6 +2801,7 @@ function run(gl, scene, initialSelection) {
     buildTimeline(); timelineLabels(); schedule();
   }
   function draw(mesh, box, x, y, w, h, scale) {
+    if (!box.w || !box.h) return;
     const left=Math.round(box.x*scale), top=Math.round(box.y*scale);
     const width=Math.round(box.w*scale), height=Math.round(box.h*scale);
     gl.viewport(left,canvas.height-top-height,width,height);
