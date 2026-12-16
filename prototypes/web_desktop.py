@@ -14,7 +14,7 @@ from card_desk import PhaseETA, SearchTimes, import_capacity, ingest, move_group
 from scan_stats import FileActivity, ScanStats
 from comparison_cache import clear_cache
 from diagnostics import open_local, record_error, report_folder
-from file_browser import IMAGE_TYPES, RAW_TYPES, directory_files, thumbnail
+from file_browser import PREVIEW_TYPES, directory_files, thumbnail
 from folder_map import FolderMap
 from intake_settings import Preferences, device, display_path, inside, output_path
 from safe_eject import eject_available, eject_drive
@@ -595,7 +595,7 @@ class ReviewAPI:
         rows = []
         for i in members[begin:end]:
             path = review.items[i].path
-            rows.append(dict(id=i, name=path.name, image=path.suffix.lower() in IMAGE_TYPES | RAW_TYPES))
+            rows.append(dict(id=i, name=path.name, image=path.suffix.lower() in PREVIEW_TYPES))
         for path in extra[max(0,begin-len(members)):max(0,end-len(members))]:
             rows.append(dict(id=None,name=path.name,image=False))
         total = len(members)+len(extra)

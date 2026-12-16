@@ -146,7 +146,7 @@
       transition:left .12s ease-out,width .12s ease-out,height .12s ease-out,opacity .1s }
   }
   .focus-photo img { object-fit:contain }
-  .unavailable::before { content:"No preview"; font-size:10px; color:#40544f }
+  .unavailable::before { content:attr(data-fallback); display:grid; place-items:center; height:100%; font-size:10px; color:#40544f }
   .unavailable img { display:none }
   .split-source { overflow:visible; color:transparent; outline-color:transparent !important }
   .split-piece { position:absolute; z-index:2; height:var(--shoot-height,78px); box-sizing:border-box; overflow:hidden; white-space:nowrap;
@@ -366,8 +366,8 @@ function loadStripPhotos() {
         if (!frame.isConnected) return;
         if (uri) {
           const img=new Image(); img.alt=""; img.src=uri; frame.replaceChildren(img);
-        } else frame.textContent="Preview unavailable";
-      } catch { if (frame.isConnected) frame.textContent="Preview unavailable"; }
+        } else frame.textContent=frame.dataset.fallback;
+      } catch { if (frame.isConnected) frame.textContent=frame.dataset.fallback; }
       finally {stripLoading--; loadStripPhotos();}
     })();
   }
@@ -381,7 +381,8 @@ function drawMiniStrip(order,position) {
     for (let slot=0;slot<slots;slot++) {
       const at=min+Math.round(slot*(max-min)/Math.max(1,slots-1));
       const i=order?order[at]:at, cell=document.createElement("span");
-      cell.textContent=stripShoot.names[i].split(".").at(-1).toUpperCase();
+      cell.dataset.fallback=previewFallback(stripShoot.names[i]);
+      cell.textContent=cell.dataset.fallback;
       if (stripShoot.photoSet.has(i)) cell.dataset.pending=stripShoot.files[i];
       cells.append(cell);
     }
@@ -426,8 +427,9 @@ function drawStrip() {
       card=document.createElement("figure"); card.dataset.index=i;
       const frame=document.createElement("div"), name=document.createElement("figcaption");
       frame.className="frame"; name.textContent=stripShoot.names[i];
+      frame.dataset.fallback=previewFallback(stripShoot.names[i]);
       if (stripShoot.photoSet.has(i)) { frame.dataset.pending=stripShoot.files[i]; frame.textContent="Loading…"; }
-      else frame.textContent="Preview unavailable";
+      else frame.textContent=frame.dataset.fallback;
       card.append(frame,name); stripTrack.append(card);
     }
     card.dataset.distance=distance;
@@ -780,9 +782,9 @@ el("dialogFiles").onchange=async ()=>{
     const uri=await api.dialog_photo(revision,data.token,index);
     if (seq===photoRequest) {
       if (uri) {img.src=uri; img.hidden=false;}
-      else el("dialogStatus").textContent=row.status+" · Preview unavailable";
+      else el("dialogStatus").textContent=row.status+" · "+previewFallback(row.name);
     }
-  } catch { if (seq===photoRequest) el("dialogStatus").textContent="Preview unavailable"; }
+  } catch { if (seq===photoRequest) el("dialogStatus").textContent=previewFallback(row.name); }
 };
 el("dialogCancel").onclick=()=>dialog.close();
 el("dialogOpen").onclick=async ()=>{
@@ -824,9 +826,9 @@ function decodePhotos() {
           img.alt = ""; // The file name immediately follows the image.
           img.src = uri;
           box.replaceChildren(img);
-        } else box.textContent = "Preview unavailable";
+        } else box.textContent = previewFallback(row.name);
       } catch {
-        if (request === galleryRequest) box.textContent = "Preview unavailable";
+        if (request === galleryRequest) box.textContent = previewFallback(row.name);
       } finally {
         decoding--;
         decodePhotos();
@@ -867,7 +869,7 @@ async function showFiles(key, label, newPage = 0) {
       const li = document.createElement("li"), box = document.createElement("div");
       const name = document.createElement("span");
       box.className = "photo";
-      box.textContent = row.image ? "Loading…" : "Preview unavailable";
+      box.textContent = row.image ? "Loading…" : previewFallback(row.name);
       name.className = "name";
       name.textContent = name.title = row.name;
       li.append(box, name);

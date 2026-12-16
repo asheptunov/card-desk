@@ -628,10 +628,9 @@ def run_smoke(api_type, create_window, engine):
                 until("document.querySelector('.film-photo[data-caption$=\".arw\"] img')?.naturalWidth")
                 js("document.querySelector('#timeline').dispatchEvent(new KeyboardEvent('keydown',{key:'0',ctrlKey:true,bubbles:true}))")
                 until("document.querySelector('#timeScroll').getAttribute('aria-disabled')==='true'")
-                assert not js("!!document.querySelector('.film-photo[data-caption$=\".mp4\"]')")
                 until("""[...document.querySelectorAll('.shoot:not([hidden])')]
                     .filter(b=>b.offsetTop<document.querySelector('#timeline').clientHeight)
-                    .every(b=>b.querySelector('.film-photo img')?.naturalWidth)""")
+                    .every(b=>b.querySelector('.film-photo img')?.naturalWidth || b.querySelector('.film-photo.unavailable'))""")
                 frames=js("""[...document.querySelectorAll('.shoot:not([hidden])')].filter(b=>b.offsetTop<document.querySelector('#timeline').clientHeight)
                     .map(b=>[b.clientWidth,...[...b.querySelectorAll('.film-photo img')].filter(i=>i.naturalWidth).map(i=>{
                       const r=i.parentNode.getBoundingClientRect();return [r.width,r.height,i.naturalWidth/i.naturalHeight]})])""")
@@ -639,15 +638,17 @@ def run_smoke(api_type, create_window, engine):
                 assert all(abs(w-r*h)<1 for _,*tiles in frames for w,h,r in tiles),frames
                 assert js("!document.querySelector('#showPhotos,#elapsed')")
                 crowded='.shoot[data-key="shoot-3"]'
-                until(f"document.querySelector('{crowded}').querySelectorAll('.film-photo img').length===1")
                 # Frame the two fixture images by capture time. The center of a padded
                 # shoot button can be minutes away from them at overview zoom.
                 cluster=api._review.scene["shoots"][3]
-                pair_times=[cluster["times"][i] for i in cluster["photos"]]
+                pair_times=[t for t,name in zip(cluster['times'],cluster['names']) if name.endswith('.jpg')]
                 assert len(pair_times)==2
                 js("document.addEventListener('carddesk-menu',e=>window.fitPair=e.detail.fit,{once:true})")
                 menu(crowded)
                 js("document.querySelector('#reviewMenu').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
+                video_time=next(t for t,name in zip(cluster["times"],cluster["names"]) if name.endswith(".mp4"))
+                js(f"window.fitPair({json.dumps([video_time-2,video_time+2])})")
+                until(f"""document.querySelector('{crowded} .film-photo[data-caption$=".mp4"]')?.dataset.fallback.startsWith('MP4')""")
                 js(f"window.fitPair({json.dumps([min(pair_times)-2,max(pair_times)+2])})")
                 dimensions=until(f"""const tiles=[...document.querySelector('{crowded}').querySelectorAll('.film-photo:not(.focus-photo)')];
                     tiles.length===2 && tiles.every(t=>t.firstChild.naturalWidth) && tiles.map(t=>

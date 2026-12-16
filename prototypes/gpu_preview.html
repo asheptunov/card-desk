@@ -96,6 +96,12 @@
   <!-- desktop gallery -->
   <noscript>Enable JavaScript to run the preview.</noscript>
 </main>
+<script>
+function previewFallback(name) {
+  const ext=/\.([^.\\/]+)$/.exec(name || "")?.[1];
+  return ext ? ext.toUpperCase()+" · No preview" : "No preview";
+}
+</script>
 <!-- chart snapshot -->
 <script type="module">
 const byId = id => document.getElementById(id);
@@ -860,6 +866,8 @@ function run(gl, scene, initialSelection) {
     }
   }
   function requestImage(tile,s,i,priority=false) {
+    tile.dataset.fallback=previewFallback(s.names[i]);
+    if (!s.photoSet.has(i)) {tile.classList.add("unavailable");return;}
     const img=new Image(); img.alt=""; img.decoding="async";
     tile.append(img);
     const id=s.files[i];
@@ -884,7 +892,7 @@ function run(gl, scene, initialSelection) {
     const widths=shootButtons.map(button=>button.clientWidth);
     shoots.forEach((s,n)=>{
       const button=shootButtons[n], wanted=new Map();
-      if (!timeline.classList.contains("compact") && scene?.version && byId("filmstrip") && s.photos?.length && !button.hidden &&
+      if (!timeline.classList.contains("compact") && scene?.version && byId("filmstrip") && s.files?.length && !button.hidden &&
           s.row*lanePitch<bottom && s.row*lanePitch+shootTop+shootHeight>top) {
         const l=Math.max(0,timeFraction(s.start)*w),r=Math.min(w,timeFraction(s.end)*w);
         const inset=Math.min(contentInset,(r-l)/2);
@@ -892,21 +900,23 @@ function run(gl, scene, initialSelection) {
         const slots=Math.max(1,Math.floor(innerWidth/82));
         const width=innerWidth/slots;
         const photoTime=x=>offset+span*projectFraction(x/w,true);
-        const nearestAfter=x=>lowerBound(s.photos,lowerBound(s.times,photoTime(x)));
         for (let slot=0;slot<slots && width>0;slot++) {
           const first=slot===0?l:l+inset+slot*width;
           const last=slot===slots-1?r:l+inset+(slot+1)*width;
           const midpoint=(Math.max(l+inset+slot*width,timeFraction(s.times[0])*w)+
             Math.min(l+inset+(slot+1)*width,timeFraction(s.times.at(-1))*w))/2;
-          const j=nearestAfter(midpoint);
-          const candidates=[s.photos[j],s.photos[j-1]];
-          if (s.key===chosen && s.photoSet.has(activeCapture)) candidates.push(activeCapture);
+          const j=lowerBound(s.times,photoTime(midpoint));
+          const k=lowerBound(s.photos,j);
+          const candidates=[s.photos[k],s.photos[k-1],j,j-1];
+          if (s.key===chosen) candidates.push(activeCapture);
           let best=Infinity;
           for (const i of candidates) {
-            if (i==null) continue;
+            if (i==null || i<0 || i>=s.times.length) continue;
             const x=timeFraction(s.times[i])*w;
             if (x<first-.00001 || x>last+.00001 || (slot<slots-1 && x>=last)) continue;
-            const distance=s.key===chosen && i===activeCapture?-1:Math.abs(x-midpoint);
+            // A media file and its XML companion often share the same capture time.
+            const distance=s.key===chosen && i===activeCapture?-1:
+              Math.abs(x-midpoint)+(s.photoSet.has(i)?0:w);
             if (distance>=best) continue;
             best=distance;
             const center=width<80?x-l:inset+Math.max(slot*width+40,Math.min((slot+1)*width-40,x-l-inset));
@@ -923,7 +933,8 @@ function run(gl, scene, initialSelection) {
           tile=document.createElement("span"); tile.className="film-photo";
           tile.dataset.photo=i; tile.dataset.caption=s.names[i];
           if (!s.incomingSet.has(i)) tile.classList.add("found");
-          button.querySelector(".shoot-content").append(tile);requestImage(tile,s,i,s.key===chosen && i===activeCapture);
+          button.querySelector(".shoot-content").append(tile);
+          requestImage(tile,s,i,s.key===chosen && i===activeCapture);
         }
         tile.dataset.viewport=viewport;
         tile.dataset.center=center;
@@ -1532,7 +1543,7 @@ function run(gl, scene, initialSelection) {
       tile.className="film-photo browse-photo"; tile.dataset.photo=i;
       tile.classList.toggle("unavailable",!shoot.photoSet.has(i));
       photos.set(i,tile);lens.overlay.append(tile);
-      if (shoot.photoSet.has(i)) requestImage(tile,shoot,i,i===index);
+      requestImage(tile,shoot,i,i===index);
     }
     lens.tile=photos.get(index);
   }
@@ -2266,6 +2277,7 @@ function run(gl, scene, initialSelection) {
       const changed=lens.dataset.photo!==String(i);
       if (changed) {
         delete lens.dataset.ratio; lens.dataset.file=s.files[i]; lens.dataset.photo=i; lens.dataset.caption=s.names[i];
+        lens.dataset.fallback=previewFallback(s.names[i]);
         lens.classList.toggle("unavailable",!s.photoSet.has(i));
         lens.replaceChildren();
         if (s.photoSet.has(i) && imageCache.has(s.files[i])) requestImage(lens,s,i,true);

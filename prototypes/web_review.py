@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 from datetime import timedelta
 from intake_settings import display_path
 
-from file_browser import IMAGE_TYPES, RAW_TYPES
+from file_browser import PREVIEW_TYPES
 from folder_map import FOUND_COLOR, folder_bands, section_identity
 
 
@@ -78,9 +78,8 @@ class WebReview:
         if previous is not None and previous.items is self.items:
             self.names,self.photo,self.times = previous.names,previous.photo,previous.times
         else:
-            photo_types = IMAGE_TYPES | RAW_TYPES
             self.names = [item.path.name for item in self.items]
-            self.photo = [item.path.suffix.lower() in photo_types for item in self.items]
+            self.photo = [item.path.suffix.lower() in PREVIEW_TYPES for item in self.items]
             self.times = [(item.when-first).total_seconds() for item in self.items]
         for n, cluster in enumerate(clusters):
             i = cluster[0]
