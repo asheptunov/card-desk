@@ -80,11 +80,14 @@ def check_installed(api_type, create_window, engine):
                     window.evaluate_js("""const b=document.querySelector('.shoot'),r=b.getBoundingClientRect();
                         b.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,clientX:r.left+r.width/2,clientY:r.top+30}));""")
                     until("document.querySelector('.browse-photo img')?.naturalWidth>0")
-                    assert window.evaluate_js("""const crest=document.querySelector('#stage > .browse-crest');
-                        const edges=crest.lastChild.getAttribute('d');
-                        getComputedStyle(crest).zIndex==='2' && crest.firstChild.getAttribute('stroke')==='none' &&
-                        (edges.match(/ H /g)||[]).length===2 && (edges.match(/M /g)||[]).length===2 &&
-                        !crest.lastChild.getAttribute('d').includes('Z')""")
+                    assert window.evaluate_js("""const photo=document.querySelector('.browse-photo').getBoundingClientRect(),
+                        pane=document.querySelector('#timeline').getBoundingClientRect();
+                        photo.top>=pane.top && photo.bottom<=pane.bottom && document.querySelector('#chartTip').hidden &&
+                        !!document.querySelector('#captureGuides:not([hidden]) .capture-stamp').textContent""")
+                    until("""const b=document.querySelector('.hover-lens'),r=b.getBoundingClientRect();
+                        document.elementFromPoint(r.left+r.width/2,r.bottom+3)?.closest('.shoot')===b &&
+                        document.querySelector('.browse-contour .shoot-heading').getBoundingClientRect().bottom<=
+                        document.querySelector('.browse-photo[data-primary]').getBoundingClientRect().top""")
                     window.evaluate_js("""const b=document.querySelector('.shoot'),r=b.getBoundingClientRect(); b.focus();
                         b.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,clientX:r.left+r.width/2,clientY:r.top+30}));""")
                     until("document.querySelector('#filmstrip').open && document.querySelector('#stripTrack img')?.naturalWidth>0")
@@ -600,8 +603,19 @@ def run_smoke(api_type, create_window, engine):
                 until("document.querySelector('#times').innerText===window.originalTimes && document.querySelector('#timeScroll').getAttribute('aria-disabled')==='true'")
                 widths=js("[...document.querySelectorAll('.shoot:not([hidden])')].map(b=>b.clientWidth)")
                 assert min(widths)>=123,widths
-                assert js("[...document.querySelectorAll('.film-photo')].every(t=>t.parentElement.clientHeight-t.offsetTop-t.offsetHeight>=14)")
+                assert js("""[...document.querySelectorAll('.shoot-content .film-photo')].every(t=>{
+                    const p=t.parentElement.getBoundingClientRect(),r=t.getBoundingClientRect();
+                    return Math.abs((r.top-p.top)-(p.bottom-r.bottom))<2;})""")
+                # Frame an actual RAW capture. Overview representatives depend on the window width.
+                shoot = api._review.scene["shoots"][0]
+                raw_time = next(t for name,t in zip(shoot["names"],shoot["times"]) if name.endswith(".arw"))
+                js("document.addEventListener('carddesk-menu',e=>window.fitRaw=e.detail.fit,{once:true})")
+                menu(".shoot",keyboard=True)
+                js("document.querySelector('#reviewMenu').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
+                js(f"window.fitRaw([{raw_time-2},{raw_time+2}])")
                 until("document.querySelector('.film-photo[data-caption$=\".arw\"] img')?.naturalWidth")
+                js("document.querySelector('#timeline').dispatchEvent(new KeyboardEvent('keydown',{key:'0',ctrlKey:true,bubbles:true}))")
+                until("document.querySelector('#timeScroll').getAttribute('aria-disabled')==='true'")
                 assert not js("!!document.querySelector('.film-photo[data-caption$=\".mp4\"]')")
                 until("""[...document.querySelectorAll('.shoot:not([hidden])')]
                     .filter(b=>b.offsetTop<document.querySelector('#timeline').clientHeight)
@@ -627,7 +641,7 @@ def run_smoke(api_type, create_window, engine):
                     tiles.length===2 && tiles.every(t=>t.firstChild.naturalWidth) && tiles.map(t=>
                     [t.offsetLeft,t.offsetWidth,t.offsetHeight,t.firstChild.naturalWidth/t.firstChild.naturalHeight])""")
                 dimensions.sort(key=lambda frame:frame[0])
-                assert all(h==52 and abs(w-r*h)<1 for _,w,h,r in dimensions),dimensions
+                assert all(h>=52 and abs(w-r*h)<1 for _,w,h,r in dimensions),dimensions
                 assert dimensions[1][0]-dimensions[0][0]>=(dimensions[0][1]+dimensions[1][1])/2-1,dimensions
                 print("Adjacent portrait and landscape frames:",dimensions,flush=True)
                 js("document.querySelector('#timeline').dispatchEvent(new KeyboardEvent('keydown',{key:'0',ctrlKey:true,bubbles:true}))")
@@ -661,6 +675,24 @@ def run_smoke(api_type, create_window, engine):
                     assert js("document.querySelector('#timeline').clientHeight")==pane
                     js("document.querySelector('#timeline').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
                     until("!document.querySelector('.merge-contours path')")
+                # Splitting a lower lane keeps both previews on that lane, even
+                # when the later half could fit on an earlier one.
+                menu('.shoot[data-key="shoot-1"]',keyboard=True)
+                action("Split shoot")
+                until("document.querySelector('#timeline.editing')")
+                js("""window.splitSource=document.querySelector('.shoot[data-key="shoot-1"]');
+                    window.hoverCut=f=>{const r=splitSource.getBoundingClientRect();
+                      splitSource.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,
+                        clientX:r.left+r.width*f,clientY:r.top+r.height/2}));};""")
+                for fraction in (.35,.75):
+                    js(f"hoverCut({fraction})")
+                    until("document.querySelectorAll('.split-piece').length===2")
+                    time.sleep(.32)
+                    assert js("""[...document.querySelectorAll('.split-piece')].every(b=>
+                        !b.hidden && b.offsetTop===splitSource.offsetTop)""")
+                    assert js("splitSource.offsetTop")==rows[1]
+                js("document.querySelector('#timeline').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
+                until("!document.querySelector('.split-piece')")
                 js("fitNarrow('')")
                 until("document.querySelector('#timeScroll').getAttribute('aria-disabled')==='true'")
                 # A two-hour break in the second shoot. Crossing the empty interval keeps
@@ -682,7 +714,10 @@ def run_smoke(api_type, create_window, engine):
                 for names, positions, heights, hint in samples:
                     assert names==["0299.jpg","0300.jpg"] and positions[0]<.25 and positions[1]>.75, samples
                     assert hint.startswith("Split between") and " and " in hint, hint
-                assert all(heights==[61,61] for _,_,heights,_ in samples), samples
+                assert all(min(heights)>61 for _,_,heights,_ in samples), samples
+                assert js("""const stamps=[...document.querySelectorAll('#captureGuides:not([hidden]) .capture-stamp:not([hidden])')];
+                    stamps.length===2 && stamps[0].textContent.startsWith('Before') && stamps[1].textContent.startsWith('After') &&
+                    stamps[0].getBoundingClientRect().right<=stamps[1].getBoundingClientRect().left""")
                 js("""window.previewSettled=false;
                     const start=performance.now(), wait=now=>{
                       if(now-start<340) requestAnimationFrame(wait);
@@ -733,7 +768,7 @@ def run_smoke(api_type, create_window, engine):
                     t.dispatchEvent(new WheelEvent('wheel',{ctrlKey:true,deltaY:-360,bubbles:true,cancelable:true,
                         clientX:r.left+r.width*.3,clientY:r.top+20}));""")
                 until("!document.querySelector('#stage').dataset.scrolling")
-                zoomed=js("document.querySelector('#times').innerText")
+                zoomed=js("document.querySelector('#timeScroll').getAttribute('aria-valuetext')")
                 menu(".shoot")
                 action("Split shoot")
                 until("document.querySelector('#timeline.editing')")
@@ -764,7 +799,7 @@ def run_smoke(api_type, create_window, engine):
                 assert swipe[4]!=js("matchMedia('(prefers-reduced-motion:reduce)').matches"),swipe
                 assert swipe[0]!=swipe[1] and swipe[2]<1 and 0<swipe[3]<=20, swipe
                 until("[...document.querySelectorAll('.focus-photo.open')].every(t=>t.querySelector('img')?.naturalWidth)")
-                assert js("document.querySelector('#times').innerText")==zoomed
+                assert js("document.querySelector('#timeScroll').getAttribute('aria-valuetext')")==zoomed
                 js("""const t=document.querySelector('#timeline'),r=t.getBoundingClientRect();
                     t.dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1,clientX:r.left+2,clientY:r.top+1}));""")
                 until("!document.querySelector('#timeline.editing') && !document.querySelector('.focus-photo')")

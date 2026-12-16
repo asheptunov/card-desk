@@ -46,13 +46,17 @@
   #shootActions::after { content:""; display:inline-block; margin-left:8px; border:4px solid transparent; border-bottom:0; border-top-color:currentColor; vertical-align:middle }
   #shootActions[aria-expanded=true]::after { transform:rotate(180deg) }
   .browse-contour { position:fixed; inset:0; z-index:3; pointer-events:none }
-  .browse-crest { position:absolute; inset:0; width:100%; height:100%; z-index:2; pointer-events:none; stroke:#54887b; stroke-linejoin:round }
-  .browse-contour .browse-photo { bottom:auto }
+  .browse-contour .browse-photo { bottom:auto; transform:none; transform-origin:top left }
+  .bubble-surface { position:absolute; left:0; top:0; width:100%; height:100%; overflow:visible; pointer-events:none; z-index:-1 }
+  .bubble-surface > path[id] { pointer-events:fill }
+  .split-surface { z-index:2 }
+  .shoot.split-source { z-index:3 }
+  #timeline .split-piece { z-index:4; border-color:transparent }
+  .browse-contour .shoot-heading,.split-piece .shoot-heading { background:#f6f8f8; border-radius:3px }
   .browse-contour .shoot-heading { bottom:auto; right:auto; padding:0 3px; text-align:center; font:13px/18px "Segoe UI",system-ui,sans-serif }
   .shoot.hover-lens > .shoot-heading { visibility:hidden }
-  .split-piece .browse-crest { overflow:visible; z-index:auto }
   .split-piece .shoot-heading { z-index:1; text-align:center }
-  .split-source .film-photo.focus-photo { top:50%; bottom:auto; transform:translate(-50%,calc(-50% + var(--split-row,0px))); transform-origin:center }
+  .split-source .film-photo.focus-photo { top:50%; bottom:auto; transform:translate(-50%,-50%); transform-origin:center }
   .shoot.hover-lens { z-index:2 }
   #ribbon { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding-bottom:12px }
   #ribbon [role=group] { margin-left:auto; display:flex; gap:4px }
@@ -123,12 +127,9 @@
   .split-source .shoot-content { overflow:visible }
   .split-source > .shoot-heading { visibility:hidden }
   .film-photo { position:absolute; overflow:hidden; text-align:center; background:#d5e6e1 }
-  .film-photo { height:52px; bottom:20px; transform:translateX(-50%); border-radius:3px }
+  .film-photo { top:50%; transform:translate(-50%,-50%); border-radius:3px }
   .film-photo img { height:100%; width:100%; object-fit:contain; object-position:center bottom; display:block }
   .film-photo.found img { opacity:.65 }
-  .film-photo::after { content:attr(data-caption); position:absolute; inset:auto 0 0;
-    overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:10px/13px "Segoe UI",sans-serif;
-    color:white; background:#152a2dcc; padding:0 3px; opacity:var(--caption-opacity,1) }
   .editing .film-photo { pointer-events:none; transition:opacity .1s }
   .film-photo.magnified-elsewhere { opacity:0 }
   .film-photo.focus-photo { transform-origin:center bottom; height:44px; width:60px; opacity:0; border-radius:3px; pointer-events:none;
@@ -144,18 +145,17 @@
   .unavailable::before { content:"No preview"; font-size:10px; color:#40544f }
   .unavailable img { display:none }
   .split-source { overflow:visible; color:transparent; outline-color:transparent !important }
-  .split-piece { position:absolute; z-index:2; height:78px; box-sizing:border-box; overflow:hidden; white-space:nowrap;
+  .split-piece { position:absolute; z-index:2; height:var(--shoot-height,78px); box-sizing:border-box; overflow:hidden; white-space:nowrap;
     text-overflow:ellipsis; padding:1px 4px; font:13px "Segoe UI",system-ui,sans-serif;
     border:1px solid #54887b; pointer-events:auto; color:#243c3a }
   .split-piece,.edit-motion .edit-piece { overflow:visible }
   .later-piece .shoot-heading { text-align:right }
   .split-piece.later-piece { text-align:right }
-  .split-source .film-photo { transform:translate(-50%,var(--split-row,0px)) }
   .split-piece.cut-edge { border-right:2px solid #165d55 }
   .split-piece.later-piece.cut-edge { border-right-width:1px; border-right-color:#54887b; border-left:2px solid #165d55 }
-  .cut-edge::after { content:""; position:absolute; right:0; top:0; width:8px; height:9px;
+  .cut-edge::after { content:""; position:absolute; right:-1px; top:calc(-1px - var(--cut-rise,0px)); width:8px; height:9px;
     background:#165d55; clip-path:polygon(0 0,100% 0,100% 100%) }
-  .later-piece.cut-edge::after { left:0; right:auto; transform:scaleX(-1) }
+  .later-piece.cut-edge::after { left:-1px; right:auto; transform:scaleX(-1) }
   .edit-motion { position:absolute; inset:0; pointer-events:none; z-index:2 }
   .edit-piece { position:absolute; height:78px; box-sizing:border-box; overflow:hidden; white-space:nowrap;
     text-overflow:ellipsis; padding:1px 4px; font:13px "Segoe UI",system-ui,sans-serif; border:1px solid #54887b }

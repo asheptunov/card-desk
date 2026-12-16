@@ -42,12 +42,16 @@
   .shoot-heading { position:absolute; bottom:100%; left:0; right:0; line-height:18px; overflow:hidden; text-overflow:ellipsis; text-align:left; white-space:nowrap }
   .shoot-content { position:absolute; inset:0; overflow:hidden; border-radius:inherit }
   .capture-marker { position:absolute; height:12px; width:2px; background:#172f32; pointer-events:none }
-  .capture-names { position:absolute; inset:auto 0 2px; height:16px; pointer-events:none; text-align:left }
-  .capture-name { position:absolute; overflow:hidden; text-overflow:ellipsis; font-size:11px; background:#f6f8f8dc }
   .layer-row {position:absolute; left:0; width:100%; text-align:left; font-size:12px; padding:0 5px 12px;
     overflow:hidden; white-space:nowrap; text-overflow:ellipsis; background:transparent; border:0; border-bottom:1px solid #aebdc1}
   #times, #status, .help { color: #465c63; font-size: 13px }
-  #times { position:relative; overflow:hidden; height:32px; font-size:11px; line-height:14px }
+  #times { position:relative; overflow:hidden; height:38px; font-size:11px; line-height:14px }
+  #rulerTicks { position:absolute; bottom:0; left:0; width:100%; height:8px; color:#667b81 }
+  #captureGuides { position:absolute; inset:0; pointer-events:none; z-index:3; overflow:hidden }
+  #captureGuides svg { position:absolute; inset:0; width:100%; height:100%; fill:none; stroke:#315e68 }
+  .capture-stamp { position:absolute; box-sizing:border-box; padding:0 6px; border:1px solid #759599;
+    border-radius:4px; background:#f6fbfb; color:#193d44; font:11px/13px "Segoe UI",system-ui,sans-serif;
+    white-space:pre; text-align:center }
   #times time { position:absolute; white-space:pre; text-align:center }
   #tickFoot { display:block; height:8px; color:#839598; pointer-events:none }
   #timeScroll { overflow-x:scroll; overflow-y:hidden; height:17px; scrollbar-color:#9aaaae #edf1f0 }
@@ -76,6 +80,7 @@
     <div id="times" aria-label="Time ruler"></div>
     <div id="timeline" role="group" tabindex="0" aria-labelledby="timelineTitle" aria-describedby="keys"></div>
     <svg id="tickFoot" aria-hidden="true"><path fill="none" stroke="currentColor"/></svg>
+    <div id="captureGuides" hidden><svg aria-hidden="true"><path/></svg><span class="capture-stamp"></span><span class="capture-stamp"></span></div>
     <div id="timeScroll" tabindex="0" role="scrollbar" aria-label="Pan capture timeline" aria-orientation="horizontal" aria-controls="timeline" aria-valuemin="0" aria-valuemax="100"><div></div></div>
   </div>
   <div id="timelineTools">
@@ -230,7 +235,8 @@ function run(gl, scene, initialSelection) {
   const captureFormat=new Intl.DateTimeFormat(undefined,{timeZone:"UTC",month:"short",day:"numeric",hour:"numeric",minute:"2-digit",second:"2-digit"});
   const captureDate=t=>captureFormat.format(firstTime+t*1000);
   const plural=(n,word)=>n.toLocaleString()+" "+word+(n===1?"":"s");
-  const lanePitch=105, shootTop=24, shootHeight=78, contentInset=6;
+  const lanePitch=105, shootTop=62, shootHeight=78;
+  const contentInset=6;
   const textMeasure=document.createElement("canvas").getContext("2d");
   textMeasure.font='13px "Segoe UI",system-ui,sans-serif';
   let folders,routes,shoots,ends,headings,all,editable,originalRows;
@@ -272,9 +278,9 @@ function run(gl, scene, initialSelection) {
       owner=uint(item)+1u;
       color=texelFetch(colors,address,0).rgb;
       if (kind==1. || kind==8.) color = vec3(.84,.92,.90);
-      if (kind==2.) color = vec3(.067,.424,.392);
+      if (kind==2.) color = vec3(.51,.70,.66);
       if (kind==4. || kind==9.) color = vec3(.92,.94,.95);
-      if (kind==5.) color = vec3(.56,.62,.64);
+      if (kind==5.) color = vec3(.68,.73,.74);
       if (kind==7.) color=vec3(.965,.973,.973);
     }`;
   const fragment = `#version 300 es
@@ -670,9 +676,9 @@ function run(gl, scene, initialSelection) {
     const shoot=chosen?.startsWith("shoot-") && shoots[Number(chosen.slice(6))];
     const when=shoot && shoot.times[activeCapture];
     const current=shoot?.files?.[activeCapture];
-    marker.hidden=!shoot || when===undefined || when<offset || when>offset+span;
+    marker.hidden=!layerRows.length || !shoot || when===undefined || when<offset || when>offset+span;
     if (!marker.hidden) {
-      const visibleShoot=splitPlan?.source===shoot?splitPlan.parts[partFor(splitPlan,activeCapture)]:splitPlan?.others.get(shoot)||shoot;
+      const visibleShoot=splitPlan?.source===shoot?splitPlan.parts[partFor(splitPlan,activeCapture)]:shoot;
       const displayTime=layerRows.length?when:markTime(when,visibleShoot);
       marker.style.left=(100*timeFraction(displayTime))+"%";
       marker.style.top=(layerRows.length?(fileRows.get(current)+1)*rowHeight-15:visibleShoot.row*lanePitch+shootTop+shootHeight-17)+"px";
@@ -760,11 +766,14 @@ function run(gl, scene, initialSelection) {
     if (!mode) magnifyCapture(shoot,index);
     status.textContent=(shoot.names?.[index]||shoot.name)+" · "+captureDate(time);
   }
+  function sizeShoot(s,scale) {
+    const a=s.times[0],b=s.times.at(-1),duration=Math.min(seconds,Math.max(b-a,s.minWidth*scale));
+    s.start=Math.max(0,Math.min(seconds-duration,(a+b-duration)/2)); s.end=s.start+duration;
+  }
   function packShoots(items,scale) {
     const ends=[];
     for (const s of items) {
-      const a=s.times[0],b=s.times.at(-1),duration=Math.min(seconds,Math.max(b-a,s.minWidth*scale));
-      s.start=Math.max(0,Math.min(seconds-duration,(a+b-duration)/2)); s.end=s.start+duration;
+      sizeShoot(s,scale);
       const row=ends.findIndex(end=>end+4*scale<=s.start);
       s.row=row<0?ends.length:row; ends[s.row]=s.end;
     }
@@ -776,19 +785,30 @@ function run(gl, scene, initialSelection) {
     finishEditMotion();
     layoutScale=span/w;
     if (transition) transition();
+    const splitting=mode==="split"?shootFor([...picked][0]):null;
+    const pinnedRow=splitting?.row;
     const lanes=packShoots(shoots,layoutScale);
+    if (splitting && splitting.row!==pinnedRow) {
+      // Keep the working row visible when the timeline zooms to the cut.
+      const packedRow=splitting.row;
+      for (const shoot of shoots) {
+        if (shoot.row===packedRow) shoot.row=pinnedRow;
+        else if (shoot.row===pinnedRow) shoot.row=packedRow;
+      }
+    }
     originalRows=shoots.map(s=>s.row);
     const rows=mergeRows(mode==="merge" && candidate?shootFor(candidate):null);
     shootButtons.forEach((b,i)=>{
       shoots[i].row=rows[i]; b.style.top=(shootTop+lanePitch*rows[i])+"px";
     });
     // Fit the pane once per mounted scan. Extra rows scroll inside it.
-    if (!timeline.style.height) timeline.style.height=Math.min(285,12+Math.max(1,lanes.length)*lanePitch)+"px";
+    if (!timeline.style.height) timeline.style.height=Math.min(285,Math.max(190,12+Math.max(1,lanes.length)*lanePitch))+"px";
     binWidth=0;
   }
   // Only request images that still have a visible tile, with edge previews first.
   const imageCache=new Map(), photoRatios=new Map(), waiting=new Map(), loading=new Set();
-  let disposed=false, photosFrame=0;
+  let disposed=false, photosFrame=0, decodeFrame=0, pumpQueued=false;
+  const readyTiles=new Set();
   function setImage(img,uri) {
     const tile=img.parentElement;
     if (!tile) return;
@@ -797,11 +817,20 @@ function run(gl, scene, initialSelection) {
         if (!tile.isConnected || img.parentElement!==tile) return;
         tile.dataset.ratio=img.naturalWidth/img.naturalHeight;
         photoRatios.set(Number(tile.dataset.file),Number(tile.dataset.ratio));
-        if (tile.classList.contains("browse-photo")) {
-          if (browseLens?.tile===tile) positionBrowseLens();
-        } else if (tile.classList.contains("focus-photo")) {
-          if (focusBand) {focusBand.dirty=true; splitGap();}
-        } else positionPhoto(tile,tile.closest(".shoot"));
+        readyTiles.add(tile);
+        if (!decodeFrame) decodeFrame=requestAnimationFrame(()=>{
+          decodeFrame=0;
+          let browse=false,split=false;
+          for (const ready of readyTiles) {
+            if (!ready.isConnected) continue;
+            if (ready.classList.contains("browse-photo")) browse=true;
+            else if (ready.classList.contains("focus-photo")) split=true;
+            else positionPhoto(ready,ready.closest(".shoot"));
+          }
+          readyTiles.clear();
+          if (browse && browseLens) positionBrowseLens();
+          if (split && focusBand) {focusBand.dirty=true;splitGap();}
+        });
       };
       img.src=uri;
     }
@@ -831,7 +860,7 @@ function run(gl, scene, initialSelection) {
     }
   }
   function requestImage(tile,s,i,priority=false) {
-    const img=new Image(); img.alt="";
+    const img=new Image(); img.alt=""; img.decoding="async";
     tile.append(img);
     const id=s.files[i];
     tile.dataset.file=id;
@@ -843,7 +872,7 @@ function run(gl, scene, initialSelection) {
       const previous=[...waiting]; waiting.clear(); waiting.set(id,subscribers);
       for (const [k,v] of previous) waiting.set(k,v);
     }
-    queueMicrotask(pumpImages);
+    if (!pumpQueued) {pumpQueued=true;queueMicrotask(()=>{pumpQueued=false;pumpImages();});}
   }
   function refreshPhotos() {
     if (photosFrame || disposed) return;
@@ -852,36 +881,42 @@ function run(gl, scene, initialSelection) {
   function layoutPhotos() {
     cancelAnimationFrame(photosFrame); photosFrame=0;
     const w=timeline.clientWidth,top=timeline.scrollTop,bottom=top+timeline.clientHeight;
+    const widths=shootButtons.map(button=>button.clientWidth);
     shoots.forEach((s,n)=>{
       const button=shootButtons[n], wanted=new Map();
-      const rows=splitPlan?.source===s?splitPlan.parts:[splitPlan?.others.get(s)||s];
-      if (scene?.version && byId("filmstrip") && s.photos?.length && !button.hidden &&
-          rows.some(v=>v.row*lanePitch<bottom && v.row*lanePitch+shootTop+shootHeight>top)) {
+      if (!timeline.classList.contains("compact") && scene?.version && byId("filmstrip") && s.photos?.length && !button.hidden &&
+          s.row*lanePitch<bottom && s.row*lanePitch+shootTop+shootHeight>top) {
         const l=Math.max(0,timeFraction(s.start)*w),r=Math.min(w,timeFraction(s.end)*w);
         const inset=Math.min(contentInset,(r-l)/2);
         const innerWidth=r-l-2*inset;
         const slots=Math.max(1,Math.floor(innerWidth/82));
         const width=innerWidth/slots;
-        if (width>0) for (const i of s.photos) {
-          const x=timeFraction(s.times[i])*w;
-          if (x<l-.01 || x>r+.01) continue;
-          const slot=Math.max(0,Math.min(slots-1,Math.floor((x-l-inset)/width)));
-          // Reserve the full frame inside its interval. Adjacent captures on
-          // opposite sides of a bin boundary must never squeeze one another.
-          const center=width<80?x-l:inset+Math.max(slot*width+40,Math.min((slot+1)*width-40,x-l-inset));
-          const first=Math.max(l+inset+slot*width,timeFraction(s.times[0])*w);
-          const last=Math.min(l+inset+(slot+1)*width,timeFraction(s.times.at(-1))*w);
-          const distance=Math.abs(x-(first+last)/2);
-          const score=s.key===chosen && i===activeCapture?-1:distance;
-          const old=wanted.get(slot);
-          const count=(old?.count||0)+1;
-          if (!old || score<old.score) wanted.set(slot,{i,center,score,count,ordinal:count});
-          else old.count=count;
+        const photoTime=x=>offset+span*projectFraction(x/w,true);
+        const nearestAfter=x=>lowerBound(s.photos,lowerBound(s.times,photoTime(x)));
+        for (let slot=0;slot<slots && width>0;slot++) {
+          const first=slot===0?l:l+inset+slot*width;
+          const last=slot===slots-1?r:l+inset+(slot+1)*width;
+          const midpoint=(Math.max(l+inset+slot*width,timeFraction(s.times[0])*w)+
+            Math.min(l+inset+(slot+1)*width,timeFraction(s.times.at(-1))*w))/2;
+          const j=nearestAfter(midpoint);
+          const candidates=[s.photos[j],s.photos[j-1]];
+          if (s.key===chosen && s.photoSet.has(activeCapture)) candidates.push(activeCapture);
+          let best=Infinity;
+          for (const i of candidates) {
+            if (i==null) continue;
+            const x=timeFraction(s.times[i])*w;
+            if (x<first-.00001 || x>last+.00001 || (slot<slots-1 && x>=last)) continue;
+            const distance=s.key===chosen && i===activeCapture?-1:Math.abs(x-midpoint);
+            if (distance>=best) continue;
+            best=distance;
+            const center=width<80?x-l:inset+Math.max(slot*width+40,Math.min((slot+1)*width-40,x-l-inset));
+            wanted.set(slot,{i,center});
+          }
         }
       }
       const tiles=new Map([...button.querySelectorAll(".film-photo:not(.focus-photo)")].map(tile=>[Number(tile.dataset.photo),tile]));
-      const viewport=button.clientWidth;
-      for (const {i,center,ordinal,count} of wanted.values()) {
+      const viewport=widths[n];
+      for (const {i,center} of wanted.values()) {
         let tile=tiles.get(i);
         if (tile) tiles.delete(i);
         else {
@@ -890,29 +925,12 @@ function run(gl, scene, initialSelection) {
           if (!s.incomingSet.has(i)) tile.classList.add("found");
           button.querySelector(".shoot-content").append(tile);requestImage(tile,s,i,s.key===chosen && i===activeCapture);
         }
-        tile.title=s.names[i]+" · "+captureDate(s.times[i])+" · Photo "+ordinal+" of "+count+" in this interval";
-
         tile.dataset.viewport=viewport;
         tile.dataset.center=center;
         positionPhoto(tile,button);
       }
       for (const tile of tiles.values()) tile.remove();
 
-      let captions=button.querySelector(".capture-names");
-      if (captions) captions.remove();
-      if (!scene || mode || button.hidden || !s.names?.length || span>=seconds) return;
-      const first=lowerBound(s.times,offset), stop=lowerBound(s.times,offset+span+.000001);
-      if (stop===first || (stop-first)*85>button.clientWidth) return;
-      captions=document.createElement("span");captions.className="capture-names";captions.setAttribute("aria-hidden","true");
-      const origin=timeFraction(Math.max(s.start,offset))*w;
-      for (let i=first;i<stop;i++) {
-        const label=document.createElement("span"), x=timeFraction(s.times[i])*w-origin;
-        label.className="capture-name";label.textContent=s.names[i];
-        label.style.left=Math.min(x,Math.max(0,button.clientWidth-85))+"px";
-        label.style.maxWidth=Math.max(0,Math.min(125,(timeFraction(s.times[i+1])-timeFraction(s.times[i]))*w-2 || 125))+"px";
-        captions.append(label);
-      }
-      button.querySelector(".shoot-content").append(captions);
     });
   }
 
@@ -1000,26 +1018,77 @@ function run(gl, scene, initialSelection) {
       upload(marks,vertices);return;
     }
     for (const s of editMotion?.items||splitPlan?.items||shoots) {
+      if (splitPlan?.previews && !splitPlan.closing && splitPlan.parts.includes(s)) continue;
       if (s.times.at(-1)<dayStart || s.times[0]>dayStart+daySpan) continue;
       const y=s.row*lanePitch+shootTop;
       if (!joined.has(s.key)) strip(vertices,[s.start,s.end],[y,y],[y+shootHeight,y+shootHeight],s.id,s.found?4:1);
       for (let i=0; i<s.times.length;) {
         const first=i, boundary=(Math.floor(s.times[i]/width)+1)*width;
         do { i++; } while (i<s.times.length && s.times[i]<boundary);
-        const x=markTime((s.times[first]+s.times[i-1])/2,s), height=Math.min(13,3+2*Math.log2(i-first));
-        const baseline=y+shootHeight-4;
+        const x=markTime((s.times[first]+s.times[i-1])/2,s);
+        const halfWidth=Math.min(3,Math.log2(i-first)*.45)*layoutScale;
+        const baseline=y+shootHeight-1, height=shootHeight-2;
         let incoming=0;
         for (let j=first;j<i;j++) if (s.incoming ? s.incomingSet.has(j) : !s.found) incoming++;
-        if (incoming<i-first) strip(vertices,[x,x],[baseline-height,baseline-height],[baseline,baseline],s.id,5);
+        if (incoming<i-first) strip(vertices,[x-halfWidth,x+halfWidth],[baseline-height,baseline-height],[baseline,baseline],s.id,5);
         if (incoming) {
           const h=height*incoming/(i-first);
-          strip(vertices,[x,x],[baseline-h,baseline-h],[baseline,baseline],s.id,2);
+          strip(vertices,[x-halfWidth,x+halfWidth],[baseline-h,baseline-h],[baseline,baseline],s.id,2);
         }
       }
     }
     upload(marks,vertices);
   }
   const axis=byId("times"), foot=byId("tickFoot"), panBar=byId("timeScroll");
+  const rulerTicks=foot.cloneNode(true);
+  rulerTicks.id="rulerTicks";
+  const guides=byId("captureGuides"), stamps=[...guides.querySelectorAll(".capture-stamp")];
+  const stampDay=new Intl.DateTimeFormat(undefined,{timeZone:"UTC",year:"numeric",month:"short",day:"numeric"});
+  const stampClock=new Intl.DateTimeFormat(undefined,{timeZone:"UTC",hour:"numeric",minute:"2-digit",second:"2-digit"});
+  function clearCaptureTimes() {
+    guides.hidden=true;
+    for (const label of axis.querySelectorAll("time[hidden]")) label.hidden=false;
+  }
+  function showCaptureTimes(times,button) {
+    const stageBox=stage.getBoundingClientRect(), ruler=axis.getBoundingClientRect(), view=timeline.getBoundingClientRect();
+    const box=button.getBoundingClientRect(), width=timeline.clientWidth;
+    if (!width || box.bottom<=view.top || box.top>=view.bottom) {clearCaptureTimes();return;}
+    guides.hidden=false;
+    const origin=view.left+timeline.clientLeft-stageBox.left;
+    const top=ruler.top-stageBox.top, base=ruler.bottom-stageBox.top;
+
+    const positions=times.map((t,i)=>mode==="split" && splitPlan?.previews ? splitPlan.previews[i].edge : timeFraction(t)*width);
+    const sizes=times.map((t,i)=>{
+      const date=new Date(firstTime+t*1000), prefix=times.length===1?"":i?"After · ":"Before · ";
+      const text=prefix+stampDay.format(date)+"\n"+stampClock.format(date);
+      const label=stamps[i]; label.hidden=false;
+      if (label.textContent!==text) label.textContent=text;
+      return label.offsetWidth;
+    });
+    stamps[1].hidden=times.length===1;
+    const lefts=positions.map((x,i)=>Math.max(0,Math.min(width-sizes[i],x-sizes[i]/2)));
+    if (times.length===2 && lefts[1]<lefts[0]+sizes[0]+4) {
+      lefts[0]=Math.max(0,Math.min(width-sizes[0]-sizes[1]-4,(positions[0]+positions[1]-sizes[0]-sizes[1]-4)/2));
+      lefts[1]=lefts[0]+sizes[0]+4;
+    }
+    const lines=[];
+    for (const label of axis.querySelectorAll("time")) {
+      const left=parseFloat(label.style.left),right=left+parseFloat(label.style.width);
+      label.hidden=lefts.some((x,i)=>left<x+sizes[i]+2 && right>x-2);
+    }
+    positions.forEach((x,i)=>{
+      const left=origin+lefts[i];
+      stamps[i].style.left=left+"px"; stamps[i].style.top=top+"px";
+      if (x>=0 && x<=width) {
+        const anchor=origin+x;
+        const bubble=mode==="split"?splitPlan?.previews?.[i]?.bubble:lensOwner?.bubble;
+        const lift=bubble?.side!=null?bubble.rise:bubble?bubbleRiseAt(bubble,view.left+timeline.clientLeft+x):0;
+        const target=Math.max(base,Math.min(view.bottom,box.top-lift)-stageBox.top);
+        lines.push("M"+Math.max(left+3,Math.min(left+sizes[i]-3,anchor))+" "+(top+stamps[i].offsetHeight)+" L"+anchor+" "+base+" V"+target);
+      }
+    });
+    guides.querySelector("path").setAttribute("d",lines.join(" "));
+  }
   let rulerView=null, syncedScroll=0;
   const calendarDay=new Intl.DateTimeFormat(undefined,{timeZone:"UTC",month:"short",day:"numeric",weekday:"short"});
   const calendarYear=new Intl.DateTimeFormat(undefined,{timeZone:"UTC",month:"short",day:"numeric",year:"numeric"});
@@ -1063,13 +1132,22 @@ function run(gl, scene, initialSelection) {
       previousDay=day; previousRight=left+labelWidth+2;
       label.style.left=left+"px"; label.style.width=labelWidth+"px"; labels.append(label);
     }
-    axis.replaceChildren(labels); axis.style.width=foot.style.width=width+"px";
+    axis.replaceChildren(labels,rulerTicks); axis.style.width=foot.style.width=width+"px";
     const ticks=[];
     for (let i=Math.ceil(-phase/(step/16));phase+i*step/16<=width+.001;i++) {
       const x=(projectFraction((phase+i*step/16)/width)*width).toFixed(2);
       ticks.push("M"+x+" 0v"+(i%16===0?8:i%4===0?5:2));
     }
     foot.firstElementChild.setAttribute("d",ticks.join(""));
+    if (timeLens!==linearTime) {
+      const [a,b,l,r]=timeLens, localSpan=(b-a)*span, localWidth=(r-l)*width;
+      if (localSpan>0 && localWidth>0) {
+        const local=rulerScale(offset+a*span,localSpan,localWidth,firstTime);
+        const interval=local.major/16, start=local.firstMajor+Math.ceil((offset+a*span-local.firstMajor)/interval)*interval;
+        for (let t=start;t<=offset+b*span;t+=interval) ticks.push("M"+(timeFraction(t)*width).toFixed(2)+" 0v4");
+      }
+    }
+    rulerTicks.firstElementChild.setAttribute("d",ticks.join(""));
     panBar.firstElementChild.style.width=Math.min(4000000,panBar.clientWidth*daySpan/span)+"px";
     const travel=panBar.scrollWidth-panBar.clientWidth, fraction=span<daySpan?(offset-dayStart)/(daySpan-span):0;
     panBar.scrollLeft=travel*fraction; syncedScroll=panBar.scrollLeft;
@@ -1110,11 +1188,11 @@ function run(gl, scene, initialSelection) {
   function timelineLabels() {
     geometryDirty=true;
     placeShootButtons();
+    paintRuler();
     if (browseLens) {
       if (browseLens.button.hidden) clearBrowseLens();
       else positionBrowseLens();
     }
-    paintRuler();
     markCapture();
     refreshPhotos();
     if (mode==="split") {
@@ -1322,14 +1400,64 @@ function run(gl, scene, initialSelection) {
   let lenses=[], focusBand=null, splitUsesPointer=false, lensFrame=0;
   let browseLens=null;
   const browsePreviews=new Map();
-  function makeCrest(found) {
-    const crest=svg("svg"), fill=svg("path"), edge=svg("path");
-    crest.classList.add("browse-crest");
-    crest.setAttribute("aria-hidden","true");
-    crest.style.fill=found?"#ebf0f2":"#d6ebe6";
-    fill.setAttribute("stroke","none"); edge.setAttribute("fill","none");
-    crest.append(fill,edge);
-    return crest;
+  let surfaceId=0;
+  function makeBubbleSurface(found) {
+    const surface=svg("svg"),defs=svg("defs"),shape=svg("path"),clip=svg("clipPath"),use=svg("use");
+    const id="shoot-bubble-"+(++surfaceId),pattern=svg("pattern"),base=svg("rect"),stripe=svg("path");
+    shape.id=id;
+    pattern.id=id+"-fill"; pattern.setAttribute("patternUnits","userSpaceOnUse");
+    pattern.setAttribute("width","14");pattern.setAttribute("height","14");
+    base.setAttribute("width","14");base.setAttribute("height","14");
+    base.setAttribute("fill",found?"#ebf0f2":"#d6ebe6");pattern.append(base);
+    if (!found) {
+      stripe.setAttribute("d","M-1 1L1 -1 M-1 15L15 -1 M13 15L15 13");
+      stripe.setAttribute("stroke","#eff7f5");stripe.setAttribute("stroke-width","1.5");pattern.append(stripe);
+    }
+    clip.id=id+"-clip";use.setAttribute("href","#"+id);clip.append(use);defs.append(clip,pattern);
+    shape.setAttribute("fill","url(#"+pattern.id+")");
+    const density=svg("path"),rim=svg("path");
+    density.setAttribute("clip-path","url(#"+clip.id+")");
+    density.setAttribute("fill",found?"#adbabf":"#83b3a8");density.style.pointerEvents="none";
+    surface.classList.add("bubble-surface");surface.setAttribute("aria-hidden","true");
+    surface.append(defs,shape,density);
+    rim.setAttribute("fill","none");rim.setAttribute("stroke","#607e83");
+    rim.style.pointerEvents="none";surface.append(rim);
+    return surface;
+  }
+  function bubbleRiseAt(bubble,x) {
+    const t=Math.max(0,Math.min(1,(Math.abs(x-bubble.center)-bubble.flat/2)/Math.max(1,bubble.shoulder)));
+    return bubble.rise*(1-t*t*(3-2*t));
+  }
+  function bubbleGeometry(layout,box,view,amount) {
+    const rise=amount*Math.max(0,Math.min(56,box.top-view.top-19,view.bottom-box.bottom-2));
+    return {...layout,rise};
+  }
+  function paintBubble(surface,bubble,box,shoot) {
+    const [,shape,density,rim]=surface.children, {rise,flat,shoulder}=bubble;
+    const l=bubble.center-box.left-flat/2,r=l+flat,a=l-shoulder,b=r+shoulder,k=shoulder/3;
+    const h=box.height,w=box.width;
+    let path=`M0 0 H${a} C${a+k} 0 ${l-k} ${-rise} ${l} ${-rise} H${r} C${r+k} ${-rise} ${b-k} 0 ${b} 0 H${w} V${h} H${b} C${b-k} ${h} ${r+k} ${h+rise} ${r} ${h+rise} H${l} C${l-k} ${h+rise} ${a+k} ${h} ${a} ${h} H0 Z`;
+    if (bubble.side===0) path=`M0 0 H${a} C${a+k} 0 ${l-k} ${-rise} ${l} ${-rise} H${w} V${h+rise} H${l} C${l-k} ${h+rise} ${a+k} ${h} ${a} ${h} H0 Z`;
+    if (bubble.side===1) path=`M0 ${-rise} H${r} C${r+k} ${-rise} ${b-k} 0 ${b} 0 H${w} V${h} H${b} C${b-k} ${h} ${r+k} ${h+rise} ${r} ${h+rise} H0 Z`;
+    shape.setAttribute("d",path);rim.setAttribute("d",path);
+    const view=timeline.getBoundingClientRect(),width=timeline.clientWidth;
+    // Limit work to screen-sized bins, even when the shoot has thousands of photos.
+    const cache=[w,h,box.left-view.left,shoot.start,shoot.end,offset,span,...timeLens].join(",");
+    if (surface.dataset.bins===cache && surface.times===shoot.times) return;
+    surface.dataset.bins=cache;surface.times=shoot.times;
+    const marks=[];
+    const x0=box.left-view.left-timeline.clientLeft;
+    const timeAt=x=>offset+span*projectFraction((x0+x)/width,true);
+    let i=lowerBound(shoot.times,timeAt(0));
+    for (let x=0;x<w && i<shoot.times.length;x+=3) {
+      const end=lowerBound(shoot.times,timeAt(x+3));
+      if(end>i) {
+        const pos=timeFraction(markTime((shoot.times[i]+shoot.times[end-1])/2,shoot))*width-x0;
+        const thick=1.75+Math.min(6,.9*Math.log2(end-i));
+        marks.push(`M${pos-thick/2} -58h${thick}v${h+116}h${-thick}Z`);i=end;
+      }
+    }
+    density.setAttribute("d",marks.join(""));
   }
   // Reserve room for monotone shoulders even when the entire shoot is only a label wide.
   function lensLayout(left,right,at,photoWidth) {
@@ -1341,15 +1469,6 @@ function run(gl, scene, initialSelection) {
     const flat=Math.min(Math.max(0,width-2*shoulder),photoWidth+2*contentInset);
     const center=Math.max(left+shoulder+flat/2,Math.min(right-shoulder-flat/2,at));
     return {center,flat,shoulder,w:Math.max(0,flat-2*contentInset)};
-  }
-  function drawCrest(crest,layout,top,bottom,rise) {
-    const {center,flat,shoulder}=layout, l=center-flat/2,r=center+flat/2;
-    const start=l-shoulder,end=r+shoulder;
-    const curve=(y,peak)=>`M ${start} ${y} C ${start+shoulder/2} ${y} ${l-shoulder/2} ${peak} ${l} ${peak} H ${r} C ${r+shoulder/2} ${peak} ${end-shoulder/2} ${y} ${end} ${y}`;
-    const upper=curve(top,top-rise), lower=curve(bottom,bottom+rise);
-    // Overpaint both rasterized borders underneath the two continuous outer strokes.
-    crest.firstChild.setAttribute("d",upper+` V ${top+2} H ${start} Z `+lower+` V ${bottom-2} H ${start} Z`);
-    crest.lastChild.setAttribute("d",upper+" "+lower);
   }
   function setTimeLens(next) {
     if (timeLens===next || next.every((v,i)=>v===timeLens[i])) return;
@@ -1373,7 +1492,7 @@ function run(gl, scene, initialSelection) {
   }
   function removeBrowseLens(lens) {
     lens.stop?.();
-    if (lensOwner===lens) {lensOwner=null;setTimeLens(linearTime);}
+    if (lensOwner===lens) {lensOwner=null;clearCaptureTimes();setTimeLens(linearTime);}
     lens.svg.remove(); lens.overlay.remove();
     browsePreviews.delete(lens.button);
     lens.button.classList.remove("hover-lens");
@@ -1382,6 +1501,7 @@ function run(gl, scene, initialSelection) {
   }
   function clearBrowseLens() {
     for (const lens of browsePreviews.values()) removeBrowseLens(lens);
+    if (!mode) clearCaptureTimes();
   }
   function animateBrowse(lens,end) {
     lens.stop?.();
@@ -1393,17 +1513,28 @@ function run(gl, scene, initialSelection) {
     });
   }
   function leaveBrowseLens() {
-    if (!browseLens) return;
+    if (!browseLens) {
+      if (!mode && !lensOwner) clearCaptureTimes();
+      return;
+    }
     const lens=browseLens;
     browseLens=null;
     animateBrowse(lens,0);
   }
   function showLensPhoto(lens,index) {
     if (lens.index===index) return;
-    const {tile,shoot}=lens;
-    lens.index=index; tile.replaceChildren(); delete tile.dataset.ratio;
-    tile.dataset.caption=shoot.names[index]; tile.classList.toggle("unavailable",!shoot.photoSet.has(index));
-    if (shoot.photoSet.has(index)) requestImage(tile,shoot,index,true);
+    const {shoot,photos}=lens;
+    lens.previous=lens.index;
+    lens.index=index;
+    for (let i=Math.max(0,index-1);i<=Math.min(shoot.files.length-1,index+1);i++) {
+      if (photos.has(i)) continue;
+      const tile=document.createElement("span");
+      tile.className="film-photo browse-photo"; tile.dataset.photo=i;
+      tile.classList.toggle("unavailable",!shoot.photoSet.has(i));
+      photos.set(i,tile);lens.overlay.append(tile);
+      if (shoot.photoSet.has(i)) requestImage(tile,shoot,i,i===index);
+    }
+    lens.tile=photos.get(index);
   }
   function positionBrowseLens(lens=browseLens) {
     if (lensOwner===lens) {
@@ -1416,38 +1547,71 @@ function run(gl, scene, initialSelection) {
     const ratio=Number(tile.dataset.ratio)||1.5;
     const left=Math.max(view.left+1,box.left), right=Math.min(view.right-1,box.right);
     const x=timeFraction(shoot.times[index])*timeline.clientWidth-button.offsetLeft;
-    const layout=lensLayout(left,right,clientX??(box.left+x),Math.min(250,144*ratio));
-    const {center,w,flat,shoulder}=layout;
-    const mid=(box.top+box.bottom)/2;
-    const rise=amount*Math.min(shoulder,Math.max(0,(w/ratio+18+2*contentInset-box.height)/2));
-    const h=Math.min(w/ratio,box.height+2*rise-18-2*contentInset);
-    const stageBox=stage.getBoundingClientRect();
-    svg.setAttribute("viewBox",[stageBox.left,stageBox.top,stageBox.width,stageBox.height].join(" "));
-    drawCrest(svg,layout,box.top+.5,box.bottom-.5,rise);
-    tile.style.left=center+"px"; tile.style.top=(mid+9-h/2)+"px";
-    tile.style.width=w+"px"; tile.style.height=h+"px";
+    const layout=lensLayout(left,right,clientX??(box.left+x),Math.min(350,220*ratio));
+    const {center,w,flat}=layout;
+    const bubble=bubbleGeometry(layout,box,view,amount);
+    lens.bubble=bubble;
+    const headingTop=box.top-bubble.rise-20;
+    const imageTop=Math.max(view.top+1,box.top-bubble.rise+2);
+    const imageBottom=Math.min(view.bottom-1,box.bottom+bubble.rise-2);
+    const h=Math.max(0,Math.min(w/ratio,imageBottom-imageTop));
+    paintBubble(svg,bubble,box,shoot);
+    const mainWidth=Math.min(w,h*ratio), top=imageTop+(imageBottom-imageTop-h)/2;
+    const handoff=lens.previous!=null && lens.previous>=0 && !reduced.matches;
+    for (const [i,photo] of lens.photos) {
+      const side=Math.sign(i-index), neighborRatio=Number(photo.dataset.ratio)||1.5;
+      const room=side<0?center-mainWidth/2-left:right-center-mainWidth/2;
+      const sideWidth=Math.max(0,Math.min(66,room-6,box.height*.65*neighborRatio));
+      const width=side?sideWidth:mainWidth,height=side?width/neighborRatio:h;
+      const px=center+side*(mainWidth/2+4+width/2)-width/2;
+      const py=side?box.top+(box.height-height)/2:top;
+      const old=handoff?photo.getBoundingClientRect():null;
+      photo.style.left=px+"px";photo.style.top=py+"px";
+      photo.style.width=width+"px";photo.style.height=height+"px";
+      photo.style.zIndex=side?"0":"1";
+      photo.toggleAttribute("data-primary",!side);
+      if (handoff && width>0 && height>0) {
+        for (const animation of photo.getAnimations()) animation.cancel();
+        const placed=old.width>0 && photo.dataset.placed;
+        const dx=placed?old.left-px:Math.sign(i-lens.previous)*width*.45;
+        photo.animate([{translate:dx+"px "+(placed?old.top-py:0)+"px",scale:placed?[old.width/width,old.height/height].join(" "):".55"},
+          {translate:"0px",scale:"1"}],{duration:115,easing:"ease-out"});
+      }
+      photo.dataset.placed="1";
+      if (Math.abs(i-index)>1) {
+        lens.photos.delete(i);
+        if (handoff) photo.animate([{opacity:1},{opacity:0}],115).onfinish=()=>photo.remove();
+        else photo.remove();
+      }
+    }
+    lens.previous=null;
+    lens.overlay.style.clipPath="inset("+Math.max(0,view.top)+"px 0 "+Math.max(0,innerHeight-view.bottom)+"px 0)";
     lens.overlay.style.opacity=amount;
     const labelWidth=Math.min(right-left,Math.max(flat,shoot.minWidth));
     heading.style.left=Math.max(left,Math.min(right-labelWidth,center-labelWidth/2))+"px";
-    heading.style.width=labelWidth+"px"; heading.style.top=(box.top-rise+1)+"px";
+    heading.style.width=labelWidth+"px"; heading.style.top=headingTop+"px";
+    if (lensOwner===lens) showCaptureTimes([shoot.times[index]],button);
     const local=center-box.left;
     lens.band={button,width:button.clientWidth,first:index,last:index,firstX:local,lastX:local,left:local-w/2,right:local+w/2};
     button.querySelectorAll(".film-photo:not(.focus-photo)").forEach(photo=>positionPhoto(photo,button));
   }
   function magnifyCapture(shoot,index,clientX=null) {
     if (!byId("filmstrip") || !shoot?.files?.length || layerRows.length) {clearBrowseLens();return;}
+    if (timeline.classList.contains("compact")) {
+      showCaptureTimes([shoot.times[index]],shootButtons[shoots.indexOf(shoot)]);
+      return;
+    }
     const entering=browseLens?.shoot!==shoot;
     if (entering) {
       leaveBrowseLens();
       const button=shootButtons[shoots.indexOf(shoot)];
       browseLens=browsePreviews.get(button);
       if (!browseLens) {
-        const overlay=document.createElement("div"), crest=makeCrest(shoot.found);
+        const overlay=document.createElement("div"), crest=makeBubbleSurface(shoot.found);
         overlay.className="browse-contour"; overlay.setAttribute("aria-hidden","true");
-        const tile=document.createElement("span"); tile.className="film-photo focus-photo open browse-photo";
         const heading=button.querySelector(".shoot-heading").cloneNode(true);
-        stage.append(crest); overlay.append(tile,heading); document.body.append(overlay); button.classList.add("hover-lens");
-        browseLens={button,shoot,overlay,svg:crest,heading,tile,index:-1,amount:0};
+        button.append(crest); overlay.append(heading); document.body.append(overlay); button.classList.add("hover-lens");
+        browseLens={button,shoot,overlay,svg:crest,heading,photos:new Map(),index:-1,amount:0};
         browsePreviews.set(button,browseLens);
       }
     }
@@ -1481,12 +1645,11 @@ function run(gl, scene, initialSelection) {
   let splitPlan=null,stopSplit=null,splitName="",editMotion=null;
   function positionPhoto(tile,button) {
     const ratio=Number(tile.dataset.ratio)||1.5;
-    let x=Number(tile.dataset.center), h=Math.min(52,80/ratio), w=h*ratio;
+    let x=Number(tile.dataset.center), h=Math.min(shootHeight-4,80/ratio), w=h*ratio;
     const band=focusBand?.button===button?focusBand:browseLens?.button===button?browseLens.band:null;
     const photo=Number(tile.dataset.photo);
-    if (splitPlan?.button===button)
-      tile.style.setProperty("--split-row",(splitPlan.parts[partFor(splitPlan,photo)].row-splitPlan.source.row)*lanePitch+"px");
-    tile.classList.toggle("magnified-elsewhere",Boolean(band && (photo===band.first || photo===band.last)));
+    tile.classList.toggle("magnified-elsewhere",Boolean(band && (photo===band.first || photo===band.last ||
+      (browseLens?.button===button && browseLens.photos.has(photo)))));
     const viewport=band?.width??Number(tile.dataset.viewport);
     const inset=Math.min(contentInset,viewport/2);
     if (band) {
@@ -1515,11 +1678,12 @@ function run(gl, scene, initialSelection) {
       x=Math.max(min+w/2,Math.min(max-w/2,x));
     }
     w=Math.min(w,viewport-2*inset); h=w/ratio;
-    tile.style.setProperty("--caption-opacity",Math.max(0,Math.min(1,(h-25)/11)));
     tile.style.left=Math.max(inset+w/2,Math.min(viewport-inset-w/2,x))+"px";
     tile.style.width=w+"px"; tile.style.height=h+"px";
   }
   function clearSplitPhotos() {
+    if (!lensOwner) clearCaptureTimes();
+    if (splitPlan && !lensOwner) setTimeLens(linearTime);
     closeSplit();
     if (!lenses.length) return;
     cancelAnimationFrame(lensFrame); lensFrame=0;
@@ -1930,47 +2094,50 @@ function run(gl, scene, initialSelection) {
   }
   function paintSplitCrest(plan,j) {
     if (!plan.previews) return;
-    const label=plan.labels[j], width=label.clientWidth, crest=label.lastChild;
-    const preview=plan.previews[j], heading=label.firstChild;
-    crest.style.display=preview.visible && width?"":"none";
-    if (crest.style.display==="none") {heading.removeAttribute("style");return;}
-    const layout=lensLayout(0,width,preview.center+plan.button.offsetLeft-label.offsetLeft,preview.w);
-    const rise=Math.min(16,layout.shoulder*.5)*plan.amount;
-    drawCrest(crest,layout,0,label.clientHeight,rise);
-    const labelWidth=Math.min(width,Math.max(layout.flat,plan.parts[j].minWidth));
-    heading.style.left=Math.max(0,Math.min(width-labelWidth,layout.center-labelWidth/2))+"px";
-    heading.style.width=labelWidth+"px"; heading.style.top=(1-rise)+"px"; heading.style.bottom="auto";
+    const label=plan.labels[j],preview=plan.previews[j],surface=label.surface;
+    surface.style.display=preview.visible && !label.hidden?"":"none";
+    if (surface.style.display==="none") return;
+    const box=label.getBoundingClientRect(),view=timeline.getBoundingClientRect();
+    const flat=Math.min(box.width,preview.w+4);
+    const layout={center:j?box.left+flat/2:box.right-flat/2,flat,side:j,shoulder:Math.min(42,box.width-flat)};
+    const bubble=bubbleGeometry(layout,box,view,plan.amount);
+    preview.bubble=bubble;
+    label.style.setProperty("--cut-rise",bubble.rise+"px");
+    Object.assign(surface.style,{left:label.style.left,top:label.style.top,width:label.style.width,height:box.height+"px"});
+    paintBubble(surface,bubble,box,plan.parts[j]);
+    const heading=label.firstChild,labelWidth=Math.min(box.width,Math.max(bubble.flat,plan.parts[j].minWidth));
+    heading.style.left=Math.max(0,Math.min(box.width-labelWidth,bubble.center-box.left-labelWidth/2))+"px";
+    heading.style.width=labelWidth+"px";heading.style.top=(-21-bubble.rise)+"px";heading.style.bottom="auto";
   }
   function paintSplit(plan) {
     const width=timeline.clientWidth;
-    plan.items.forEach(item=>{
-      if (item.piece===undefined) {
-        shootButtons[item.buttonIndex].style.top=(shootTop+lanePitch*item.row)+"px";
-        return;
-      }
+    plan.parts.forEach(item=>{
       const label=plan.labels[item.piece];
-      const left=Math.max(0,(item.start-offset)*width/span),right=Math.min(width,(item.end-offset)*width/span);
+      let left=Math.max(0,timeFraction(item.start)*width),right=Math.min(width,timeFraction(item.end)*width);
+      const preview=plan.previews?.[item.piece];
+      if (preview && !plan.closing) {
+        const room=preview.w+4+Math.min(42,width*.03);
+        if (item.piece) {left=preview.edge;right=Math.min(width,Math.max(right,left+room));}
+        else {right=preview.edge;left=Math.max(0,Math.min(left,right-room));}
+      }
       label.hidden=right<=left;
       const edge=item.piece?item.start:item.end;
-      label.classList.toggle("cut-edge",edge>=offset && edge<=offset+span);
+      label.classList.toggle("cut-edge",Boolean(preview && !plan.closing) || (edge>=offset && edge<=offset+span));
       label.style.left=left+"px"; label.style.width=Math.max(0,right-left)+"px";
       label.style.top=(shootTop+lanePitch*item.row)+"px";
       paintSplitCrest(plan,item.piece);
     });
-    for (const tile of plan.button.querySelectorAll(".film-photo")) {
-      tile.style.setProperty("--split-row",(plan.parts[partFor(plan,tile.dataset.photo)].row-plan.source.row)*lanePitch+"px");
-    }
+    if (plan.previews && !plan.closing) showCaptureTimes([cutTimes[cut-1],cutTimes[cut]],plan.button);
     markCapture();binWidth=0;buildTimeline();geometryDirty=true;schedule();
   }
   function removeSplit() {
     stopSplit?.();stopSplit=null;
     if (!splitPlan) return;
+    if (!lensOwner) setTimeLens(linearTime);
     const {button,labels}=splitPlan;
-    for (const label of labels) label.remove();
+    for (const label of labels) {label.surface.remove();label.remove();}
     button.classList.remove("split-source");
-    for (const tile of button.querySelectorAll(".film-photo")) tile.style.removeProperty("--split-row");
     splitPlan=null;
-    shootButtons.forEach((b,i)=>b.style.top=(shootTop+shoots[i].row*lanePitch)+"px");
     markCapture();refreshPhotos();binWidth=0;buildTimeline();geometryDirty=true;schedule();
   }
   function morphSplit(plan,from,to,done) {
@@ -1978,8 +2145,8 @@ function run(gl, scene, initialSelection) {
     const amount=plan.amount??0;
     stopSplit=animate(290,f=>{
       plan.amount=amount+((plan.closing?0:1)-amount)*f;
-      plan.items.forEach((item,i)=>{
-        for (const field of ["start","end","row"]) item[field]=from[i][field]+(to[i][field]-from[i][field])*f;
+      plan.parts.forEach((item,i)=>{
+        for (const field of ["start","end"]) item[field]=from[i][field]+(to[i][field]-from[i][field])*f;
       });
       paintSplit(plan);
       if (f===1) {refreshPhotos();done?.();}
@@ -1999,26 +2166,28 @@ function run(gl, scene, initialSelection) {
     const labels=splitPlan?.labels||parts.map(()=>{
       const label=document.createElement("div");label.className="split-piece"; label.dataset.key=s.key;
       label.setAttribute("aria-hidden","true");
-      const heading=document.createElement("span"); heading.className="shoot-heading"; label.append(heading,makeCrest(s.found));timeline.append(label);return label;
+      const heading=document.createElement("span"); heading.className="shoot-heading"; label.append(heading);
+      label.surface=makeBubbleSurface(s.found);label.surface.dataset.key=s.key;
+      label.surface.classList.add("split-surface");timeline.append(label.surface,label);return label;
     });
     for (const part of parts) {
       const text=part.name+" · "+plural(part.times.length,"file");
       part.minWidth=shootWidth(text); labels[part.piece].firstElementChild.textContent=text;
       labels[part.piece].classList.toggle("later-piece",part.piece===1);
     }
-    // The backend enumerates clusters in first-capture order, including already-found files.
-    const items=shoots.flatMap((v,buttonIndex)=>v===s?parts:[{...v,buttonIndex}]).sort((a,b)=>a.files[0]-b.files[0]);
-    packShoots(items,layoutScale);
-    const to=items.map(({start,end,row})=>({start,end,row}));
-    const mid=(cutTimes[cut-1]+cutTimes[cut])/2;
-    const from=items.map(item=>{
-      if (item.piece!==undefined) return previous?.source===s?{...previous.parts[item.piece]}:
-        {start:item.piece?mid:s.start,end:item.piece?s.end:mid,row:s.row};
-      const old=previous?.items.find(v=>v.buttonIndex===item.buttonIndex)||shoots[item.buttonIndex];
-      return {start:old.start,end:old.end,row:old.row};
-    });
-    const others=new Map(items.filter(item=>item.piece===undefined).map(item=>[shoots[item.buttonIndex],item]));
-    const plan={source:s,button,boundary,parts,items,labels,others,to,scale:layoutScale,mid,amount:previous?.amount??0};
+    // Preview inside the source block. Padding for short shoots must not push
+    // either half into another row, even when both captures share a timestamp.
+    const minPart=Math.min(30*layoutScale,(s.end-s.start)/2);
+    const mid=Math.max(s.start+minPart,Math.min(s.end-minPart,(cutTimes[cut-1]+cutTimes[cut])/2));
+    const [left,right]=parts;
+    for (const part of parts) sizeShoot(part,layoutScale);
+    left.start=s.start; left.end=Math.max(s.start+minPart,Math.min(left.end,mid));
+    right.start=Math.min(s.end-minPart,Math.max(right.start,mid)); right.end=s.end;
+    const items=shoots.flatMap(v=>v===s?parts:[v]);
+    const to=parts.map(({start,end})=>({start,end}));
+    const from=parts.map(({piece})=>previous?.source===s?{...previous.parts[piece]}:
+      {start:piece?mid:s.start,end:piece?s.end:mid});
+    const plan={source:s,button,boundary,parts,items,labels,to,scale:layoutScale,mid,amount:previous?.amount??0};
     splitPlan=plan;button.classList.add("split-source");
     morphSplit(plan,from,to);
   }
@@ -2026,32 +2195,54 @@ function run(gl, scene, initialSelection) {
     if (!splitPlan || splitPlan.closing) return;
     const plan=splitPlan,s=plan.source;
     plan.closing=true;
-    const to=plan.items.map(item=>item.piece===undefined?shoots[item.buttonIndex]:
-      {start:item.piece?plan.mid:s.start,end:item.piece?s.end:plan.mid,row:s.row});
-    morphSplit(plan,plan.items.map(({start,end,row})=>({start,end,row})),to,removeSplit);
+    const to=plan.parts.map(({piece})=>({start:piece?plan.mid:s.start,end:piece?s.end:plan.mid}));
+    morphSplit(plan,plan.parts.map(({start,end})=>({start,end})),to,removeSplit);
   }
   function splitGap() {
     if (mode!=="split" || !cutTimes.length) return;
     const s=shootFor([...picked][0]);
     if (!candidate) {clearSplitPhotos();return;}
-    const button=shootButtons[shoots.indexOf(s)], width=button.clientWidth;
-    const scale=timeline.clientWidth/span, origin=button.offsetLeft;
-    const project=t=>(t-offset)*scale-origin;
-    const firstX=project(cutTimes[cut-1]),lastX=project(cutTimes[cut]);
-
-    if (focusBand?.button===button && focusBand.width===width && focusBand.cut===cut &&
-        !focusBand.dirty && focusBand.firstX===firstX && focusBand.lastX===lastX) return;
+    const button=shootButtons[shoots.indexOf(s)], screen=timeline.clientWidth;
     previewSplit(s,button);
-    const positions=[firstX,lastX].map((x,j)=>{
-      const final=splitPlan.to[splitPlan.items.indexOf(splitPlan.parts[j])];
-      const min=Math.max(-origin,project(final.start)),max=Math.min(timeline.clientWidth-origin,project(final.end));
-      const ratio=photoRatios.get(s.files[s.incoming[cut-1+j]])||1.5;
-      const desired=Math.min(61*ratio,122);
-      const {center,w}=lensLayout(min,max,x+(j?1:-1)*desired/2,desired);
-      return {center,w,height:w/ratio,visible:x>=-origin-1 && x<=timeline.clientWidth-origin+1};
+    if (!screen || timeline.classList.contains("compact")) {
+      setTimeLens(linearTime);splitPlan.previews=null;
+      showCaptureTimes([cutTimes[cut-1],cutTimes[cut]],button);return;
+    }
+    const rect=button.getBoundingClientRect(),view=timeline.getBoundingClientRect();
+    const height=rect.height+2*bubbleGeometry({},rect,view,1).rise-4;
+    const ratios=[cut-1,cut].map(k=>photoRatios.get(s.files[s.incoming[k]])||1.5);
+    const widths=ratios.map(r=>Math.min(350,height*r));
+    // Share the available width proportionally on narrow windows.
+    const gap=Math.min(12,screen*.04), inset=Math.min(2,screen*.01);
+    const fit=Math.min(1,(screen-gap-4*inset)/(widths[0]+widths[1]));
+    const [beforeWidth,afterWidth]=widths.map(w=>w*fit);
+    const first=(cutTimes[cut-1]-offset)/span,last=(cutTimes[cut]-offset)/span;
+    const low=beforeWidth+2*inset, high=screen-afterWidth-2*inset;
+    const gapWidth=Math.min(high-low,Math.max(gap,(last-first)*screen));
+    const leftEdge=Math.max(low,Math.min(high-gapWidth,first*screen));
+    const rightEdge=leftEdge+gapWidth;
+    const start=Math.max(0,Math.min(1,first)),end=Math.max(0,Math.min(1,last));
+    if (end-start>1e-6) setTimeLens([start,end,leftEdge/screen,rightEdge/screen]);
+    else {
+      const center=(leftEdge+rightEdge)/2/screen;
+      const t=Math.max(.00001,Math.min(.99999,(start+end)/2));
+      setTimeLens([t-.000001,t+.000001,center-.000001,center+.000001]);
+    }
+    const origin=button.offsetLeft,width=button.clientWidth;
+    const firstX=leftEdge-origin,lastX=rightEdge-origin;
+    const positions=[leftEdge,rightEdge].map((edge,j)=>{
+      const w=j?afterWidth:beforeWidth, center=edge-origin+(j?1:-1)*(w/2+inset);
+      return {edge,center,w,height:w/ratios[j],visible:true};
     });
+    if (focusBand?.button===button && !focusBand.dirty && focusBand.cut===cut &&
+        focusBand.width===width && focusBand.firstX===firstX && focusBand.lastX===lastX &&
+        splitPlan.previews?.every((p,j)=>p.w===positions[j].w && p.height===positions[j].height && p.edge===positions[j].edge)) {
+      splitPlan.parts.forEach((_,j)=>paintSplitCrest(splitPlan,j));
+      showCaptureTimes([cutTimes[cut-1],cutTimes[cut]],button);return;
+    }
     splitPlan.previews=positions;
-    positions.forEach((_,j)=>paintSplitCrest(splitPlan,j));
+    paintSplit(splitPlan);
+    showCaptureTimes([cutTimes[cut-1],cutTimes[cut]],button);
     const [before,after]=positions;
     const left=before.visible?before.center-before.w/2:0, right=after.visible?after.center+after.w/2:width;
     focusBand={button,width,cut,left,right,firstX,lastX,first:s.incoming[cut-1],last:s.incoming[cut],
@@ -2064,9 +2255,14 @@ function run(gl, scene, initialSelection) {
         button.append(lens); return lens;
       });
     }
-    const previousHeights=new Map(lenses.map(lens=>[lens.dataset.photo,lens.getBoundingClientRect().height]));
+    const previousBoxes=new Map(lenses.map(lens=>[lens.dataset.photo,lens.getBoundingClientRect()]));
+    const pair=[s.incoming[cut-1],s.incoming[cut]];
+    const retained=pair.map(i=>lenses.find(tile=>tile.dataset.photo===String(i)));
+    const spare=lenses.filter(tile=>!retained.includes(tile));
+    lenses=retained.map(tile=>tile||spare.shift());
     lenses.forEach((lens,j)=>{
       const i=s.incoming[cut-1+j];
+      lens.classList.toggle("left",j===0);lens.classList.toggle("right",j===1);
       const changed=lens.dataset.photo!==String(i);
       if (changed) {
         delete lens.dataset.ratio; lens.dataset.file=s.files[i]; lens.dataset.photo=i; lens.dataset.caption=s.names[i];
@@ -2077,16 +2273,19 @@ function run(gl, scene, initialSelection) {
       const {center,w,height,visible}=positions[j];
       lens.hidden=!visible;
       lens.style.left=center+"px"; lens.style.width=w+"px"; lens.style.height=height+"px";
-      lens.style.setProperty("--split-row",(splitPlan.parts[j].row-s.row)*lanePitch+"px");
-      lens.style.setProperty("--caption-opacity",Math.max(0,Math.min(1,(height-25)/11)));
       lens.classList.add("open");
       if (changed && visible && height && !reduced.matches) {
         const sample=button.querySelector('.film-photo:not(.focus-photo)[data-photo="'+i+'"]');
-        const previous=previousHeights.get(String(i))||sample?.clientHeight||32;
-        const shift="translate(-50%,calc(-50% + var(--split-row,0px)))";
+        const previous=previousBoxes.get(String(i))?.height||sample?.clientHeight||32;
+        const shift="translate(-50%,-50%)";
         lens.getAnimations().filter(a=>a.id==="edge-growth").forEach(a=>a.cancel());
         lens.animate([{transform:shift+" scale("+Math.min(1,previous/height)+")"},{transform:shift}],
           {id:"edge-growth",duration:95,easing:"ease-out"});
+      }
+      const old=previousBoxes.get(String(i));
+      if (!changed && old && visible && !reduced.matches) {
+        const delta=old.left+old.width/2-button.getBoundingClientRect().left-center;
+        if (Math.abs(delta)>1) lens.animate([{translate:delta+"px"},{translate:"0px"}],{duration:115,easing:"ease-out"});
       }
     });
     // The edge photos follow every input. Only decode the pair still needed at paint.
@@ -2130,9 +2329,10 @@ function run(gl, scene, initialSelection) {
       next=key;
       if (event) {
         splitUsesPointer=true;
-        const splitPointer=event.clientX-timeline.getBoundingClientRect().left-timeline.clientLeft;
+
         const perPixel=span/timeline.clientWidth;
-        const boundary=cutAtPointer(offset+splitPointer*perPixel,perPixel);
+        const time=cursorTime(event.clientX);
+        const boundary=cutAtPointer(time,perPixel) || (event.target?.closest(".split-piece,.split-surface,.focus-photo")?cut:0);
         if (boundary) cut=boundary; else next=null;
       } else splitUsesPointer=false;
     }
@@ -2322,8 +2522,7 @@ function run(gl, scene, initialSelection) {
         tip.hidden=true;
         if (!scrub.dragging && Math.abs(e.clientX-scrub.x)<2) return;
         scrub.dragging=true;
-        const r=scrub.button.getBoundingClientRect();
-        if (e.clientX<r.left || e.clientX>=r.right || e.clientY<r.top || e.clientY>=r.bottom) {leaveBrowseLens();return;}
+        if (!scrub.button.contains(document.elementFromPoint(e.clientX,e.clientY))) {leaveBrowseLens();return;}
         const index=captureAtX(scrub.key,e.clientX);
         if (index!==activeCapture) {activeCapture=index; markCapture(); refreshPhotos();}
         magnifyCapture(shootFor(scrub.key),index,e.clientX);
@@ -2338,15 +2537,7 @@ function run(gl, scene, initialSelection) {
       tip.hidden=true;
       if (mode || !key) return;
       if (key.startsWith("end-") || key.startsWith("route-")) tip.textContent=description(key);
-      else if (key.startsWith("shoot-") && scene) {
-        const shoot=shootFor(key), index=browseLens?.shoot===shoot?browseLens.index:captureAt(key,e), id=shoot.files?.[index];
-        const path=scene.paths?.[id]||shoot.names?.[index]||shoot.name;
-        const target=scene.matches?.[id]||shoot.name;
-        const interval=span*6/timeline.clientWidth, time=shoot.times[index];
-        const count=lowerBound(shoot.times,time+interval)-lowerBound(shoot.times,time-interval);
-        tip.textContent=description(key)+" · "+captureDate(shoot.times[0])+" – "+captureDate(shoot.times.at(-1))+
-          " · "+path+" · "+target+" · "+captureDate(time)+" · "+plural(count,"capture")+" in this interval";
-      } else return;
+      else return;
       tip.hidden=false;
       tip.style.left=Math.max(0,Math.min(innerWidth-tip.offsetWidth,e.clientX+12))+"px";
       tip.style.top=Math.max(0,Math.min(innerHeight-tip.offsetHeight,e.clientY+16))+"px";
@@ -2699,6 +2890,8 @@ function run(gl, scene, initialSelection) {
     byId("chartTip").hidden=true;
     geometryDirty=true;refreshPhotos();
     if (view===timeline && (bubbles.size || streams.size)) paintContours();
+    if (view===timeline && mode==="split" && candidate) splitGap();
+    else if (!lensOwner && !mode) clearCaptureTimes();
     schedule();
   },{passive:true});
   function motionPreferenceChanged() {if (reduced.matches) {stopWheel();finishEditMotion();}paintContours();schedule();}
@@ -2888,7 +3081,7 @@ function run(gl, scene, initialSelection) {
     document.removeEventListener("pointerup",endScrub,true);
     document.removeEventListener("pointercancel",endScrub,true);
     stopSplit?.();
-    contextLost = true; disposed=true; waiting.clear(); cancelAnimationFrame(photosFrame); cancelAnimationFrame(lensFrame);
+    contextLost = true; disposed=true; waiting.clear(); cancelAnimationFrame(photosFrame); cancelAnimationFrame(decodeFrame);readyTiles.clear(); cancelAnimationFrame(lensFrame);
     document.removeEventListener("pointermove",rememberPointer,true);
     document.removeEventListener("pointerdown",rememberPointer,true);
     document.removeEventListener("pointerout",forgetPointer,true);
