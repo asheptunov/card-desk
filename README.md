@@ -21,6 +21,8 @@ Copy mode keeps the originals on the card. Its SQLite history on the library dri
 
 ### Organize photos on the same drive
 
+To reorganize a library in place, select **Move** and choose the same library or drive for **Source** and **Destination**. You can also choose an **Output** folder inside the source. Scan with **Include subfolders** enabled. The folder map and timeline start with one group per folder containing supported files and zero moves planned. Split, merge or rename shoots, then choose **Move N files** to apply the edits. A merge keeps the selected target folder. New shoot names are relative to Output. Additional destination search folders provide duplicate matches in the file details. Empty source folders and unsupported files stay where they are.
+
 In **Import…**, select **Move** in the **Copy / Move** control. For example, select `E:\Pictures\Unsorted` as **Source** and `E:\Pictures` as **Destination**. Choose **Scan folders**, review the date groups and any shoot edits, then reopen **Import…** and choose **Move N files**. A shoot named `Beach` lands in `E:\Pictures\Beach`. Card Desk opens in Copy mode each time.
 
 Move searches the selected source folders for your configured media and companion types. It checks files currently present elsewhere in the destination tree for duplicates. Files marked **Already found** and unsupported files stay in the source. If a companion set is partly new, the set moves together. A filename conflict places the incoming files in a numbered subfolder of the shoot. Move renames files on the same volume, checks source metadata against the scan, and checks size and modification time after each rename. Move skips content verification and leaves verified copy history unchanged. Scans can still read files to compare potential duplicates. After cancelling, scan again to review the remaining files.
@@ -43,6 +45,8 @@ Card Desk searches the source and destination at the same time. Each search esti
 
 ## Review shoots
 
+Hover over a capture to see its exact date and time on the ruler. While choosing a split, the **Before** and **After** labels show the last capture of the first part and the first capture of the second. Each guide points to that capture’s time on the timeline.
+
 Choose **Expand** next to **Folder connections** or **Capture timeline** to fill the Card Desk window with that pane. **Restore** or **Esc** brings back the split view. With focus inside either pane, **Shift + Enter** toggles its expanded view.
 
 Use **Row height** to fit more shoots vertically. With focus in the timeline, **Alt + [** reduces row height and **Alt + ]** increases it. At **40%** and **60%** row height, shoot names sit inside the timeline blocks. Set row height to **80%** or higher to see thumbnail previews again.
@@ -62,10 +66,6 @@ Use **↶** and **↷** to undo and redo splits, merges and folder assignments i
 Double-click a shoot, or focus it and press F, to open its filmstrip. Use the wheel or arrow keys to move one capture at a time. Drag across the miniature filmstrip to jump through the shoot. Press S to compare the two files on either side of a cut, then Enter to split or Esc to return to browsing.
 
 Click a shoot on the timeline or select its destination heading and press **F2** (**Return** on macOS) to open **Rename shoot**. Type the new name and press Enter, or Esc to cancel. **Change folder** lets you choose another destination, including an existing shoot or a folder for just the files on one ribbon. **Browse source files** shows the files on the card in the current selection. When the destination folder already exists, **Browse destination folder** shows the files on the library drive, including earlier imports.
-
-Choose **Expand** next to **Folder connections** or **Capture timeline** to fill the Card Desk window with that pane. **Restore** or **Esc** brings back the split view. With focus inside either pane, **Shift + Enter** toggles its expanded view.
-
-Use **Row height** to fit more shoots vertically. With focus in the timeline, **Alt + [** reduces row height and **Alt + ]** increases it. At **40%** and **60%** row height, shoot names sit inside the timeline blocks. Set row height to **80%** or higher to see thumbnail previews again.
 
 In the folder map, right-click a heading, a ribbon, or a section inside a folder to act on those files. Choose **Zoom to selection** or use Ctrl + 9 (⌘ + 9 on macOS) to fit that part of the map vertically. Right-click the background in either pane for its zoom controls. Use Shift + F10 to open a menu from the keyboard. On a focused folder heading, use ↑ or ↓ to target a band first.
 
