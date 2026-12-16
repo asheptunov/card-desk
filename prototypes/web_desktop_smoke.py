@@ -627,6 +627,12 @@ def run_smoke(api_type, create_window, engine):
                     t.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',shiftKey:true,bubbles:true}))""")
                 until("!document.querySelector('#map').offsetHeight && document.querySelector('#expandTimeline').textContent==='Restore'")
                 js("document.querySelector('#expandTimeline').click()")
+                js("""const t=document.querySelector('#timeline'); t.focus();
+                    for (let i=0;i<3;i++) t.dispatchEvent(new KeyboardEvent('keydown',{key:'[',altKey:true,bubbles:true}))""")
+                until("document.querySelector('#rowScale').value==='.4' && !document.querySelector('.film-photo') && document.querySelector('#timeline.compact')")
+                js("""const t=document.querySelector('#timeline');
+                    for (let i=0;i<3;i++) t.dispatchEvent(new KeyboardEvent('keydown',{key:']',altKey:true,bubbles:true}))""")
+                until("document.querySelector('#rowScale').value==='1' && document.querySelector('.film-photo')")
                 # Frame an actual RAW capture. Overview representatives depend on the window width.
                 shoot = api._review.scene["shoots"][0]
                 raw_time = next(t for name,t in zip(shoot["names"],shoot["times"]) if name.endswith(".arw"))

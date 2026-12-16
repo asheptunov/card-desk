@@ -161,7 +161,7 @@
     background:#165d55; clip-path:polygon(0 0,100% 0,100% 100%) }
   .later-piece.cut-edge::after { left:-1px; right:auto; transform:scaleX(-1) }
   .edit-motion { position:absolute; inset:0; pointer-events:none; z-index:2 }
-  .edit-piece { position:absolute; height:78px; box-sizing:border-box; overflow:hidden; white-space:nowrap;
+  .edit-piece { position:absolute; height:var(--shoot-height,78px); box-sizing:border-box; overflow:hidden; white-space:nowrap;
     text-overflow:ellipsis; padding:1px 4px; font:13px "Segoe UI",system-ui,sans-serif; border:1px solid #54887b }
   .edit-photo { transform:none; bottom:auto; pointer-events:none }
   .shoot.settling { opacity:var(--arrived,0) }

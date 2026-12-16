@@ -37,7 +37,7 @@
   #paneDivider::after { content:""; width:48px; border-top:3px solid #869b9f; border-radius:3px }
   #chartTip { position:fixed; z-index:4; pointer-events:none; padding:4px 8px; max-width:min(30rem,90vw);
     background:#fff; border:1px solid #809096; border-radius:4px; font-size:13px; overflow-wrap:anywhere }
-  .shoot { position: absolute; top: 7px; height: 78px; border: 0; border-radius: 0; background: transparent; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px }
+  .shoot { position: absolute; top: 7px; height: var(--shoot-height,78px); border: 0; border-radius: 0; background: transparent; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px }
   .shoot { overflow:visible; padding:0 }
   .shoot-heading { position:absolute; bottom:100%; left:0; right:0; line-height:18px; overflow:hidden; text-overflow:ellipsis; text-align:left; white-space:nowrap }
   .shoot-content { position:absolute; inset:0; overflow:hidden; border-radius:inherit }
@@ -66,6 +66,8 @@
   #charts[data-pane=map] :is(.timeline-title,#timeline,#times,#timeScroll,#tickFoot,#layerControls),
   #charts[data-pane=timeline] :is(.map-title,.map-columns,#map),
   main:has(#charts[data-pane]) > :is(#ribbon,#workspaceProgress,#gallery) { display:none }
+  #timeline.compact .shoot-heading { bottom:auto; top:1px; padding:2px 6px; z-index:1; pointer-events:none }
+  #timeline.compact :is(.film-photo,.split-surface) { display:none }
   [hidden] { display: none !important }
 </style>
 <main>
@@ -94,7 +96,10 @@
   </div>
   <div id="timelineTools">
     <div id="layerControls" hidden><label>Date <select id="timelineDay"></select></label>
-      <label>Show <select id="timelineLayer"></select></label></div>
+      <label>Show <select id="timelineLayer"></select></label>
+      <label>Row height <select id="rowScale" aria-keyshortcuts="Alt+[ Alt+]" title="Alt + [ to decrease row height, Alt + ] to increase it">
+        <option value=".4">40%</option><option value=".6">60%</option><option value=".8">80%</option>
+        <option value="1" selected>100%</option><option value="1.25">125%</option></select></label></div>
     <!-- desktop shoot actions -->
   </div>
   <div id="timelineStatus"><p id="status" role="status">Select a folder, ribbon or shoot.</p>
@@ -280,7 +285,7 @@ function run(gl, scene, initialSelection) {
   const captureFormat=new Intl.DateTimeFormat(undefined,{timeZone:"UTC",month:"short",day:"numeric",hour:"numeric",minute:"2-digit",second:"2-digit"});
   const captureDate=t=>captureFormat.format(firstTime+t*1000);
   const plural=(n,word)=>n.toLocaleString()+" "+word+(n===1?"":"s");
-  const lanePitch=105, shootTop=62, shootHeight=78;
+  let lanePitch=105, shootTop=62, shootHeight=78, rowHeight=38;
   const contentInset=6;
   const textMeasure=document.createElement("canvas").getContext("2d");
   textMeasure.font='13px "Segoe UI",system-ui,sans-serif';
@@ -647,7 +652,20 @@ function run(gl, scene, initialSelection) {
   timeline.append(marker);
   let activeCapture=0;
   let orderedFiles=[];
-  const dayPicker=byId("timelineDay"),layerPicker=byId("timelineLayer"),rowHeight=38;
+  const dayPicker=byId("timelineDay"),layerPicker=byId("timelineLayer"),rowScale=byId("rowScale");
+  rowScale.onchange=()=>{
+    const oldPitch=layerRows.length?rowHeight:lanePitch;
+    const firstRow=timeline.scrollTop/oldPitch;
+    const scale=Number(rowScale.value);
+    clearBrowseLens();
+    timeline.classList.toggle("compact",scale<=.6);
+    shootHeight=Math.round(78*scale); shootTop=Math.round(24*scale)+(scale>.6?38:0);
+    lanePitch=Math.round(105*scale); rowHeight=Math.max(22,Math.round(38*scale));
+    timeline.style.setProperty("--shoot-height",shootHeight+"px");
+    updateLayers(false);
+    timeline.scrollTop=firstRow*(layerRows.length?rowHeight:lanePitch);
+    refreshPhotos();
+  };
   let dayStart=0,daySpan=seconds,firstFile=0,lastFile=-1,layerRows=[],fileRows=new Map();
   function configureLayers() {
     const dates=new Set(),attributes=new Set();
@@ -2675,6 +2693,11 @@ function run(gl, scene, initialSelection) {
     view.addEventListener("keydown",e=>{
       tip.hidden=true;
       if(e.defaultPrevented)return;
+      if (view===timeline && e.altKey && ["[","]"].includes(e.key) && !mode) {
+        e.preventDefault();
+        rowScale.selectedIndex=Math.max(0,Math.min(rowScale.length-1,rowScale.selectedIndex+(e.key==="]"?1:-1)));
+        rowScale.onchange(); return;
+      }
       if(view===map && actionsButton && !mode && e.altKey && e.key.toLowerCase()==="t") {
         e.preventDefault();openActions(map,e,true,false,"timeline");return;
       }
