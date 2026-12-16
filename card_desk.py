@@ -812,7 +812,12 @@ def move_groups(source, brick, groups, progress, layout, check, verified, extras
                 raise
             for item, target, before, sha in prepared:
                 after = target.stat()
-                if not os.path.samestat(before, after) or (after.st_size, after.st_mtime_ns) != (item.size, item.stamp):
+                # exFAT can assign a new file ID on rename. Verify the bytes
+                # without consulting the destination cache if metadata differs.
+                unchanged = os.path.samestat(before, after) and after.st_mtime_ns == item.stamp
+                if (after.st_dev != volume or after.st_size != item.size or target.is_symlink()
+                        or (not unchanged and (digest(target, checked_read(check, activity)) != sha
+                                               or signature(target.stat()) != signature(after)))):
                     raise IOError(f"Moved file changed. Scan again: {target}")
                 cache.remember_verified(target, after, sha)
                 cache.forget_path(item.path)

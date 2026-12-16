@@ -34,6 +34,28 @@ class MoveTests(unittest.TestCase):
         self.api._import_worker.join(5)
         return self.api.state(-1)
 
+    def test_rename_with_new_file_id_verifies_content(self):
+        (self.source/"a.jpg").write_bytes(b"original")
+        self.scan()
+        from card_desk import digest
+        with patch("card_desk.os.path.samestat", return_value=False), patch("card_desk.digest", wraps=digest) as read:
+            self.assertEqual(self.move()["message"], "1 file moved.")
+        read.assert_called_once()
+        self.assertEqual(read.call_args.args[0].read_bytes(), b"original")
+
+    def test_changed_content_with_new_file_id_is_not_recorded(self):
+        (self.source/"a.jpg").write_bytes(b"original")
+        self.scan()
+
+        def replace(source, target):
+            rename_exclusive(source, target)
+            target.write_bytes(b"modified")
+
+        with patch("card_desk.os.path.samestat", return_value=False), patch("card_desk.rename_exclusive", replace):
+            self.assertIn("Moved file changed", self.move()["message"])
+        with closing(sqlite3.connect(self.library/DB)) as db:
+            self.assertEqual(db.execute("select count(*) from seen").fetchone()[0], 0)
+
     def test_parent_move_cache_matches_and_mode_reset(self):
         (self.source/"a.jpg").write_bytes(b"new photo")
         (self.source/"keep.jpg").write_bytes(b"existing")
