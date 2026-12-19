@@ -24,9 +24,14 @@ def main():
     def run(*command):
         subprocess.run(command, cwd=ROOT, check=True)
 
+    def smoke_test(*command):
+        if sys.platform == "win32":
+            command = (sys.executable, "-m", "prototypes.run_browser_check", "--", *command)
+        run(*command, "--smoke-test")
+
     app = ROOT / "card_desk.py"
     if args.check:
-        run(sys.executable, app, "--smoke-test")
+        smoke_test(sys.executable, app)
         print("Desktop checks passed.")
     elif args.build:
         if importlib.util.find_spec("PyInstaller") is None:
@@ -46,7 +51,7 @@ def main():
         binary = output / "Card Desk" / ("Card Desk.exe" if sys.platform == "win32" else "Card Desk")
         if sys.platform == "darwin":
             binary = output / "Card Desk.app/Contents/MacOS/Card Desk"
-        run(binary, "--smoke-test")
+        smoke_test(binary)
         print(f"Test build passed: {binary}")
     else:
         run(sys.executable, app)
