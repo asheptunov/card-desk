@@ -26,6 +26,8 @@ from comparison_cache import ComparisonCache, signature
 
 
 BLOCK = 4 * 1024 * 1024
+COMPARE_LIMIT = 64 * 1024 * 1024
+HISTORY_BATCH = 8
 DB = ".card-desk.sqlite3"
 DEFAULT_LAYOUT = Layout()
 
@@ -53,7 +55,7 @@ def blocks(stream, read_next, activity):
             wait(pending)
 
 
-def hash_stream(stream, advance=None, destination=None, submit=None, read_next=None, activity=None):
+def hash_stream(stream, advance=None, destination=None, submit=None, read_next=None, activity=None, retain=None):
     h = hashlib.sha256()
     hashing = None
     with closing(blocks(stream, read_next, activity)) as chunks:
@@ -67,6 +69,8 @@ def hash_stream(stream, advance=None, destination=None, submit=None, read_next=N
                     with timed(activity, "hash_wait"):
                         hashing.result()
                 hashing = submit(h.update, block)
+            if retain is not None:
+                retain(block)
             if destination is not None:
                 with timed(activity, "write"):
                     destination.write(block)
@@ -168,6 +172,9 @@ def background_reader(workers=1):
                 result.set_result(fn(*args))
             except BaseException as error:
                 result.set_exception(error)
+            finally:
+                # An idle worker must not retain a completed file buffer.
+                del job, args, result, fn
     def submit(fn,*args):
         result=Future()
         jobs.put((result,fn,args))
@@ -596,7 +603,26 @@ def checked_read(check, activity, side=1):
     return advance
 
 
-def verify_published(target, written, verified, expected, check, activity=None):
+def identical_bytes(path, original, advance):
+    """Compare every byte, including length, with the immutable source blocks."""
+    with path.open("rb", buffering=0) as stream:
+        buffer = bytearray()
+        for block in original:
+            if len(buffer) != len(block):
+                buffer = bytearray(len(block))
+            view = memoryview(buffer)
+            while view:
+                n = stream.readinto(view)
+                if not n:
+                    return False
+                view = view[n:]
+            advance(len(block))
+            if buffer != block:
+                return False
+        return not stream.read(1)
+
+
+def verify_published(target, written, verified, expected, check, activity=None, original=None):
     same_metadata = (written.st_dev == verified.st_dev and written.st_size == verified.st_size
                      and written.st_mtime_ns == verified.st_mtime_ns)
     if same_metadata and written.st_ino == verified.st_ino:
@@ -609,16 +635,26 @@ def verify_published(target, written, verified, expected, check, activity=None):
         change = " (changed)" if before != after else ""
         error.add_note(f"{field}: temporary={before}, published={after}{change}")
     error.add_note(f"Verified SHA-256: {expected}")
+    # exFAT may assign a new file ID on rename. Require a stable,
+    # complete reread, even if size and timestamp still match.
+    exact = same_metadata and original is not None
     try:
         with timed(activity, "published_reread"):
-            observed = digest(target, checked_read(check, activity))
+            advance = checked_read(check, activity)
+            if exact:
+                matches = identical_bytes(target, original, advance)
+                if not matches:
+                    error.add_note("Published bytes differ from the source.")
+            else:
+                observed = digest(target, advance)
+                matches = observed == expected
+                result = "matches" if matches else "differs"
+                error.add_note(f"Published SHA-256 on reread: {observed} ({result})")
     except OSError as read_error:
-        error.add_note(f"Published SHA-256 unavailable: {read_error}")
+        label = "bytes" if exact else "SHA-256"
+        error.add_note(f"Published {label} unavailable: {read_error}")
     else:
-        result = "matches" if observed == expected else "differs"
-        error.add_note(f"Published SHA-256 on reread: {observed} ({result})")
-        # On exFAT a rename can assign a new file ID. Trust only a stable reread.
-        if same_metadata and observed == expected:
+        if same_metadata and matches:
             if signature(target.stat()) == signature(verified):
                 return
             error.add_note("Published file changed during reread.")
@@ -632,6 +668,7 @@ class StagedCopy:
     current: os.stat_result
     written: os.stat_result
     expected: str
+    original: tuple[bytes, ...] | None = None
 
 
 @contextmanager
@@ -646,7 +683,17 @@ def timed(activity, stage):
         activity.record(stage, started)
 
 
-def stage_copy(item, folder, advance, submit, activity, read_next=None):
+def stage_copy(item, folder, advance, submit, activity, read_next=None, retain=False):
+    original = [] if retain and 0 < item.size <= COMPARE_LIMIT else None
+    retained = 0
+
+    def keep(block):
+        nonlocal retained
+        retained += len(block)
+        if retained > item.size:
+            raise IOError(f"Source grew during copy: {item.path}")
+        original.append(block)
+
     def copied(n):
         if activity:
             activity.add(0, "bytes", n)
@@ -665,7 +712,9 @@ def stage_copy(item, folder, advance, submit, activity, read_next=None):
         with os.fdopen(fd,"wb") as dest, source.open("rb") as src:
             opened = os.fstat(src.fileno())
             with timed(activity, "copy"):
-                expected = hash_stream(src, copied, dest, hash_worker, read_next if item.size > BLOCK else None, activity)
+                expected = hash_stream(src, copied, dest, hash_worker,
+                                       read_next if item.size > BLOCK else None, activity,
+                                       keep if original is not None else None)
             if not os.path.samestat(current, opened) or signature(os.fstat(src.fileno())) != signature(opened):
                 raise IOError(f"Source changed during copy: {source}")
             with timed(activity, "flush"):
@@ -674,28 +723,37 @@ def stage_copy(item, folder, advance, submit, activity, read_next=None):
         after = source.stat()
         os.utime(pending, ns=(current.st_atime_ns,item.stamp))
         written = pending.stat()
-        if signature(after) != signature(current) or (item.sha and item.sha != expected):
+        if written.st_size != item.size or signature(after) != signature(current) or (item.sha and item.sha != expected):
             raise IOError(f"Verification failed: {source}")
-        return StagedCopy(item, pending, current, written, expected)
+        return StagedCopy(item, pending, current, written, expected, tuple(original) if original is not None else None)
     except BaseException:
         pending.unlink(missing_ok=True)
         raise
 
 
-def finish_copy(staged, advance, submit, check, cache, activity):
+def verify_pending(staged, advance, submit, activity):
     def reread(n):
         if activity:
             activity.add(1, "bytes", n)
         advance(n)
 
+    with timed(activity, "verify"):
+        if staged.original is not None:
+            matches = identical_bytes(staged.pending, staged.original, reread)
+        else:
+            worker = submit if staged.item.size >= BLOCK else None
+            matches = digest(staged.pending, reread, worker) == staged.expected
+    if not matches:
+        raise IOError(f"Verification failed: {staged.item.path}")
+
+
+def finish_copy(staged, check, cache, activity):
     item, pending, expected = staged.item, staged.pending, staged.expected
     source, folder = item.path, pending.parent
     current, written = staged.current, staged.written
-    hash_worker = submit if item.size >= BLOCK else None
-    with timed(activity, "verify"):
-        observed = digest(pending,reread,hash_worker)
-    if (observed != expected
-            or signature(pending.stat()) != signature(written)
+    # A worker may have completed this check before earlier files published.
+    check()
+    if (signature(pending.stat()) != signature(written)
             or signature(source.stat()) != signature(current)):
         raise IOError(f"Verification failed: {source}")
     with timed(activity, "publish"):
@@ -705,7 +763,7 @@ def finish_copy(staged, advance, submit, check, cache, activity):
         if created:
             pending.unlink(missing_ok=True)
             verified = target.stat()
-            verify_published(target, written, verified, expected, check,activity)
+            verify_published(target, written, verified, expected, check, activity, staged.original)
         cache.remember_verified(target, verified, expected)
     return expected,target,created
 
@@ -713,7 +771,8 @@ def finish_copy(staged, advance, submit, check, cache, activity):
 def copy_verified(item, folder, advance=lambda n:None, submit=None, check=lambda:None, cache=None, activity=None):
     staged = stage_copy(item, folder, advance, submit, activity)
     try:
-        return finish_copy(staged, advance, submit, check, cache, activity)
+        verify_pending(staged, advance, submit, activity)
+        return finish_copy(staged, check, cache, activity)
     finally:
         staged.pending.unlink(missing_ok=True)
 
@@ -1005,7 +1064,7 @@ def import_plan(brick,stage,plan,items,needed,partial,progress,layout,check=lamb
 
     companions={item.path:unit for unit in families(items,layout) for item in unit}
     progress("Recording existing matches",0,None)
-    with closing(sqlite3.connect(brick/DB)) as db, background_reader() as submit, ComparisonCache(stats=activity) as cache:
+    with closing(sqlite3.connect(brick/DB)) as db, ComparisonCache(stats=activity) as cache:
         db.execute("pragma synchronous=FULL")
         db.execute("create table if not exists seen (sha text primary key,size integer,path text)")
         def remember(sha,item,location):
@@ -1015,28 +1074,56 @@ def import_plan(brick,stage,plan,items,needed,partial,progress,layout,check=lamb
             if record_matches and item.match:
                 remember(item.sha,item,item.match)
         db.commit()
-        # One staging worker writes in input order. Only the coordinator
-        # verifies, publishes, commits and reports completed files.
+        # Three staged files bound retained source data to 192 MiB. The
+        # verifier pool never publishes or writes to the history database.
         jobs = deque()
         stop = threading.Event()
+        confirmed = []
+        last_commit = time.monotonic()
+
+        def commit_history():
+            nonlocal last_commit
+            if not confirmed:
+                return
+            batch = confirmed.copy()
+            confirmed.clear()
+            with timed(activity, "commit"):
+                with db:
+                    for item, sha, location, _ in batch:
+                        remember(sha, item, location)
+            last_commit = time.monotonic()
+            if activity:
+                activity.add(1, "confirmed", len(batch))
+            if verified:
+                for entry in batch:
+                    verified(*entry)
+
+        def checkpoint():
+            if stop.is_set():
+                raise InterruptedError("Import stopped")
+            check()
 
         def write_pending(item, dest, updates):
             def copied(n):
-                if stop.is_set():
-                    raise InterruptedError("Import stopped")
-                check()
+                checkpoint()
+                updates.put(n)
+            checkpoint()
+            return stage_copy(item, dest, copied, hash_source, activity, read, True)
+
+        def verify_job(future, updates):
+            def compared(n):
+                checkpoint()
                 updates.put(n)
             try:
-                if stop.is_set():
-                    raise InterruptedError("Import stopped")
-                check()
-                return stage_copy(item,dest,copied,hash_source,activity,read)
+                staged = future.result()
+                checkpoint()
+                verify_pending(staged, compared, None, activity)
             finally:
                 updates.put(None)
 
         def finish():
             nonlocal count
-            item, updates, future = jobs[0]
+            item, updates, future, verification = jobs[0]
 
             def advance(n):
                 nonlocal processed
@@ -1047,22 +1134,24 @@ def import_plan(brick,stage,plan,items,needed,partial,progress,layout,check=lamb
             with timed(activity, "stage_wait"):
                 while (amount := updates.get()) is not None:
                     advance(amount)
+                verification.result()
                 staged = future.result()
-            sha,target,created = finish_copy(staged,advance,submit,check,cache,activity)
+            sha,target,created = finish_copy(staged,check,cache,activity)
             staged.pending.unlink(missing_ok=True)
             jobs.popleft()
-            with timed(activity, "commit"):
-                remember(sha,item,target.relative_to(brick))
-                db.commit()
             count += 1
-            if verified:
-                verified(item,sha,target.relative_to(brick),created)
+            confirmed.append((item, sha, target.relative_to(brick), created))
+            # Give early feedback, then amortize durable writes. A hard
+            # shutdown can leave published files for the next scan to find.
+            if count == 1 or len(confirmed) >= HISTORY_BATCH or time.monotonic() - last_commit >= 1:
+                commit_history()
 
         def drain():
             while jobs:
                 finish()
 
-        with background_reader() as copy, background_reader() as hash_source, background_reader() as read:
+        with (background_reader() as copy, background_reader() as hash_source,
+              background_reader() as read, background_reader(2) as verify):
             try:
                 for name,group in plan:
                     folder = inside(stage,name)
@@ -1071,7 +1160,7 @@ def import_plan(brick,stage,plan,items,needed,partial,progress,layout,check=lamb
                         unit_size=sum(item.size for item in unit)
                         # Reserve all outstanding bytes conservatively. Recheck
                         # actual free space after draining before skipping a family.
-                        reserved = sum(item.size for item, _, job in jobs if not job.done())
+                        reserved = sum(item.size for item, _, job, _ in jobs if not job.done())
                         if unit_size + reserved > available(brick,layout):
                             drain()
                             if unit_size > available(brick,layout):
@@ -1090,7 +1179,8 @@ def import_plan(brick,stage,plan,items,needed,partial,progress,layout,check=lamb
                         for item in unit:
                             check()
                             updates = queue.SimpleQueue()
-                            jobs.append((item, updates, copy(write_pending,item,dest,updates)))
+                            future = copy(write_pending, item, dest, updates)
+                            jobs.append((item, updates, future, verify(verify_job, future, updates)))
                             if len(jobs) == 3:
                                 finish()
                 drain()
@@ -1100,9 +1190,14 @@ def import_plan(brick,stage,plan,items,needed,partial,progress,layout,check=lamb
                 raise
             finally:
                 stop.set()
-                for _, _, future in jobs:
-                    if future.exception() is None:
-                        future.result().pending.unlink(missing_ok=True)
+                # Settle readers before unlinking, even if an earlier item failed.
+                try:
+                    for _, _, future, verification in jobs:
+                        verification.exception()
+                        if future.exception() is None:
+                            future.result().pending.unlink(missing_ok=True)
+                finally:
+                    commit_history()
         if count:
             work = 2*needed or count
             progress(file_progress("Copying and verifying",count,count),work,work)

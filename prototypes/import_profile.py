@@ -27,7 +27,8 @@ def summarize(path):
     elapsed = last["elapsed_s"]
     rate = last["written_bytes"] / max(.001, elapsed) / 1e6
     status = "Final" if last["final"] else "Partial"
-    lines = [f"{status} sample at {elapsed:.1f} s, {rate:.1f} MB/s average, {sums['commit_count']} commits",
+    files = f", {last['confirmed_files']} confirmed files" if "confirmed_files" in last else ""
+    lines = [f"{status} sample at {elapsed:.1f} s, {rate:.1f} MB/s average, {sums['commit_count']} commits{files}",
              "Stages overlap. Peak times refer to the end of the sampling interval.",
              f"{'Stage':<20} {'Calls':>8} {'Total s':>10} {'Mean ms':>10} {'Peak ms':>10} {'At s':>10}"]
     for stage in sorted(peaks, key=lambda name: sums[name+"_ms"], reverse=True):

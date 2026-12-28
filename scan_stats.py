@@ -119,10 +119,11 @@ class ImportStats(FileActivity):
                                          round((write - old_write) / elapsed),
                                          round(timings["preview_max_ms"], 1)))
                     verified = self.rows[1]["bytes"]
+                    confirmed = self.rows[1]["confirmed"]
                 cpu = time.process_time()
                 if log and not self.log_error:
                     row = dict(cpu_cores=round((cpu-old_cpu)/elapsed, 3), elapsed_s=round(now-self.started, 4), interval_s=round(elapsed, 4),
-                               source_bytes=read, written_bytes=write, destination_read_bytes=verified,
+                               source_bytes=read, written_bytes=write, destination_read_bytes=verified, confirmed_files=confirmed,
                                write_Bps=round((write-old_write)/elapsed), final=final,
                                **{key: round(value, 3) for key, value in timings.items()})
                     try:

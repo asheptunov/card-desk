@@ -1,7 +1,11 @@
 import json
+import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from concurrent.futures import CancelledError
 from pathlib import Path
 from unittest.mock import patch
@@ -108,11 +112,105 @@ class PipelineTests(unittest.TestCase):
         rows = [json.loads(line) for line in text.splitlines()]
         self.assertTrue(rows[-1]["final"])
         self.assertEqual(rows[-1]["written_bytes"], sum(i.size for i in self.items))
-        for stage in ("copy", "flush", "verify", "publish", "commit"):
+        for stage in ("copy", "flush", "verify", "publish"):
             self.assertEqual(sum(row.get(stage+"_count", 0) for row in rows), 3)
         self.assertTrue(profile.chart()["samples"])
         summary = summarize(profile.folder / "last-import.jsonl")
-        self.assertIn("3 commits", summary)
+        self.assertIn("3 confirmed files", summary)
         self.assertIn("read_wait", summary)
         self.assertIn("hash_wait", summary)
         self.assertIn("verify", summary)
+
+    def test_dual_verifiers_and_coordinator_publish_in_order(self):
+        original = desk.verify_pending
+        first_pair = threading.Barrier(2, timeout=10)
+        def verify(staged, *args):
+            if staged.item is not self.items[2]:
+                first_pair.wait()
+            return original(staged, *args)
+        with patch("card_desk.verify_pending", verify):
+            self.run_import()
+        self.assertEqual(self.files, [item.path.name for item in self.items])
+
+    def test_durable_callbacks_and_batch_size(self):
+        transactions = []
+        def committed(item, *_):
+            with closing(sqlite3.connect(self.library / desk.DB)) as db:
+                transactions.append(db.execute("SELECT count(*) FROM seen").fetchone()[0])
+        with patch("card_desk.time.monotonic", return_value=1):
+            desk.ingest(self.library, self.items, [("Shoot", self.items)], lambda *_: None,
+                        layout=Layout(reserve_gib=0), verified=committed)
+        self.assertEqual(transactions, [1, 3, 3])
+
+    def test_cancel_flushes_only_confirmed_prefix(self):
+        def cancel(label, *_):
+            if "third.jpg" in label:
+                raise CancelledError()
+        with self.assertRaises(CancelledError):
+            desk.ingest(self.library, self.items, [("Shoot", self.items)], cancel,
+                        layout=Layout(reserve_gib=0), verified=lambda item,*_: self.files.append(item.path.name))
+        self.assertEqual(self.files, ["first.jpg", "second.jpg"])
+        with closing(sqlite3.connect(self.library / desk.DB)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM seen").fetchone()[0], 2)
+        self.assertFalse(list(self.library.rglob("*.partial")))
+
+    def test_replaced_publication_with_matching_metadata_is_rejected(self):
+        publish = desk.publish
+        def replace(*args):
+            result = publish(*args)
+            target = result[0]
+            stamp = target.stat().st_mtime_ns
+            other = target.with_suffix(".replacement")
+            other.write_bytes(b"z" * target.stat().st_size)
+            desk.os.utime(other, ns=(stamp, stamp))
+            other.replace(target)
+            return result
+        with patch("card_desk.publish", replace):
+            with self.assertRaisesRegex(OSError, "Published file changed"):
+                self.run_import()
+        self.assertFalse(self.files)
+        self.assertFalse(list(self.library.rglob("*.partial")))
+
+    def test_exact_comparison_rejects_short_long_and_changed_tail(self):
+        path = self.items[0].path
+        payload = path.read_bytes()
+        blocks = [payload[i:i+17] for i in range(0, len(payload), 17)]
+        for data in (payload, payload[:-1], payload+b"!", payload[:-1]+b"!"):
+            path.write_bytes(data)
+            self.assertEqual(desk.identical_bytes(path, blocks, lambda n: None), data == payload)
+
+    def test_streaming_fallback_for_large_files(self):
+        with patch("card_desk.COMPARE_LIMIT", 10), patch("card_desk.identical_bytes", side_effect=AssertionError):
+            self.assertEqual(self.run_import(), (3, 0))
+
+    def test_shutdown_between_history_commits_rescans_published_files(self):
+        root = self.library.parent
+        card = root / "card"
+        (card / "DCIM").mkdir(parents=True)
+        for item in self.items:
+            (card / "DCIM" / item.path.name).write_bytes(item.path.read_bytes())
+        # Only the child exits abruptly. First file committed, second published,
+        # third still temporary. No cleanup or final transaction can run.
+        child = '''
+import os, sys
+from pathlib import Path
+from unittest.mock import patch
+from card_desk import scan, ingest
+from intake_settings import Layout
+root = Path(sys.argv[1])
+layout = Layout(reserve_gib=0)
+with patch("comparison_cache.cache_file", return_value=root/"child.db"):
+    items, _ = scan(root/"card", root/"library", lambda *_: None, layout)
+    items.sort(key=lambda item: item.path.name)
+    def progress(label, *_):
+        if "third.jpg" in label:
+            os._exit(41)
+    with patch("card_desk.time.monotonic", return_value=1):
+        ingest(root/"library", items, [(layout.staging+"/Shoot", items)], progress, layout=layout, patterned=True)
+'''
+        result = subprocess.run([sys.executable, "-c", child, str(root)], cwd=Path(desk.__file__).parent, timeout=45)
+        self.assertEqual(result.returncode, 41)
+        with closing(sqlite3.connect(self.library / desk.DB)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM seen").fetchone()[0], 1)
+        items, _ = desk.scan(card, self.library, lambda *_: None, Layout(reserve_gib=0))
+        self.assertEqual([i.path.name for i in items if not i.match], ["third.jpg"])
