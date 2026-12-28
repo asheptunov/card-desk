@@ -20,7 +20,7 @@ def summarize(path):
                     stage = key.removesuffix("_max_ms")
                     if stage not in peaks or value > peaks[stage][0]:
                         peaks[stage] = value, last["elapsed_s"]
-                elif key.endswith(("_ms", "_count")):
+                elif key.endswith(("_ms", "_count")) or key in ("write_busy_s", "write_overlap_s"):
                     sums[key] += value
     if last is None:
         return "Waiting for the first sample."
@@ -31,6 +31,9 @@ def summarize(path):
     lines = [f"{status} sample at {elapsed:.1f} s, {rate:.1f} MB/s average, {sums['commit_count']} commits{files}",
              "Stages overlap. Peak times refer to the end of the sampling interval.",
              f"{'Stage':<20} {'Calls':>8} {'Total s':>10} {'Mean ms':>10} {'Peak ms':>10} {'At s':>10}"]
+    if sums["write_busy_s"]:
+        overlap = 100 * sums["write_overlap_s"] / sums["write_busy_s"]
+        lines.insert(1, f"Write calls active for {sums['write_busy_s']:.1f} s, concurrent for {overlap:.1f}% of that time.")
     for stage in sorted(peaks, key=lambda name: sums[name+"_ms"], reverse=True):
         count = sums[stage+"_count"]
         ms = sums[stage+"_ms"]

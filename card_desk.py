@@ -25,7 +25,8 @@ from review import exif_labels
 from comparison_cache import ComparisonCache, signature
 
 
-BLOCK = 4 * 1024 * 1024
+BLOCK = (8 if os.name == "nt" else 4) * 1024 * 1024
+WRITE_WORKERS = 2 if os.name == "nt" else 1
 COMPARE_LIMIT = 64 * 1024 * 1024
 HISTORY_BATCH = 8
 DB = ".card-desk.sqlite3"
@@ -36,7 +37,7 @@ def blocks(stream, read_next, activity):
     if read_next is None:
         yield from iter(lambda: stream.read(BLOCK), b"")
         return
-    # One ordered reader, at most four 4 MiB reads ahead. Always settle
+    # One ordered reader, at most four blocks ahead per file. Always settle
     # outstanding reads before closing the file, including on cancellation.
     pending = deque()
     try:
@@ -72,8 +73,9 @@ def hash_stream(stream, advance=None, destination=None, submit=None, read_next=N
             if retain is not None:
                 retain(block)
             if destination is not None:
-                with timed(activity, "write"):
-                    destination.write(block)
+                with activity.writing() if hasattr(activity, "writing") else nullcontext():
+                    if destination.write(block) != len(block):
+                        raise OSError("Incomplete write to temporary copy")
             if advance:
                 advance(len(block))
     if hashing is not None:
@@ -158,11 +160,20 @@ def entries(folder, check=lambda:None, exclude=(), recursive=True):
 
 
 @contextmanager
-def background_reader(workers=1):
+def background_reader(workers=1, *, io_priority=False):
     # Executor pools join at interpreter exit, including on a stalled USB read.
     jobs=queue.SimpleQueue()
     stopped=threading.Event()
     def work():
+        if io_priority and os.name == "nt":
+            # Dedicated, short-lived I/O thread only. A denied boost is harmless.
+            try:
+                kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+                kernel.GetCurrentThread.restype = ctypes.c_void_p
+                above_normal = 1
+                kernel.SetThreadPriority(ctypes.c_void_p(kernel.GetCurrentThread()), above_normal)
+            except (AttributeError, OSError):
+                pass
         while True:
             job=jobs.get()
             if job is None or stopped.is_set():
@@ -1150,8 +1161,12 @@ def import_plan(brick,stage,plan,items,needed,partial,progress,layout,check=lamb
             while jobs:
                 finish()
 
-        with (background_reader() as copy, background_reader() as hash_source,
-              background_reader() as read, background_reader(2) as verify):
+        # On Windows let a second file advance while the first writer waits.
+        # Each owns its handle and offset. Keep a single read-ahead queue and
+        # publish strictly in input order, regardless of write completion order.
+        with (background_reader(WRITE_WORKERS, io_priority=True) as copy,
+              background_reader() as hash_source,
+              background_reader(io_priority=True) as read, background_reader(2) as verify):
             try:
                 for name,group in plan:
                     folder = inside(stage,name)

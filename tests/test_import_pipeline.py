@@ -8,7 +8,7 @@ import unittest
 from contextlib import closing
 from concurrent.futures import CancelledError
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 
 import card_desk as desk
 from intake_settings import Layout
@@ -41,17 +41,16 @@ class PipelineTests(unittest.TestCase):
     def overlap(self, action):
         stage = desk.stage_copy
         finish = desk.finish_copy
-        third_ready = threading.Event()
+        ready = [threading.Event() for _ in self.items]
 
         def staging(item, *args):
             staged = stage(item, *args)
-            if item is self.items[2]:
-                third_ready.set()
+            ready[self.items.index(item)].set()
             return staged
 
         def finishing(staged, *args):
             if staged.item is self.items[0]:
-                self.assertTrue(third_ready.wait(5))
+                self.assertTrue(all(event.wait(10) for event in ready))
                 self.assertEqual(len(list(self.library.rglob("*.partial"))), 3)
                 action(staged)
             return finish(staged, *args)
@@ -194,7 +193,7 @@ class PipelineTests(unittest.TestCase):
         child = '''
 import os, sys
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 from card_desk import scan, ingest
 from intake_settings import Layout
 root = Path(sys.argv[1])
@@ -214,3 +213,52 @@ with patch("comparison_cache.cache_file", return_value=root/"child.db"):
             self.assertEqual(db.execute("SELECT count(*) FROM seen").fetchone()[0], 1)
         items, _ = desk.scan(card, self.library, lambda *_: None, Layout(reserve_gib=0))
         self.assertEqual([i.path.name for i in items if not i.match], ["third.jpg"])
+
+    @patch("card_desk.WRITE_WORKERS", 2)
+    def test_queued_writes_overlap_but_publish_in_order(self):
+        rendezvous = threading.Barrier(2, timeout=10)
+        second_written = threading.Event()
+        original = desk.hash_stream
+        profile = ImportStats(self.library.parent / "reports")
+
+        def stream(src, advance=None, destination=None, *args, **kwargs):
+            if destination is None or src.name == str(self.items[2].path):
+                return original(src, advance, destination, *args, **kwargs)
+            first = src.name == str(self.items[0].path)
+            def write(block):
+                if destination.tell() == 0:
+                    rendezvous.wait()
+                    if first:
+                        self.assertTrue(second_written.wait(10))
+                n = destination.write(block)
+                if not first:
+                    second_written.set()
+                return n
+            return original(src, advance, Mock(write=write), *args, **kwargs)
+
+        profile.start()
+        try:
+            with patch("card_desk.hash_stream", stream):
+                desk.ingest(self.library, self.items, [("Shoot", self.items)], lambda *_: None,
+                            layout=Layout(reserve_gib=0), patterned=True, activity=profile,
+                            verified=lambda item,*_: self.files.append(item.path.name))
+        finally:
+            profile.finish()
+        self.assertEqual(self.files, [item.path.name for item in self.items])
+        log = profile.folder / "last-import.jsonl"
+        rows = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertGreater(sum(r["write_overlap_s"] for r in rows), 0)
+        self.assertIn("concurrent", summarize(log))
+        for item in self.items:
+            self.assertEqual((self.library/"Shoot"/item.path.name).read_bytes(), item.path.read_bytes())
+
+    def test_short_write_never_publishes_or_counts_as_written(self):
+        original = desk.hash_stream
+        def stream(src, advance=None, destination=None, *args, **kwargs):
+            if destination and src.name == str(self.items[0].path):
+                destination = Mock(write=lambda block: len(block)-1)
+            return original(src, advance, destination, *args, **kwargs)
+        with patch("card_desk.hash_stream", stream), self.assertRaisesRegex(OSError, "Incomplete write"):
+            self.run_import()
+        self.assertEqual(self.files, [])
+        self.assertEqual(list((self.library / "Shoot").iterdir()), [])

@@ -75,9 +75,36 @@ class ImportStats(FileActivity):
         self.folder = folder
         self.history = deque(maxlen=60)
         self.timings = Counter()
+        self.writers = 0
+        self.write_clock = time.perf_counter()
+        self.busy_seconds = self.overlap_seconds = 0.0
         self.stop = threading.Event()
         self.worker = threading.Thread(target=self._run, daemon=True)
         self.log_error = False
+
+    def _account_writes(self):
+        # Called under self.lock, including at each sampling boundary.
+        now = time.perf_counter()
+        elapsed = now - self.write_clock
+        if self.writers:
+            self.busy_seconds += elapsed
+        if self.writers > 1:
+            self.overlap_seconds += elapsed
+        self.write_clock = now
+
+    @contextmanager
+    def writing(self):
+        with self.lock:
+            self._account_writes()
+            self.writers += 1
+            started = self.write_clock
+        try:
+            yield
+        finally:
+            with self.lock:
+                self._account_writes()
+                self.writers -= 1
+            self.record("write", started)
 
     def record(self, stage, started):
         ms = (time.perf_counter() - started) * 1000
@@ -113,6 +140,9 @@ class ImportStats(FileActivity):
                 now = time.monotonic()
                 elapsed = max(.001, now - previous)
                 with self.lock:
+                    self._account_writes()
+                    busy, overlap = self.busy_seconds, self.overlap_seconds
+                    self.busy_seconds = self.overlap_seconds = 0.0
                     read, write = self.rows[0]["bytes"], self.rows[1]["written"]
                     timings, self.timings = self.timings, Counter()
                     self.history.append((round(now - self.started, 2),
@@ -124,6 +154,7 @@ class ImportStats(FileActivity):
                 if log and not self.log_error:
                     row = dict(cpu_cores=round((cpu-old_cpu)/elapsed, 3), elapsed_s=round(now-self.started, 4), interval_s=round(elapsed, 4),
                                source_bytes=read, written_bytes=write, destination_read_bytes=verified, confirmed_files=confirmed,
+                               write_busy_s=round(busy, 6), write_overlap_s=round(overlap, 6),
                                write_Bps=round((write-old_write)/elapsed), final=final,
                                **{key: round(value, 3) for key, value in timings.items()})
                     try:
