@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from card_desk import PhaseETA, SearchTimes, import_capacity, ingest, move_groups, move_targets, scan, shoot_groups
-from scan_stats import FileActivity, ScanStats
+from scan_stats import FileActivity, ScanStats, ImportStats
 from comparison_cache import clear_cache
 from diagnostics import open_local, record_error, report_folder
 from file_browser import PREVIEW_TYPES, directory_files, thumbnail
@@ -47,6 +47,7 @@ class ReviewAPI:
         self._moved_paths = {}
         self._layout = preferences.layout
         self._lock = threading.RLock()
+        self._progress_lock = threading.Lock()
         self._decoders = threading.BoundedSemaphore(2)
         self._closed = threading.Event()
         self._cancel = threading.Event()
@@ -157,18 +158,22 @@ class ReviewAPI:
     def state(self, seen):
         with self._lock:
             now = time.monotonic()
-            if self._verified and now >= self._next_import_refresh:
+            if now >= self._next_import_refresh and self._verified:
                 self._show_verified()
                 self._next_import_refresh = time.monotonic() + 0.5
-            result = dict(locations=self._locations.copy(), output=self._output_path(), scanned=bool(self._review and not self._busy), search=asdict(self._preferences.search), busy=self._busy, cancelling=self._cancel.is_set(), message=self._message,
+            with self._progress_lock:
+                message, percent = self._message, self._percent
+                eta = (self._search_times.label(now) or self._eta.label(now)) if self._busy else ""
+            result = dict(locations=self._locations.copy(), output=self._output_path(), scanned=bool(self._review and not self._busy), search=asdict(self._preferences.search), busy=self._busy, cancelling=self._cancel.is_set(), message=message,
                           importing=self._importing, import_complete=self._import_complete, needs_rescan=self._needs_rescan,
                           capacity="", can_import=False, move=self._move, planned=sum(len(g) for _,g in self._transfers()),
                           smooth_scrolling=self._preferences.smooth_scrolling, hover_timing=self._preferences.hover_timing,
                           scan_statistics=self._stats.text() if self._stats and self._preferences.scan_statistics and not self._importing else "",
                           updates_enabled=self._updates is not None,
-                          percent=self._percent if self._busy else None,
+                          percent=percent if self._busy else None,
                           rates=self._activity.rates(now) if self._busy and self._activity else None,
-                          eta=(self._search_times.label(now) or self._eta.label(now)) if self._busy else "",
+                          eta=eta,
+                          profile=self._activity.chart() if self._preferences.scan_statistics and isinstance(self._activity, ImportStats) else None,
                           undo=bool(self._history.undo), redo=bool(self._history.redo),
                           version=self._version,
                           can_scan=bool(self._preferences.source and self._preferences.destination))
@@ -403,8 +408,9 @@ class ReviewAPI:
     def cancel_scan(self):
         with self._lock:
             if self._busy:
-                self._cancel.set()
-                self._message = "Cancelling import…" if self._importing else "Cancelling scan…"
+                with self._progress_lock:
+                    self._cancel.set()
+                    self._message = "Cancelling import…" if self._importing else "Cancelling scan…"
 
     def start_import(self, version):
         with self._lock:
@@ -423,7 +429,8 @@ class ReviewAPI:
             self._next_import_refresh = 0
             self._cancel.clear()
             self._message = "Starting import…"
-            self._activity = FileActivity()
+            self._activity = (ImportStats(report_folder()) if self._preferences.scan_statistics and not self._move
+                              else FileActivity())
             self._search_times = SearchTimes()
             self._eta = PhaseETA()
             self._percent = None
@@ -436,46 +443,64 @@ class ReviewAPI:
             raise CancelledError()
 
     def _progress(self, message, done, total):
-        with self._lock:
+        with self._progress_lock:
             self._check_cancel()
             self._message = message
             self._percent = None if total is None else 100 * done / max(1, total)
             self._eta.observe(message.partition(" ")[0], done, total, time.monotonic())
 
     def _file_verified(self, item, sha, location, created):
-        with self._lock:
+        with self._progress_lock:
             self._verified.append((item, sha, location, created))
 
     def _show_verified(self):
-        if not self._verified:
-            return
+        with self._progress_lock:
+            if not self._verified:
+                return
+            batch, self._verified = self._verified, []
+        started = time.perf_counter()
         previous = self._review
         model = previous.model
-        existing = model.existing.copy()
-        for item, sha, location, created in self._verified:
+        for item, sha, location, created in batch:
             if self._move:
                 self._moved_paths[item.path] = Path(self._output_path())/location
             item.sha, item.match = sha, str(location)
-            name = model.target[item.path]
-            existing[name] = max(1, existing.get(name, 0) + int(created))
-        self._verified.clear()
         groups = []
         for name, group in self._groups:
             remaining = [item for item in group if not item.match]
             if remaining:
                 groups.append((name, remaining))
-        updated = FolderMap(model.root, model.items, groups, model.ignored, model.excluded, existing, model.staging, model.current_folders)
-        # Keep each shoot's color stable as earlier shoots finish.
-        updated.colors.update(model.colors)
-        review = WebReview(updated)
+        # Reused files can have multiple sources. Recompute their fractional
+        # ribbon weights, and handle moves with the general map builder.
+        if not self._move and all(created for _, _, _, created in batch):
+            model.copied(item for item, *_ in batch)
+            updated = model
+        else:
+            existing = model.existing.copy()
+            for item, _, _, created in batch:
+                name = model.target[item.path]
+                existing[name] = max(1, existing.get(name, 0) + int(created))
+            updated = FolderMap(model.root, model.items, groups, model.ignored, model.excluded,
+                                existing, model.staging, model.current_folders)
+            updated.colors.update(model.colors)
+        review = WebReview(updated, previous=previous)
+        matches = previous.scene["matches"].copy()
+        for item, *_ in batch:
+            matches[updated.row_indices[item.path][0]] = item.match
+        review.scene["matches"] = matches
         self._review, self._groups = review, groups
         self._planned = self._changes(groups, Path(self._output_path()))
         self._remap = review.remap(previous)
         self._version += 1
         self._history = PlanHistory()
+        if isinstance(self._activity, ImportStats):
+            self._activity.record("preview", started)
 
     def _import(self, destination, items, groups, prefs):
         complete = False
+        profile = self._activity if isinstance(self._activity, ImportStats) else None
+        if profile:
+            profile.start()
         try:
             if self._move:
                 count, skipped = move_groups(Path(self._locations["source"]), destination, groups,
@@ -495,6 +520,8 @@ class ReviewAPI:
         finally:
             with self._lock:
                 self._show_verified()
+                if profile:
+                    profile.finish()
                 self._import_complete = complete
                 self._needs_rescan = not complete
                 self._cancel.clear()

@@ -34,6 +34,7 @@ class FolderMap:
         self.rows=defaultdict(list)
         relative = {}
         self.item_sources = []
+        self.row_indices = {}
         for item in items:
             parent = item.path.parent
             if parent not in relative:
@@ -54,6 +55,7 @@ class FolderMap:
             else:
                 self.flows[folder][target]+=1
                 status=f"To {target}"
+            self.row_indices[item.path] = (len(self.item_sources)-1, len(self.rows[folder]))
             self.rows[folder].append((item.path,status))
         # Multiple card files may match a single existing file.
         for (name,path), sources in matches.items():
@@ -71,6 +73,28 @@ class FolderMap:
     def _set_destinations(self):
         self.destinations=sorted(set(self.existing)|set(self.incoming),key=lambda n:(n not in self.incoming,n.casefold()))
         self.colors={name:COLORS[i%len(COLORS)] for i,name in enumerate(sorted(self.incoming))}
+
+    def copied(self, batch):
+        """Apply newly created files to this live copy preview under the UI lock."""
+        for item in batch:
+            path = item.path
+            index, row = self.row_indices[path]
+            source = self.item_sources[index]
+            dest = self.target.pop(path)
+            self.incoming[dest] -= 1
+            if not self.incoming[dest]:
+                del self.incoming[dest]
+            self.flows[source][dest] -= 1
+            if not self.flows[source][dest]:
+                del self.flows[source][dest]
+            self.rows[source][row] = (path, f"Already found · {item.match}")
+            self.found[source] += 1
+            self.matched_target[path] = dest
+            self.matched_flows[source][dest] += 1
+            self.matched_weights[source][dest] += 1
+            self.linked_existing[dest] += 1
+            self.existing[dest] = self.existing.get(dest, 0) + 1
+        self.destinations.sort(key=lambda n: (n not in self.incoming, n.casefold()))
 
     def with_groups(self,groups):
         """Reassign incoming files within the same scan, sharing its immutable match inventory."""

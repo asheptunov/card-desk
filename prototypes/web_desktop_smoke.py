@@ -33,7 +33,7 @@ def check_installed(api_type, create_window, engine):
         with patch("updates.state_dir",return_value=root/"updates"):
             updates=UpdateSession()
         updates.set_automatic(False)
-        api=api_type(Preferences(str(card),str(library)),updates=updates)
+        api=api_type(Preferences(str(card),str(library),scan_statistics=True),updates=updates)
         module=sys.modules[api_type.__module__]
         page=module.desktop_page()
         page=page.replace('<meta charset="utf-8">','''<meta charset="utf-8"><script>
@@ -63,6 +63,10 @@ def check_installed(api_type, create_window, engine):
                 assert not window.evaluate_js("!!document.querySelector('.shoot,.fallback-shoot')")
                 window.evaluate_js("document.querySelector('#openImport').click();document.querySelector('#settingsButton').click()")
                 until("document.querySelector('#settingsDialog').open")
+                assert window.evaluate_js("""const field=document.querySelector('[name=scan_statistics]');
+                    const toggle=()=>field.dispatchEvent(new KeyboardEvent('keydown',{altKey:true,key:'g',bubbles:true}));
+                    toggle(); const off=!field.checked && document.activeElement===field;
+                    toggle(); off && field.checked && document.activeElement===field""")
                 window.evaluate_js("document.querySelector('#updatesPanel').open=true;document.querySelector('#checkUpdates').click()")
                 until("!document.querySelector('#restartUpdates').hidden && !document.querySelector('#automaticUpdates').checked")
                 window.evaluate_js("document.querySelector('#settingsCancel').click();document.querySelector('#scan').click()")
@@ -116,6 +120,10 @@ def check_installed(api_type, create_window, engine):
                         rates.textContent.includes('Read ') && rates.textContent.includes('Write ') &&
                         document.querySelector('#scanMessage').textContent.includes('50%')""")
                     assert window.evaluate_js("document.activeElement.id==='cancelScan' && getComputedStyle(document.activeElement).borderTopColor==='rgb(172, 56, 56)'")
+                    until("document.querySelector('#importDialog #writeBars')?.getAttribute('d')?.length>0")
+                    assert window.evaluate_js("""const panel=document.querySelector('#copyStats');
+                        panel.open && panel.offsetWidth>0 && panel.scrollWidth<=panel.clientWidth+1 &&
+                        document.querySelector('#writeValue').textContent.includes('MB/s')""")
                     window.evaluate_js("document.querySelector('#cancelScan').click()")
                     until("document.querySelector('#importDialog').open && document.querySelector('#scanMessage').textContent.includes('Import cancelled')")
                     assert window.evaluate_js("document.querySelector('#transferDetails').hidden && !document.querySelector('#workspaceRates').textContent")
@@ -125,6 +133,8 @@ def check_installed(api_type, create_window, engine):
                 until("document.querySelector('#scanMessage').textContent==='1 file verified.'")
                 assert window.evaluate_js("!document.querySelector('#importDialog').open && !document.querySelector('#charts').hidden")
                 assert next(library.rglob('capture.jpg')).read_bytes()==photo.read_bytes()
+                until("document.querySelector('#diagnostics #copyStats')?.offsetWidth>0")
+                assert json.loads((root/"logs"/"last-import.jsonl").read_text().splitlines()[-1])["final"]
                 # Losing WebGL availability leaves the file controls reachable.
                 window.evaluate_js("""const original=HTMLCanvasElement.prototype.getContext;
                     HTMLCanvasElement.prototype.getContext=function(type,...args){
@@ -145,7 +155,7 @@ def check_installed(api_type, create_window, engine):
                 failures.append(error)
             finally:
                 if not api._restart_requested: window.destroy()
-        with patch("comparison_cache.cache_file",return_value=root/"cache.db"), \
+        with patch.object(module, "report_folder", return_value=root/"logs"), patch("comparison_cache.cache_file",return_value=root/"cache.db"), \
                 patch("updates.stage",return_value=("v99",root/"fixture","test digest")):
             webview.start(exercise,gui=engine)
         with patch.object(updates,"_install") as launch:

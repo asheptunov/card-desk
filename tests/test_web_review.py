@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, Thread
 
 from card_desk import Item
 from folder_map import FolderMap
@@ -16,6 +16,39 @@ from intake_settings import Preferences
 
 
 class WebReviewTests(unittest.TestCase):
+    def test_progress_and_verification_do_not_wait_for_preview(self):
+        api = ReviewAPI(Preferences())
+        api._busy = api._importing = True
+        item = Item(Path("source.jpg"), 20, 0, datetime.now(), "")
+        def import_step():
+            api._progress("Copying", 1, 2)
+            api._file_verified(item, "digest", Path("Shoot/source.jpg"), True)
+
+        with api._lock:
+            worker = Thread(target=import_step)
+            worker.start()
+            worker.join(2)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(api._percent, 50)
+            self.assertEqual(len(api._verified), 1)
+
+    def test_batch_matches_full_rebuild_and_preserves_previous_scene(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            api = ReviewAPI(Preferences(str(root), str(root)))
+            items = [Item(root/"DCIM"/f"{i}.jpg", 20, 0, datetime.now(), "") for i in range(5)]
+            api._groups = [("Day", items[:2]), ("Night", items[2:])]
+            api._review = WebReview(FolderMap(root, items, api._groups, [], [], {}, ""))
+            old = api._review.scene
+            for item in items[:2]:
+                api._file_verified(item, "digest", Path("Day")/item.path.name, True)
+            api._show_verified()
+            full = FolderMap(root, items, api._groups, [], [], {"Day":2}, "")
+            full.colors.update(api._review.model.colors)
+            self.assertEqual(api._review.scene, WebReview(full).scene)
+            self.assertEqual(old["matches"], [""]*5)
+            self.assertIs(api._review.scene["paths"], old["paths"])
+
     def test_close_during_web_import_keeps_verified_files_for_retry(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)

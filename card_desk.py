@@ -30,25 +30,33 @@ DB = ".card-desk.sqlite3"
 DEFAULT_LAYOUT = Layout()
 
 
-def blocks(stream, read_next):
+def blocks(stream, read_next, activity):
     if read_next is None:
         yield from iter(lambda: stream.read(BLOCK), b"")
         return
-    block = stream.read(BLOCK)
-    while block:
-        # One immutable block ahead, even for multi-gigabyte clips.
-        pending = read_next(stream.read, BLOCK)
-        try:
+    # One ordered reader, at most four 4 MiB reads ahead. Always settle
+    # outstanding reads before closing the file, including on cancellation.
+    pending = deque()
+    try:
+        for _ in range(4):
+            pending.append(read_next(stream.read, BLOCK))
+        while pending:
+            with timed(activity, "read_wait"):
+                block = pending.popleft().result()
+            if not block:
+                break
+            if len(block) == BLOCK:
+                pending.append(read_next(stream.read, BLOCK))
             yield block
-        finally:
-            # Never close the source under a pending read on cancellation.
-            block = pending.result()
+    finally:
+        if pending:
+            wait(pending)
 
 
-def hash_stream(stream, advance=None, destination=None, submit=None, read_next=None):
+def hash_stream(stream, advance=None, destination=None, submit=None, read_next=None, activity=None):
     h = hashlib.sha256()
     hashing = None
-    with closing(blocks(stream, read_next)) as chunks:
+    with closing(blocks(stream, read_next, activity)) as chunks:
         for block in chunks:
             if submit is None:
                 h.update(block)
@@ -56,14 +64,17 @@ def hash_stream(stream, advance=None, destination=None, submit=None, read_next=N
                 # Only one SHA update may be outstanding. The immutable block is
                 # safe to write while it is hashed, and the next read can overlap.
                 if hashing is not None:
-                    hashing.result()
+                    with timed(activity, "hash_wait"):
+                        hashing.result()
                 hashing = submit(h.update, block)
             if destination is not None:
-                destination.write(block)
+                with timed(activity, "write"):
+                    destination.write(block)
             if advance:
                 advance(len(block))
     if hashing is not None:
-        hashing.result()
+        with timed(activity, "hash_wait"):
+            hashing.result()
     return h.hexdigest()
 
 
@@ -599,7 +610,8 @@ def verify_published(target, written, verified, expected, check, activity=None):
         error.add_note(f"{field}: temporary={before}, published={after}{change}")
     error.add_note(f"Verified SHA-256: {expected}")
     try:
-        observed = digest(target, checked_read(check, activity))
+        with timed(activity, "published_reread"):
+            observed = digest(target, checked_read(check, activity))
     except OSError as read_error:
         error.add_note(f"Published SHA-256 unavailable: {read_error}")
     else:
@@ -622,6 +634,18 @@ class StagedCopy:
     expected: str
 
 
+@contextmanager
+def timed(activity, stage):
+    if not hasattr(activity, "record"):
+        yield
+        return
+    started = time.perf_counter()
+    try:
+        yield
+    finally:
+        activity.record(stage, started)
+
+
 def stage_copy(item, folder, advance, submit, activity, read_next=None):
     def copied(n):
         if activity:
@@ -640,11 +664,13 @@ def stage_copy(item, folder, advance, submit, activity, read_next=None):
         hash_worker = submit if item.size >= BLOCK else None
         with os.fdopen(fd,"wb") as dest, source.open("rb") as src:
             opened = os.fstat(src.fileno())
-            expected = hash_stream(src, copied, dest, hash_worker, read_next if item.size > BLOCK else None)
+            with timed(activity, "copy"):
+                expected = hash_stream(src, copied, dest, hash_worker, read_next if item.size > BLOCK else None, activity)
             if not os.path.samestat(current, opened) or signature(os.fstat(src.fileno())) != signature(opened):
                 raise IOError(f"Source changed during copy: {source}")
-            dest.flush()
-            os.fsync(dest.fileno())
+            with timed(activity, "flush"):
+                dest.flush()
+                os.fsync(dest.fileno())
         after = source.stat()
         os.utime(pending, ns=(current.st_atime_ns,item.stamp))
         written = pending.stat()
@@ -666,11 +692,14 @@ def finish_copy(staged, advance, submit, check, cache, activity):
     source, folder = item.path, pending.parent
     current, written = staged.current, staged.written
     hash_worker = submit if item.size >= BLOCK else None
-    if (digest(pending,reread,hash_worker) != expected
+    with timed(activity, "verify"):
+        observed = digest(pending,reread,hash_worker)
+    if (observed != expected
             or signature(pending.stat()) != signature(written)
             or signature(source.stat()) != signature(current)):
         raise IOError(f"Verification failed: {source}")
-    target, created, verified = publish(pending,folder,source,expected,item.size,check,activity)
+    with timed(activity, "publish"):
+        target, created, verified = publish(pending,folder,source,expected,item.size,check,activity)
     if cache:
         cache.remember_verified(source, current, expected)
         if created:
@@ -986,84 +1015,94 @@ def import_plan(brick,stage,plan,items,needed,partial,progress,layout,check=lamb
             if record_matches and item.match:
                 remember(item.sha,item,item.match)
         db.commit()
-        # Only this thread publishes, commits and calls progress callbacks.
-        # The next temporary file may be written during verification, but
-        # must already occupy its space before planning another family.
-        staged = None
-        def advance(n):
-            nonlocal processed
-            processed += n
-            copy_progress(f"File {count+1:,} of {total-skipped:,} · {active.path.name}")
+        # One staging worker writes in input order. Only the coordinator
+        # verifies, publishes, commits and reports completed files.
+        jobs = deque()
+        stop = threading.Event()
 
-        def finish():
-            nonlocal staged, count
-            if staged is None:
-                return
-            item = staged.item
-            sha,target,created = finish_copy(staged,advance,submit,check,cache,activity)
-            staged.pending.unlink(missing_ok=True)
-            staged = None
-            remember(sha,item,target.relative_to(brick))
-            db.commit()
-            count += 1
-            if verified:
-                verified(item,sha,target.relative_to(brick),created)
-
-        with background_reader() as copy, background_reader() as hash_source, background_reader() as read:
-            stop = threading.Event()
-            updates = queue.SimpleQueue()
-
+        def write_pending(item, dest, updates):
             def copied(n):
                 if stop.is_set():
                     raise InterruptedError("Import stopped")
                 check()
                 updates.put(n)
+            try:
+                if stop.is_set():
+                    raise InterruptedError("Import stopped")
+                check()
+                return stage_copy(item,dest,copied,hash_source,activity,read)
+            finally:
+                updates.put(None)
 
-            inflight = None
+        def finish():
+            nonlocal count
+            item, updates, future = jobs[0]
+
+            def advance(n):
+                nonlocal processed
+                processed += n
+                copy_progress(f"File {count+1:,} of {total-skipped:,} · {item.path.name}")
+
+            advance(0)
+            with timed(activity, "stage_wait"):
+                while (amount := updates.get()) is not None:
+                    advance(amount)
+                staged = future.result()
+            sha,target,created = finish_copy(staged,advance,submit,check,cache,activity)
+            staged.pending.unlink(missing_ok=True)
+            jobs.popleft()
+            with timed(activity, "commit"):
+                remember(sha,item,target.relative_to(brick))
+                db.commit()
+            count += 1
+            if verified:
+                verified(item,sha,target.relative_to(brick),created)
+
+        def drain():
+            while jobs:
+                finish()
+
+        with background_reader() as copy, background_reader() as hash_source, background_reader() as read:
             try:
                 for name,group in plan:
                     folder = inside(stage,name)
                     for unit in families(group,layout):
                         check()
                         unit_size=sum(item.size for item in unit)
-                        if unit_size > available(brick,layout):
-                            finish()
-                            if not partial:
-                                raise IOError(f"Destination free space changed. {count:,} files verified. Cull and preview again.")
-                            skipped+=len(unit)
-                            needed-=unit_size
-                            copy_progress(f"{skipped:,} deferred for space")
-                            continue
+                        # Reserve all outstanding bytes conservatively. Recheck
+                        # actual free space after draining before skipping a family.
+                        reserved = sum(item.size for item, _, job in jobs if not job.done())
+                        if unit_size + reserved > available(brick,layout):
+                            drain()
+                            if unit_size > available(brick,layout):
+                                if not partial:
+                                    raise IOError(f"Destination free space changed. {count:,} files verified. Cull and preview again.")
+                                skipped+=len(unit)
+                                needed-=unit_size
+                                copy_progress(f"{skipped:,} deferred for space")
+                                continue
                         folder.mkdir(parents=True,exist_ok=True)
                         family = companions.get(unit[0].path,unit)
                         if len(family) > 1:
                             # Companion collision checks must see prior published names.
-                            finish()
+                            drain()
                         dest=family_folder(folder,family,check,activity)
                         for item in unit:
                             check()
-                            inflight = copy(stage_copy,item,dest,copied,hash_source,activity,read)
-                            inflight.add_done_callback(lambda _: updates.put(None))
-                            finish()
-                            active = item
-                            advance(0)
-                            while (amount := updates.get()) is not None:
-                                advance(amount)
-                            staged = inflight.result()
-                            inflight = None
-                finish()
+                            updates = queue.SimpleQueue()
+                            jobs.append((item, updates, copy(write_pending,item,dest,updates)))
+                            if len(jobs) == 3:
+                                finish()
+                drain()
             except OSError as error:
                 if error.errno==errno.ENOSPC or getattr(error,"winerror",0) in (39,112):
                     raise IOError(f"Destination ran out of space. {count:,} files verified. Free space and preview again.") from error
                 raise
             finally:
                 stop.set()
-                if inflight is not None:
-                    wait([inflight])
-                    if not inflight.exception():
-                        inflight.result().pending.unlink(missing_ok=True)
-                if staged is not None:
-                    staged.pending.unlink(missing_ok=True)
+                for _, _, future in jobs:
+                    if future.exception() is None:
+                        future.result().pending.unlink(missing_ok=True)
         if count:
             work = 2*needed or count
             progress(file_progress("Copying and verifying",count,count),work,work)

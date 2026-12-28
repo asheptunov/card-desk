@@ -1,6 +1,7 @@
 """Live file activity and optional scan diagnostics."""
 from contextlib import contextmanager
 import ctypes
+import json
 import os
 import re
 import threading
@@ -65,6 +66,79 @@ class FileActivity:
             start, old_read, old_written = self.samples[0]
             elapsed = max(.25, now-start)
             return (read-old_read)/elapsed, (written-old_written)/elapsed
+
+
+class ImportStats(FileActivity):
+    """Sample independently of WebView polling. No media names or paths in records."""
+    def __init__(self, folder):
+        super().__init__()
+        self.folder = folder
+        self.history = deque(maxlen=60)
+        self.timings = Counter()
+        self.stop = threading.Event()
+        self.worker = threading.Thread(target=self._run, daemon=True)
+        self.log_error = False
+
+    def record(self, stage, started):
+        ms = (time.perf_counter() - started) * 1000
+        with self.lock:
+            self.timings[stage + "_ms"] += ms
+            self.timings[stage + "_count"] += 1
+            self.timings[stage + "_max_ms"] = max(ms, self.timings[stage + "_max_ms"])
+
+    def start(self):
+        self.worker.start()
+
+    def finish(self):
+        self.stop.set()
+        self.worker.join()
+
+    def chart(self):
+        with self.lock:
+            return dict(samples=list(self.history), error=self.log_error)
+
+    def _run(self):
+        previous = self.started
+        old_cpu = time.process_time()
+        old_write = 0
+        log = None
+        try:
+            try:
+                self.folder.mkdir(parents=True, exist_ok=True)
+                log = (self.folder / "last-import.jsonl").open("w", encoding="utf-8")
+            except OSError:
+                self.log_error = True
+            while True:
+                final = self.stop.wait(1)
+                now = time.monotonic()
+                elapsed = max(.001, now - previous)
+                with self.lock:
+                    read, write = self.rows[0]["bytes"], self.rows[1]["written"]
+                    timings, self.timings = self.timings, Counter()
+                    self.history.append((round(now - self.started, 2),
+                                         round((write - old_write) / elapsed),
+                                         round(timings["preview_max_ms"], 1)))
+                    verified = self.rows[1]["bytes"]
+                cpu = time.process_time()
+                if log and not self.log_error:
+                    row = dict(cpu_cores=round((cpu-old_cpu)/elapsed, 3), elapsed_s=round(now-self.started, 4), interval_s=round(elapsed, 4),
+                               source_bytes=read, written_bytes=write, destination_read_bytes=verified,
+                               write_Bps=round((write-old_write)/elapsed), final=final,
+                               **{key: round(value, 3) for key, value in timings.items()})
+                    try:
+                        log.write(json.dumps(row) + "\n")
+                        log.flush()
+                    except OSError:
+                        self.log_error = True
+                if final:
+                    break
+                old_write, previous, old_cpu = write, now, cpu
+        finally:
+            if log:
+                try:
+                    log.close()
+                except OSError:
+                    self.log_error = True
 
 
 class ScanStats(FileActivity):

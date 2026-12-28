@@ -175,6 +175,12 @@
   #hoverStats button {margin-top:.4rem}
   #hoverStats output:not(:empty) {display:block}
   #hoverStats:has(#hoverControls:empty) {display:none}
+  #copyStats {font-size:13px; font-variant-numeric:tabular-nums; width:min(26rem,100%); box-sizing:border-box}
+  #importDialog #copyStats {width:100%; margin:8px 0; padding:8px 12px; background:#f0f5f5; border-radius:6px}
+  #copyStats summary {font-weight:600; cursor:pointer}
+  #copyStats svg {display:block; width:100%; height:36px; background:linear-gradient(to bottom,#d9e4e5 1px,transparent 1px) 0 0/100% 50%; border-bottom:1px solid #a2b7ba}
+  #copyStats p {display:flex; justify-content:space-between; margin:6px 0 2px; gap:8px; flex-wrap:wrap}
+  #profileHelp {color:#41585d; font-size:13px; margin:0}
   #scanStatsBody {white-space:pre-line; font-variant-numeric:tabular-nums; line-height:1.5}
   #scanMeter { width:100% }
   #scanEta { min-height:1.4em; white-space:pre-line }
@@ -264,7 +270,8 @@
     <label>Keep free (GiB)<input type="number" name="reserve_gib" min="0" max="100000" required></label>
     <label><input type="checkbox" name="import_what_fits"> Import what fits when space is low</label>
     <label><input type="checkbox" name="smooth_scrolling"> Smooth scrolling</label>
-    <label><input type="checkbox" name="scan_statistics" aria-keyshortcuts="Alt+G" title="Alt + G to toggle scan statistics"> Show scan statistics</label>
+    <label><input type="checkbox" name="scan_statistics" aria-keyshortcuts="Alt+G" aria-describedby="profileHelp" title="Alt + G to toggle statistics"> Show scan and copy statistics</label>
+    <p id="profileHelp">Save timing data for the latest copy locally in the error reports folder.</p>
     <label><input type="checkbox" name="hover_timing" aria-keyshortcuts="Alt+H" title="Alt + H to toggle hover timing"> Show hover timing</label>
     <button type="button" id="clearChecksums">Clear checksum cache</button>
     <button type="button" id="openReports">Error reports…</button>
@@ -287,6 +294,14 @@
 </style>
 <aside id="diagnostics" aria-label="Diagnostics">
   <details id="scanStats" open hidden><summary>Scan statistics</summary><div id="scanStatsBody"></div></details>
+  <details id="copyStats" open hidden>
+    <summary>Copy performance · Last 60 seconds</summary>
+    <p><strong>Write speed</strong><span id="writeValue"></span></p>
+    <svg aria-hidden="true" viewBox="0 0 600 36" preserveAspectRatio="none"><path id="writeBars" fill="#167466"/></svg>
+    <p><strong>Preview refresh</strong><span id="previewValue"></span></p>
+    <svg aria-hidden="true" viewBox="0 0 600 36" preserveAspectRatio="none"><path id="previewBars" fill="#9b511c"/></svg>
+    <span id="logFailure" hidden>Couldn’t save the timing log.</span>
+  </details>
   <details id="hoverStats" open hidden><summary>Hover timing</summary><div id="hoverControls"></div></details>
 </aside>
 <!-- gallery -->
@@ -895,6 +910,35 @@ el("gallery").ontoggle=()=>{if (selected) showFiles(selected.key,selected.label,
 for (const [id, step] of [["previous",-1], ["next",1]])
   el(id).onclick = () => selected && showFiles(selected.key, selected.label, page+step);
 
+// A modal makes its background inert. Keep the same disclosure accessible
+// inside the dialog and in the workspace when the dialog closes.
+function placeProfile() {
+  const panel=el("copyStats");
+  if (importDialog.open) importDialog.insertBefore(panel,importDialog.querySelector("footer"));
+  else el("diagnostics").prepend(panel);
+}
+importDialog.addEventListener("close", placeProfile);
+importDialog.addEventListener("toggle", placeProfile);
+function renderProfile(profile) {
+  const panel=el("copyStats");
+  panel.hidden=!profile;
+  if (!profile) return;
+  if (importDialog.open !== importDialog.contains(panel)) placeProfile();
+  el("logFailure").hidden=!profile.error;
+  const rows=profile.samples;
+  for (const [key,column,format] of [["write",1,fileRate],["preview",2,n=>Math.round(n)+" ms"]]) {
+    const peak=Math.max(0,...rows.map(row=>row[column]));
+    const value=el(key+"Value");
+    const label=rows.length ? format(rows[rows.length-1][column])+" · Peak "+format(peak) : "Measuring…";
+    if (value.textContent!==label) value.textContent=label;
+    const bars=rows.map((row,i)=>{
+      const height=peak ? row[column]*35/peak : 0;
+      return "M"+((60-rows.length+i)*10)+" 36v-"+height.toFixed(1)+"h8V36Z";
+    }).join("");
+    const path=el(key+"Bars");
+    if (path.getAttribute("d")!==bars) path.setAttribute("d",bars);
+  }
+}
 function fileRate(bytes) {
   if (bytes>=1e9) return (bytes/1e9).toFixed(1)+" GB/s";
   if (bytes>=1e6) return (bytes/1e6).toFixed(1)+" MB/s";
@@ -908,6 +952,7 @@ function render(state,preferred=null) {
     pollUpdates();
   }
   document.documentElement.dataset.smoothScrolling=String(state.smooth_scrolling);
+  renderProfile(state.profile);
   el("scanStats").hidden=!state.scan_statistics;
   el("hoverStats").hidden=!state.hover_timing;
   const statsBody=el("scanStatsBody");
