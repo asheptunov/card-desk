@@ -179,15 +179,20 @@ def read_ahead(fn, paths):
     workers = min(8, os.cpu_count() or 1, len(paths))
     if not workers:
         return
-    remaining = iter(paths)
     with background_reader(workers) as submit:
-        pending = deque(submit(fn, p) for p in islice(remaining, workers))
-        for path in paths:
-            result = pending.popleft().result()
-            following = next(remaining, None)
-            if following is not None:
-                pending.append(submit(fn, following))
-            yield path, result
+        yield from ordered_reads(fn, paths, submit, workers * 3)
+
+
+def ordered_reads(fn, paths, submit, window):
+    """Queue beyond the worker count so one slow read needn't idle the pool."""
+    remaining = iter(paths)
+    pending = deque(submit(fn, p) for p in islice(remaining, window))
+    for path in paths:
+        result = pending.popleft().result()
+        following = next(remaining, None)
+        if following is not None:
+            pending.append(submit(fn, following))
+        yield path, result
 
 
 def roots(card, layout=DEFAULT_LAYOUT):
@@ -410,19 +415,50 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
         for other in paths:
             check()
             named[size, other.name.casefold()].append(other)
+    # Comparison workers can encounter the same destination or size together.
+    # Share in-flight work, never wait for I/O while holding the index lock.
+    index_lock = threading.Lock()
+
     def matches(item, other):
         check()
-        if stats and other in hashes:
-            stats.add(1, "reuse")
-        if not item.sha and other not in hashes:
-            brick_hash=submit(cache.digest,other,1)
-            item.sha=cache.digest(item.path)
-            hashes[other]=brick_hash.result()
-        if other not in hashes:
-            hashes[other] = cache.digest(other,1)
+        with index_lock:
+            digest = hashes.get(other)
+            if digest is None:
+                digest = hashes[other] = destination(cache.digest, other, 1)
+            elif stats:
+                stats.add(1, "reuse")
         if not item.sha:
             item.sha = cache.digest(item.path)
-        return hashes[other] == item.sha
+        return digest.result() == item.sha
+
+    def read_prefix(other):
+        check()
+        start = time.monotonic_ns()
+        prefix = sample(other, stats, 1)
+        if stats:
+            stats.add(1, "prefix_reads")
+            stats.add(1, "prefix_ns", time.monotonic_ns() - start)
+        return prefix
+
+    def prefix_index(size):
+        with index_lock:
+            result = samples.get(size)
+            if result is None:
+                result = samples[size] = Future()
+                owner = True
+            else:
+                owner = False
+        if owner:
+            try:
+                by_prefix = defaultdict(list)
+                for other, prefix in ordered_reads(read_prefix, sizes[size], destination, 24):
+                    by_prefix[prefix].append(other)
+                result.set_result(by_prefix)
+            except BaseException as error:
+                result.set_exception(error)
+                raise
+        return result.result()
+
     def prepare_item(p):
         check()
         ext = p.suffix.lower()[1:]
@@ -450,15 +486,6 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
                 item.resume_shoot = shoot if in_place else output_path(shoot)
         if item.size in history or named.get((item.size,p.name.casefold())):
             item.sha = cache.digest(p)
-        return item
-    early = []
-    preview_time = time.monotonic() + 0.25
-    for i,(p,item) in enumerate(read_ahead(prepare_item,files),1):
-        scan_status=file_progress("Scanning",i-1,len(files))
-        progress(scan_status,i-1,len(files))
-        if item is None:
-            ignored.append(str(display_path(p,card)))
-            continue
         candidates = sizes.get(item.size, [])
         # Size narrows candidates. Only a full content digest establishes a match.
         if not item.resume_folder and (candidates or item.size in history):
@@ -467,36 +494,48 @@ def scan_drives(card,brick,progress,submit,cache,layout,existing_counts=None,fir
                     stats.add(0, "history")
                 item.match = "import history"
                 known = remembered_paths.get(item.sha)
-                nearby = (p for p in named[item.size,item.path.name.casefold()] if p in staged_sizes)
+                nearby = (p for p in named.get((item.size,item.path.name.casefold()), ()) if p in staged_sizes)
                 for other in dict.fromkeys(([known] if known else []) + list(nearby)):
                     if matches(item, other):
                         item.match = str(display_path(other,brick))
                         break
             else:
-                for other in named[item.size,p.name.casefold()]:
+                same_name = named.get((item.size,p.name.casefold()), ())
+                for other in same_name:
                     if matches(item,other):
                         item.match = str(display_path(other,brick))
                         break
-                if not item.match and candidates:
-                    if item.size not in samples:
-                        by_prefix = defaultdict(list)
-                        for j,other in enumerate(candidates,1):
-                            check()
-                            if j % 100 == 0:
-                                progress(scan_status,i-1,len(files))
-                            by_prefix[sample(other,stats,1)].append(other)
-                        samples[item.size] = by_prefix
-                    for other in samples[item.size].get(sample(p,stats), ()):
-                        if matches(item,other):
+                if not item.match and len(candidates) > len(same_name):
+                    # A prefix only rules candidates out. Renamed matches still
+                    # require full checksums, in the original staging-first order.
+                    index = prefix_index(item.size)
+                    for other in index.get(sample(p,stats), ()):
+                        if other.name.casefold() != p.name.casefold() and matches(item,other):
                             item.match = str(display_path(other,brick))
                             break
-        items.append(item)
-        # Sidecar decisions can still change during the final family pass.
-        if first_captures and p.suffix.lower()[1:] in layout.media:
-            early.append(item)
-            if i < len(files) and (len(early) == 48 or time.monotonic() >= preview_time):
-                first_captures(sorted(early, key=lambda x: (x.when, x.path.name)))
-                first_captures = None
+        return item
+
+    early = []
+    preview_time = time.monotonic() + 0.25
+    # Separate pools prevent comparison workers waiting on their own queue.
+    # Join them before closing the destination queue, even on cancellation.
+    if files:
+        progress(file_progress("Scanning",0,len(files)),0,len(files))
+    with background_reader(12) as destination, closing(read_ahead(prepare_item,files)) as results:
+        for i,(p,item) in enumerate(results,1):
+            check()
+            if i > 1:
+                progress(file_progress("Scanning",i-1,len(files)),i-1,len(files))
+            if item is None:
+                ignored.append(str(display_path(p,card)))
+                continue
+            items.append(item)
+            # Sidecar decisions can still change during the final family pass.
+            if first_captures and p.suffix.lower()[1:] in layout.media:
+                early.append(item)
+                if i < len(files) and (len(early) == 48 or time.monotonic() >= preview_time):
+                    first_captures(sorted(early, key=lambda x: (x.when, x.path.name)))
+                    first_captures = None
     if stats:
         stats.mark("done")
     progress(f"Scanning complete ({len(files):,} files)",len(files),len(files))
